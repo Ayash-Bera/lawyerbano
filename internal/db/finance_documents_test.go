@@ -1008,3 +1008,78 @@ func TestDisposableDocumentOriginalAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestDisposableDocumentRequestReplayOriginalAuthority(t *testing.T) {
+	for _, status := range []string{"confirmed", "applied"} {
+		for _, change := range []string{"refresh", "reset", "provider"} {
+			t.Run(status+"/"+change, func(t *testing.T) {
+				f := newFinanceFixture(t)
+				sa := f.actor(t, "super_admin")
+				o := f.captured(t)
+				d := f.invoiceDocument(t, o.Order.ID)
+				series := f.documentSeries(t, "invoice")
+				f.approveDocument(t, d.ID, series, o.Order.Quote.TotalPaise)
+				request := uuid.NewString()
+				in := finance.RevisionRequest{ExpectedRevision: 1}
+				if status == "applied" {
+					f.journal.failStage = "applied"
+				}
+				_, err := f.store.RequestDocumentRender(f.ctx, sa, d.ID, request, in)
+				if status == "confirmed" && err != nil || status == "applied" && !errors.Is(err, checkout.ErrPending) {
+					t.Fatal(err)
+				}
+				f.journal.failStage = ""
+				var before []byte
+				if err = f.pool.QueryRow(f.ctx, "SELECT snapshot FROM app.document_allocations WHERE document_id=$1", d.ID).Scan(&before); err != nil {
+					t.Fatal(err)
+				}
+				key := sa.Key
+				state := identity.SecurityState{Exists: true}
+				if change == "reset" {
+					state.PasswordReset = "new-request-reset"
+				}
+				if change == "provider" {
+					key.Subject = "auth0|" + uuid.NewString()
+				}
+				now := time.Now().UTC()
+				security, err := f.accounts.EnsureSecurity(f.ctx, key, now, 0, func(context.Context) (identity.SecurityState, error) { return state, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if change == "provider" {
+					if _, err = f.owner.Exec(f.ctx, "UPDATE app.accounts SET provider_subject=$2 WHERE id=$1", sa.Account.ID, key.Subject); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var email string
+				if err = f.pool.QueryRow(f.ctx, "SELECT email FROM app.accounts WHERE id=$1", sa.Account.ID).Scan(&email); err != nil {
+					t.Fatal(err)
+				}
+				current, err := f.accounts.CreateSession(f.ctx, identity.LoginSession{
+					Profile:          identity.Profile{Key: key, Email: email, EmailVerified: true},
+					SecurityRevision: security.Revision,
+					Session:          identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("TEST ONLY reauthentication"), CSRFToken: "test", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute), PasswordResetBaseline: state.PasswordReset},
+				})
+				if err != nil || current.Account.ID != sa.Account.ID {
+					t.Fatal("reauthentication", current.Account.ID, err)
+				}
+				if _, err = f.store.Document(f.ctx, current, d.ID); err != nil {
+					t.Fatal("new current session invalid", err)
+				}
+				result, err := f.store.RequestDocumentRender(f.ctx, current, d.ID, request, in)
+				if change == "refresh" {
+					if err != nil || result.Status != "confirmed" {
+						t.Fatal("identical refresh denied replay", result, err)
+					}
+				} else if !errors.Is(err, identity.ErrForbidden) {
+					t.Fatal("revoked original request authority accepted", result, err)
+				}
+				var after []byte
+				var next, count int
+				if err = f.pool.QueryRow(f.ctx, "SELECT snapshot,(SELECT next_sequence FROM app.document_series WHERE id=$2),(SELECT count(*) FROM app.document_render_requests WHERE document_id=$1) FROM app.document_allocations WHERE document_id=$1", d.ID, series).Scan(&after, &next, &count); err != nil || !bytes.Equal(before, after) || next != 2 || count != 1 {
+					t.Fatal("replay changed allocation", next, count, err)
+				}
+			})
+		}
+	}
+}

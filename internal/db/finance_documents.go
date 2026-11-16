@@ -736,7 +736,7 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		} else {
 			return e
 		}
-		return nil
+		return checkDocumentAuthority(ctx, tx, session.Account.ID, authority)
 	}); err != nil {
 		return finance.Operation{}, err
 	}
