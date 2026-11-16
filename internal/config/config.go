@@ -23,6 +23,7 @@ type Config struct {
 	RateLimitKey         []byte
 	Identity             Identity
 	Payments             Payments
+	Finance              Finance
 }
 
 func Load() (Config, error) {
@@ -89,6 +90,10 @@ func Parse(get func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Payments, err = parsePayments(get, c.Identity)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Finance, err = parseFinance(get, c.Payments)
 	if err != nil {
 		return Config{}, err
 	}

@@ -20,13 +20,16 @@ import (
 )
 
 type Options struct {
-	Catalog  catalog.Repository
-	Leads    leads.Repository
-	Ready    func(context.Context) error
-	Origins  []string
-	Logger   *slog.Logger
-	Identity *IdentityOptions
-	Payments *PaymentOptions
+	Catalog        catalog.Repository
+	Leads          leads.Repository
+	Ready          func(context.Context) error
+	Origins        []string
+	Logger         *slog.Logger
+	Identity       *IdentityOptions
+	Payments       *PaymentOptions
+	Finance        *FinanceOptions
+	FinanceReports *FinanceReportOptions
+	FinanceAssets  *FinanceAssetOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -61,7 +64,11 @@ func New(o Options) http.Handler {
 		catalogueAvailable := available && o.Identity.Catalogue != nil
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
-		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil})
+		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil,
+			"refunds":         available && o.Finance != nil && o.Finance.Repository != nil,
+			"finance_reports": available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
+			"documents":       available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
+			"payment_exports": available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -201,6 +208,18 @@ func New(o Options) http.Handler {
 	}
 	if o.Payments != nil {
 		o.Payments.mount(r, o.Identity)
+	}
+	o.Finance.mount(r, o.Identity)
+	o.FinanceReports.mount(r, o.Identity)
+	o.FinanceAssets.mount(r, o.Identity)
+	for prefix, configured := range map[string]bool{"/v1/refunds": o.Finance != nil && o.Finance.Repository != nil, "/v1/finance": o.Finance != nil && o.Finance.Repository != nil, "/v1/documents": o.FinanceAssets != nil && o.FinanceAssets.Repository != nil, "/v1/downloads": o.FinanceAssets != nil && o.FinanceAssets.Repository != nil} {
+		if o.Identity == nil || !configured {
+			r.Group(func(private chi.Router) {
+				private.Use(identityUnavailable)
+				private.Handle(prefix, http.NotFoundHandler())
+				private.Handle(prefix+"/*", http.NotFoundHandler())
+			})
+		}
 	}
 	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
 		if o.Identity != nil && o.Payments != nil && o.Payments.Repository != nil && o.Payments.Service != nil && (prefix == "/v1/checkout-quotes" || prefix == "/v1/checkouts" || prefix == "/v1/orders") {
