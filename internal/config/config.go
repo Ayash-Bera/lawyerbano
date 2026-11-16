@@ -24,6 +24,7 @@ type Config struct {
 	Identity             Identity
 	Payments             Payments
 	Finance              Finance
+	Live                 Live
 }
 
 func Load() (Config, error) {
@@ -94,6 +95,10 @@ func Parse(get func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Finance, err = parseFinance(get, c.Payments)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Live, err = parseLive(get, c.Identity, c.Payments)
 	if err != nil {
 		return Config{}, err
 	}

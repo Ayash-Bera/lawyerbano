@@ -149,6 +149,25 @@ The local HTTP integration uses actual managed-identity and payment SDKs against
 
 Production checkout remains gated on those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval. Financial operations below retain separate release gates. Media and learning content delivery remain later work. No provider account or deployment was configured by this implementation.
 
+## Live class configuration
+
+Live settings are optional as one complete group: `ZOOM_ACCOUNT_ID`,
+`ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET`, `ZOOM_SDK_KEY`, `ZOOM_SDK_SECRET`,
+`ZOOM_WEBHOOK_SECRET` and `LIVE_INBOX_ENCRYPTION_KEY`. The inbox key is a separate
+32-byte hex key for raw webhook receipts, which can contain provider download
+credentials. Preserve this key while retained receipts need processing or recovery.
+Malformed or partial groups fail startup with a generic error. Parsing validates
+the pinned adapter, signer, verifier and cipher configuration without network calls.
+
+`LIVE_SCHEDULE_RELEASE_APPROVED`, `LIVE_JOIN_RELEASE_APPROVED` and
+`LIVE_WEBHOOK_RELEASE_APPROVED` default to false. Configuration requires managed
+identity and configured purchase history. Scheduling and joining additionally
+require released payments and webhook intake; joining also requires scheduling.
+Webhook intake can remain enabled while financial effects are held. These flags
+do not clear the recovery barrier or establish vendor, host, recording, device or
+commercial readiness. Server and worker wiring must apply the flags independently
+to each effect path. No local environment values are changed by the example.
+
 ## Financial operations and private artifacts
 
 `FINANCE_REFUNDS_RELEASE_APPROVED`, `FINANCE_REPORTS_RELEASE_APPROVED` and `FINANCE_ASSETS_RELEASE_APPROVED` default to false. Any release requires configured and explicitly released payments. These switches do not clear the database recovery barrier, approve a merchant, define tax treatment or approve document content. Configured finance repositories retain authorized history reads with actions closed.
