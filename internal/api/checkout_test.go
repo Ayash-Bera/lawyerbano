@@ -43,6 +43,7 @@ type paymentServiceFixture struct {
 	PaymentService
 	order   checkout.Order
 	err     error
+	viewErr error
 	creates int
 }
 
@@ -51,7 +52,48 @@ func (s *paymentServiceFixture) Create(context.Context, identity.Session, string
 	return s.order, s.err
 }
 func (s *paymentServiceFixture) View(context.Context, identity.Session, string) (checkout.Order, error) {
-	return s.order, nil
+	return s.order, s.viewErr
+}
+func (s *paymentServiceFixture) Verify(context.Context, identity.Session, string, checkout.Verification) (checkout.Order, error) {
+	return s.order, s.err
+}
+
+func TestPurchaseResponsePropagatesFinalReadDenial(t *testing.T) {
+	for _, path := range []string{"/v1/checkouts", "/v1/orders/" + uuid.NewString() + "/verify"} {
+		for _, tc := range []struct {
+			name   string
+			err    error
+			status int
+		}{
+			{"expired", identity.ErrUnauthenticated, 401},
+			{"rotated", identity.ErrSessionStale, 401},
+			{"blocked", identity.ErrForbidden, 403},
+			{"not owned", checkout.ErrNotFound, 404},
+			{"unknown read", errors.New("database unavailable"), 503},
+		} {
+			t.Run(path+tc.name, func(t *testing.T) {
+				auth := &authFixture{session: identity.Session{CSRFToken: "csrf"}}
+				accounts := &accountsFixture{account: models.Account{Role: "student", ProfileComplete: true, EmailVerified: true}}
+				service := &paymentServiceFixture{order: checkout.Order{ID: uuid.NewString()}, viewErr: tc.err}
+				router := New(Options{Origins: []string{"http://127.0.0.1:3104"}, Identity: &IdentityOptions{Service: auth, Accounts: accounts, FrontendOrigin: "http://127.0.0.1:3104"}, Payments: &PaymentOptions{Enabled: true, Repository: &paymentRepoFixture{}, Service: service}})
+				body := `{"quote_id":"` + uuid.NewString() + `","accept_terms":true}`
+				if strings.HasSuffix(path, "/verify") {
+					body = `{"razorpay_order_id":"order_local","razorpay_payment_id":"pay_local","razorpay_signature":"test"}`
+				}
+				r := httptest.NewRequest("POST", path, strings.NewReader(body))
+				r.Header.Set("Origin", "http://127.0.0.1:3104")
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("X-CSRF-Token", "csrf")
+				r.Header.Set("Idempotency-Key", uuid.NewString())
+				r.AddCookie(&http.Cookie{Name: "lb_session", Value: "local-test"})
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, r)
+				if w.Code != tc.status || strings.Contains(w.Body.String(), `"order":`) || strings.Contains(w.Body.String(), service.order.ID) {
+					t.Fatalf("final read denial bypassed: %d %s", w.Code, w.Body.String())
+				}
+			})
+		}
+	}
 }
 
 type paymentVerifierFixture struct {

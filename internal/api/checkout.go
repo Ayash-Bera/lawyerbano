@@ -111,15 +111,11 @@ func (o *PaymentOptions) orderResponse(w http.ResponseWriter, r *http.Request, s
 	}
 	session := r.Context().Value(authContextKey{}).(identityContext).Session
 	current, viewErr := o.Service.View(r.Context(), session, v.ID)
-	if viewErr == nil {
-		v = current
-	} else {
-		v.Checkout = nil
-		v.AllowedActions = checkout.AllowedActions{}
-		v.EnrollmentState = nil
-		v.ReconciliationState = "pending"
-		status = http.StatusAccepted
+	if viewErr != nil {
+		purchaseError(w, r, viewErr)
+		return
 	}
+	v = current
 	respond(w, r, status, map[string]any{"order": o.visibleOrder(v)})
 }
 func (o *PaymentOptions) mount(router chi.Router, account *IdentityOptions) {
