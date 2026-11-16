@@ -1,0 +1,9 @@
+DROP TABLE app.document_artifacts;
+DROP TABLE app.document_render_results;
+DROP TABLE app.document_render_requests;
+DROP TABLE app.document_allocations;
+DROP TABLE app.finance_documents;
+DROP FUNCTION app.guard_finance_document();
+DROP TABLE app.document_approvals;
+DROP TABLE app.document_series;
+DROP FUNCTION app.guard_document_series();
