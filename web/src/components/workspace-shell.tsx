@@ -1,6 +1,12 @@
+"use client";
 import Link from "next/link";
-import { LockKeyhole, ArrowUpRight } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 import { PageHeading } from "./page-heading";
+import { SessionGate, roleNames, SignOutButton } from "./account";
+import { useSession } from "./session-provider";
+import { StaffList, StaffPermissions, UnavailableFeature } from "./staff";
+import { Badge } from "./ui/badge";
+import { buttonVariants } from "./ui/button";
 const spaces = {
   student: {
     name: "Your learning space",
@@ -46,6 +52,7 @@ export function WorkspaceShell({
   role: keyof typeof spaces;
   section?: string[];
 }) {
+  const { state } = useSession();
   const space = spaces[role];
   const current = section.length ? "/" + section.join("/") : "";
   return (
@@ -59,39 +66,94 @@ export function WorkspaceShell({
             : "A dedicated space for your assigned work and permitted actions."
         }
       />
-      <div className="workspace">
-        <nav
-          aria-label={`${role} workspace navigation`}
-          className="workspace-nav"
-        >
-          {space.links.map(([label, path]) => (
-            <Link
-              key={path}
-              href={space.base + path}
-              aria-current={current === path ? "page" : undefined}
-            >
-              {label}
-            </Link>
-          ))}
-        </nav>
-        <section className="surface flex flex-col items-center justify-center px-6 py-16 text-center">
-          <span className="mb-6 grid size-16 place-items-center rounded-full bg-secondary">
-            <LockKeyhole className="size-7 text-[#7d602b]" strokeWidth={1.5} />
-          </span>
-          <h2 className="font-display text-3xl">Your account comes first.</h2>
-          <p className="mt-5 max-w-md text-sm leading-7 text-muted-foreground">
-            Sign in is required to access this workspace. Account access is not
-            available yet, and no private learning or staff information is
-            displayed here.
-          </p>
-          <Link href="/login" className="button-link button-dark mt-7">
-            Account access <ArrowUpRight className="size-4" />
-          </Link>
-          <Link href="/courses" className="text-link mt-5">
-            Browse public courses
-          </Link>
-        </section>
-      </div>
+      <SessionGate
+        returnTo={space.base + current}
+        roles={
+          role === "staff"
+            ? ["super_admin", "admin"]
+            : role === "instructor"
+              ? ["super_admin", "instructor"]
+              : undefined
+        }
+      >
+        {state.status === "authenticated" && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+            <Badge variant="secondary">
+              {roleNames[state.me.account.role]}
+            </Badge>
+            <SignOutButton />
+          </div>
+        )}
+        <div className="workspace">
+          <nav
+            aria-label={`${role} workspace navigation`}
+            className="workspace-nav"
+          >
+            {space.links
+              .filter(
+                ([, path]) =>
+                  path !== "/permissions" ||
+                  (state.status === "authenticated" &&
+                    state.me.account.role === "super_admin"),
+              )
+              .map(([label, path]) => (
+                <Link
+                  key={path}
+                  href={space.base + path}
+                  aria-current={current === path ? "page" : undefined}
+                >
+                  {label}
+                </Link>
+              ))}
+          </nav>
+          <div className="min-w-0">
+            {role === "staff" && current === "/students" ? (
+              <StaffList kind="students" />
+            ) : role === "staff" && current === "/leads" ? (
+              <StaffList kind="leads" />
+            ) : role === "staff" && current === "/permissions" ? (
+              <StaffPermissions />
+            ) : role === "staff" && current === "" ? (
+              <section className="surface p-7 sm:p-9">
+                <p className="eyebrow">Staff overview</p>
+                <h2 className="mt-4 font-display text-3xl">
+                  Review the people behind the learning.
+                </h2>
+                <p className="mt-5 text-sm leading-7 text-muted-foreground">
+                  Student and callback lists are view-only. Only super admin can
+                  change roles, account access and scoped permissions.
+                </p>
+                <div className="mt-7 flex flex-wrap gap-3">
+                  <Link className={buttonVariants()} href="/staff/students">
+                    View students <ArrowUpRight />
+                  </Link>
+                  <Link
+                    className={buttonVariants({ variant: "outline" })}
+                    href="/staff/leads"
+                  >
+                    View enquiries
+                  </Link>
+                </div>
+              </section>
+            ) : (
+              <UnavailableFeature
+                title={
+                  role === "student"
+                    ? "Learning resources are not available yet."
+                    : role === "instructor"
+                      ? "Assigned teaching resources are not available yet."
+                      : "This staff feature is not available yet."
+                }
+                description={
+                  role === "instructor"
+                    ? "Your current account and scoped permissions are available under My account. Assigned rosters, classes and teaching resources will appear only when their protected services are ready."
+                    : "This view does not yet load private course, purchase or learning records. Your account details are available under My account."
+                }
+              />
+            )}
+          </div>
+        </div>
+      </SessionGate>
     </main>
   );
 }

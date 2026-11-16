@@ -1,4 +1,14 @@
 import { z } from "zod";
+import {
+  accountSummarySchema,
+  grantsSchema,
+  leadSchema,
+  meSchema,
+  operationSchema,
+  type Role,
+  type Scope,
+} from "./identity-contract";
+import { safeReturnPath } from "./return-path";
 
 const batchSchema = z.object({
   id: z.string(),
@@ -34,6 +44,9 @@ const capabilitiesSchema = z.object({
   authentication: z.boolean(),
   checkout: z.boolean(),
   callbacks: z.boolean(),
+  staff: z.boolean().optional(),
+  purchases: z.boolean().optional(),
+  instructor_roster: z.boolean().optional(),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 const errorSchema = z.object({
@@ -58,6 +71,39 @@ export class ApiError extends Error {
 }
 
 export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
+  function endpoint(path: string) {
+    if (!origin) throw new ApiError("not_configured");
+    const base = new URL(origin);
+    if (
+      !["http:", "https:"].includes(base.protocol) ||
+      base.username ||
+      base.password
+    )
+      throw new ApiError("not_configured");
+    return new URL(path, base);
+  }
+  function mutation(
+    method: string,
+    csrf: string,
+    body?: unknown,
+    key?: string,
+  ): RequestInit {
+    return {
+      method,
+      headers: {
+        "X-CSRF-Token": csrf,
+        ...(key ? { "Idempotency-Key": key } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    };
+  }
+  function listQuery(query: { q?: string; cursor?: string; role?: Role } = {}) {
+    const params = new URLSearchParams({ limit: "20" });
+    if (query.q) params.set("q", query.q);
+    if (query.cursor) params.set("cursor", query.cursor);
+    if (query.role) params.set("role", query.role);
+    return params;
+  }
   async function request<T>(
     path: string,
     schema: z.ZodType<T>,
@@ -66,14 +112,7 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     if (!origin) throw new ApiError("not_configured");
     let response: Response;
     try {
-      const base = new URL(origin);
-      if (
-        !["http:", "https:"].includes(base.protocol) ||
-        base.username ||
-        base.password
-      )
-        throw new Error("Invalid API origin");
-      response = await fetch(new URL(path, base), {
+      response = await fetch(endpoint(path), {
         ...init,
         credentials: "include",
         cache: "no-store",
@@ -104,6 +143,18 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
         );
       throw new ApiError("unavailable", response.status);
     }
+    if (
+      response.status === 202 &&
+      !z
+        .object({
+          data: z.object({
+            operation_id: z.string().min(1),
+            status: z.literal("pending"),
+          }),
+        })
+        .safeParse(body).success
+    )
+      throw new ApiError("invalid_response", response.status);
     const parsed = z
       .object({ request_id: z.string(), data: schema })
       .safeParse(body);
@@ -112,6 +163,138 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     return parsed.data.data;
   }
   return {
+    loginUrl(returnTo?: string, signup = false) {
+      const url = endpoint("/auth/login");
+      url.searchParams.set("return_to", safeReturnPath(returnTo));
+      if (signup) url.searchParams.set("screen_hint", "signup");
+      return url.toString();
+    },
+    me() {
+      return request("/v1/me", meSchema);
+    },
+    refresh(csrf: string) {
+      return request("/auth/refresh", meSchema, mutation("POST", csrf));
+    },
+    logout(csrf: string) {
+      return request(
+        "/auth/logout",
+        z.object({ signed_out: z.literal(true) }),
+        mutation("POST", csrf),
+      );
+    },
+    activity(csrf: string) {
+      return request(
+        "/auth/activity",
+        z.object({ idle_expires_at: z.iso.datetime({ offset: true }) }),
+        mutation("POST", csrf),
+      );
+    },
+    updateProfile(
+      csrf: string,
+      profile: { name: string; phone: string; expected_revision: number },
+      key: string,
+    ) {
+      return request(
+        "/v1/me/profile",
+        z.union([meSchema, operationSchema]),
+        mutation("PATCH", csrf, profile, key),
+      );
+    },
+    students(query: { q?: string; cursor?: string } = {}) {
+      return request(
+        `/v1/staff/students?${listQuery(query)}`,
+        z.object({
+          students: z.array(accountSummarySchema),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    leads(query: { q?: string; cursor?: string } = {}) {
+      return request(
+        `/v1/staff/leads?${listQuery(query)}`,
+        z.object({
+          leads: z.array(leadSchema),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    accounts(query: { q?: string; cursor?: string; role?: Role } = {}) {
+      return request(
+        `/v1/staff/accounts?${listQuery(query)}`,
+        z.object({
+          accounts: z.array(accountSummarySchema),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    permissions(id: string) {
+      return request(
+        `/v1/staff/accounts/${encodeURIComponent(id)}/permissions`,
+        grantsSchema,
+      );
+    },
+    changeRole(
+      csrf: string,
+      id: string,
+      payload: { role: Role; expected_revision: number; reason: string },
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/accounts/${encodeURIComponent(id)}/role`,
+        operationSchema,
+        mutation("PATCH", csrf, payload, key),
+      );
+    },
+    changeStatus(
+      csrf: string,
+      id: string,
+      payload: { blocked: boolean; expected_revision: number; reason: string },
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/accounts/${encodeURIComponent(id)}/status`,
+        operationSchema,
+        mutation("PATCH", csrf, payload, key),
+      );
+    },
+    grantPermission(
+      csrf: string,
+      id: string,
+      payload: {
+        action: string;
+        scope: Scope;
+        starts_at?: string;
+        expires_at?: string | null;
+        expected_revision: number;
+        reason: string;
+      },
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/accounts/${encodeURIComponent(id)}/permissions`,
+        operationSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    revokePermission(
+      csrf: string,
+      id: string,
+      grant: string,
+      payload: { expected_revision: number; reason: string },
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/accounts/${encodeURIComponent(id)}/permissions/${encodeURIComponent(grant)}`,
+        operationSchema,
+        mutation("DELETE", csrf, payload, key),
+      );
+    },
+    operation(id: string) {
+      return request(
+        `/v1/operations/${encodeURIComponent(id)}`,
+        operationSchema,
+      );
+    },
     courses(query: { q?: string; cursor?: string; limit?: number } = {}) {
       const params = new URLSearchParams({ limit: String(query.limit ?? 20) });
       if (query.q) params.set("q", query.q);
@@ -143,3 +326,4 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
   };
 }
 export const api = createApiClient();
+export type ApiClient = ReturnType<typeof createApiClient>;

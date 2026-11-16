@@ -1,6 +1,6 @@
 # LawyerBano web
 
-Public course discovery and callback requests, with signed-out learning, instructor and staff workspaces. This local milestone does not implement identity, checkout, paid resources or staff actions.
+Public course discovery and callback requests, with managed sign-in entry, account/profile screens and protected staff views. Account functionality requires the Go identity service and a configured provider. The local public service currently reports authentication unavailable; there is no substitute login or sample account in the application.
 
 Use Node 22.22 or a compatible supported version. Dependencies are pinned in `package.json` and `package-lock.json`.
 
@@ -10,13 +10,23 @@ cp .env.example .env.local
 npm run dev -- --hostname 127.0.0.1 --port 3104
 ```
 
-The separate Go service must run at the URL configured below. Its local CORS configuration must permit `http://127.0.0.1:3104`. Open that URL for the frontend.
+The separate Go service must run at the URL configured below. Its local CORS configuration must permit `http://127.0.0.1:3104`. Open that URL for the frontend. Development cookies require matching hostnames: use the frontend at `127.0.0.1:3104` with the API at `127.0.0.1:8080`. A `localhost` pair works only when both services are configured for it. Mixing those hostnames is cross-site and is incompatible with the development `SameSite=Lax` cookie.
 
 | Variable                   | Required | Purpose                                                                                                                                                  |
 | -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NEXT_PUBLIC_API_BASE_URL` | Yes      | Public Go API origin, for example `http://127.0.0.1:8080`. This is public configuration, never a secret. Next embeds it in browser assets at build time. |
 
-All network calls go through `src/lib/api.ts`, which validates response envelopes and the course/batch contract. Server pages request fresh public data. The catalogue has loading, empty and error states, without sample fallback. Callback success requires a validated receipt from the real API. There is no automatic retry of a callback submission.
+All network calls go through `src/lib/api.ts`, which validates response envelopes and public/protected contracts. Server pages request fresh public data. The catalogue has loading, empty and error states, without sample fallback. Callback success requires a validated receipt from the real API. There is no automatic retry of a callback submission.
+
+## Account and staff boundaries
+
+`SessionProvider` bootstraps `/v1/me` in the browser with credentials and `no-store`. Next server rendering never reads authentication state or includes private account data. Managed login uses a top-level redirect to the configured API with an allowlisted return path; passwords and provider tokens do not pass through frontend forms. CSRF tokens and private query results remain in memory, never browser storage or URLs.
+
+The session controller shares concurrent renewal within a tab and uses [Web Locks](https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API) across tabs. It rereads `/v1/me` inside the lock before rotating. A stale loser rereads the winning session without clearing cookies or repeating its mutation. Expiry or ambiguous rotation requires managed sign-in. Explicit foreground pointer/keyboard input reports activity at most once per minute; passive polling does not extend idle time. Video activity integration is not implemented in this slice. When Web Locks are unavailable, server-side rotation arbitration remains authoritative.
+
+TanStack Query holds lists in memory, with automatic retries disabled. Logout and account, role or revision changes clear private queries; an epoch fence rejects older responses. Profile and security changes carry CSRF and UUID idempotency keys. A `202 pending` receipt stays pending until an explicit operation check confirms it, followed by a current-record reload.
+
+Students and instructors cannot request platform contact lists. Admin / Moderator has view-only student and enquiry screens. Only super admin sees account role, block and scoped-permission controls. These are interface restrictions in addition to the API's authoritative authorization. Unimplemented purchases, instructor rosters, exports and learning-resource workflows remain unavailable. Phone numbers are required for profile completion but are not verified with an OTP.
 
 Development course fixtures belong to the backend's explicit local seed command. This frontend never creates or implicitly substitutes course data. Fixtures used for review must remain labeled as local development data.
 
@@ -28,16 +38,16 @@ npm run build
 npm audit --omit=dev
 ```
 
-Tests cover HTTP response contracts, callback validation/rejection/receipt, and batch selection. They do not establish a working managed identity or payment integration. A backend database check is required to establish callback persistence.
+Tests cover response contracts, callback recovery, batch selection, safe return paths, session races, stale rotation, expiry, profile confirmation and staff authorization states. They do not establish a working managed identity tenant or payment integration. A backend database check is required to establish callback persistence.
 
-Browser checks use the real running frontend and Go API:
+Browser checks use the real running frontend. Public scenarios use the Go API; protected scenarios explicitly intercept test contracts at the API boundary:
 
 ```fish
 env PLAYWRIGHT_BROWSERS_PATH=/tmp/lawyerbano-playwright npx playwright install chromium
 env PLAYWRIGHT_BROWSERS_PATH=/tmp/lawyerbano-playwright npm run test:browser
 ```
 
-These tests check Chromium at a 390 by 844 viewport, menu focus and navigation, search, and signed-out workspaces. They do not establish real-device Safari or installed PWA behavior. Working captures and test output go to `/tmp`.
+These tests check Chromium at a 390 by 844 viewport, navigation, search and signed-out workspaces. Controlled identity scenarios exercise two-tab Web Lock renewal, profile submission, read-only admin views, logout cleanup and pending grant confirmation. Their test adapters do not run in application code and are not evidence of a working identity tenant. The tests do not establish real-device Safari or installed PWA behavior. Working captures and test output go to `/tmp`.
 
 The callback recovery browser test is opt-in: set `CALLBACK_BROWSER_PHONE` to a local test contact and optionally `CALLBACK_BROWSER_COURSE` to a published local fixture slug (default `local-contract-law`). It injects one `422 course_slug` response to model withdrawal, verifies the explicit general-enquiry choice, then submits to the real Go API. It creates a local database row; it does not simulate a successful receipt. Without the phone variable, this test is skipped.
 
@@ -59,4 +69,4 @@ The audit is a point-in-time dependency check, not a claim of complete security 
 
 Final operator/tax details, privacy and retention notices, grievance contact designation, recording notices and per-course refund policies require approval before publication. Current policy routes communicate this status and preserve the sixteen legacy footer destinations through redirects. No tax rate or registration identifier is inferred.
 
-Authentication, course checkout and protected workspace data remain unavailable. Callback receipt means the request was stored, not that a call was scheduled or a notification was delivered. Provider configuration, production delivery and the rest of the reviewed launch plan remain separate work.
+Actual hosted sign-in, provider callbacks, cookie delivery, cross-tab provider rotation, account conflict handling and protected data operations still require a configured tenant and end-to-end verification. Recovery/email/DNS setup remains deferred. Course checkout and protected learning resources are not implemented. Callback receipt means the request was stored, not that a call was scheduled or a notification was delivered. Production delivery and the remaining reviewed launch gates are separate work.

@@ -9,6 +9,7 @@ import "@fontsource/playfair-display/400-italic.css";
 import "@/styles/brand.css";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
+import { SessionProvider } from "@/components/session-provider";
 
 export const metadata: Metadata = {
   title: {
@@ -26,9 +27,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <a className="skip-link" href="#main-content">
           Skip to content
         </a>
-        <SiteHeader />
-        {children}
-        <SiteFooter />
+        <SessionProvider>
+          <SiteHeader />
+          {children}
+          <SiteFooter />
+        </SessionProvider>
       </body>
     </html>
   );

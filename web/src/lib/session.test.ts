@@ -1,0 +1,336 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createApiClient } from "./api";
+import { createSessionController } from "./session";
+
+const now = Date.parse("2026-11-16T12:00:00Z");
+const stamp = (minutes: number) =>
+  new Date(now + minutes * 60_000).toISOString();
+function me(refresh = -1, csrf = "first-csrf") {
+  return {
+    account: {
+      id: "account-1",
+      email: "learner@example.test",
+      email_verified: true,
+      name: "Local Test",
+      phone: "+919876543210",
+      phone_verified: false,
+      role: "student",
+      profile_complete: true,
+      revision: 1,
+    },
+    session: {
+      expires_at: stamp(2),
+      absolute_expires_at: stamp(480),
+      idle_expires_at: stamp(30),
+      refresh_after: stamp(refresh),
+      csrf_token: csrf,
+    },
+    permissions: [],
+  };
+}
+function reply(data: unknown, status = 200) {
+  return new Response(
+    JSON.stringify({
+      request_id: "session-test",
+      ...(status < 400 ? { data } : { error: data }),
+    }),
+    { status },
+  );
+}
+afterEach(() => vi.unstubAllGlobals());
+
+it("bootstraps once with credentials and no-store, sharing the resulting session", async () => {
+  const requests: RequestInit[] = [];
+  vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {
+    requests.push(init);
+    return reply(me(10));
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await Promise.all([controller.bootstrap(), controller.bootstrap()]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    credentials: "include",
+    cache: "no-store",
+  });
+  expect(controller.getSnapshot()).toMatchObject({
+    status: "authenticated",
+    me: { account: { id: "account-1" } },
+  });
+});
+
+it("serializes concurrent renewals and rechecks the current session inside the lock", async () => {
+  const requests: { path: string; init: RequestInit }[] = [];
+  let locked = false;
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    requests.push({ path: url.pathname, init });
+    if (requests.length > 1) expect(locked).toBe(true);
+    return reply(
+      url.pathname === "/auth/refresh" ? me(13, "rotated-csrf") : me(),
+    );
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+    withLock: async (work) => {
+      locked = true;
+      try {
+        return await work();
+      } finally {
+        locked = false;
+      }
+    },
+  });
+  await controller.bootstrap();
+  await Promise.all([
+    controller.refresh(),
+    controller.refresh(),
+    controller.refresh(),
+  ]);
+  expect(requests.map((request) => request.path)).toEqual([
+    "/v1/me",
+    "/v1/me",
+    "/auth/refresh",
+  ]);
+  expect(new Headers(requests[2].init.headers).get("X-CSRF-Token")).toBe(
+    "first-csrf",
+  );
+  expect(controller.getSnapshot()).toMatchObject({
+    status: "authenticated",
+    me: { session: { csrf_token: "rotated-csrf" } },
+  });
+});
+
+it("adopts another tab's fresh session instead of rotating again", async () => {
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    paths.push(url.pathname);
+    return reply(paths.length === 1 ? me() : me(13, "other-tab-csrf"));
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  await controller.refresh();
+  expect(paths).toEqual(["/v1/me", "/v1/me"]);
+  expect(controller.getSnapshot()).toMatchObject({
+    me: { session: { csrf_token: "other-tab-csrf" } },
+  });
+});
+
+it("rereads a stale rotation once without retrying the old refresh", async () => {
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    paths.push(url.pathname);
+    if (url.pathname === "/auth/refresh")
+      return reply({ code: "session_stale", message: "Session changed" }, 401);
+    return reply(paths.length === 4 ? me(13, "winner-csrf") : me());
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  await controller.refresh();
+  expect(paths).toEqual(["/v1/me", "/v1/me", "/auth/refresh", "/v1/me"]);
+  expect(controller.getSnapshot()).toMatchObject({
+    status: "authenticated",
+    me: { session: { csrf_token: "winner-csrf" } },
+  });
+});
+
+it.each(["network", "reauthentication_required"])(
+  "requires managed sign-in after %s during rotation",
+  async (failure) => {
+    let posts = 0;
+    vi.stubGlobal("fetch", async (url: URL) => {
+      if (url.pathname === "/auth/refresh") {
+        posts++;
+        if (failure === "network") throw new TypeError("Lost response");
+        return reply({ code: failure, message: "Sign in again" }, 401);
+      }
+      return reply(me());
+    });
+    const controller = createSessionController({
+      client: createApiClient("http://localhost:8080"),
+      now: () => now,
+    });
+    await controller.bootstrap();
+    await controller.refresh();
+    await controller.refresh();
+    expect(posts).toBe(1);
+    expect(controller.getSnapshot()).toEqual({
+      status: "reauthentication_required",
+    });
+  },
+);
+
+it("never refreshes an expired session or sends passive activity", async () => {
+  let time = now;
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    paths.push(url.pathname);
+    return reply(me());
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => time,
+  });
+  await controller.bootstrap();
+  await controller.tick(true);
+  expect(paths).toEqual(["/v1/me"]);
+  time += 3 * 60_000;
+  await controller.refresh();
+  expect(paths).toEqual(["/v1/me"]);
+  expect(controller.getSnapshot()).toEqual({
+    status: "reauthentication_required",
+  });
+});
+
+it("coalesces explicit activity and renews a due session before its activity request", async () => {
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    paths.push(url.pathname);
+    if (url.pathname === "/auth/activity")
+      return reply({ idle_expires_at: stamp(30) });
+    return reply(url.pathname === "/auth/refresh" ? me(13) : me());
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  await Promise.all([controller.activity(), controller.activity()]);
+  expect(paths).toEqual([
+    "/v1/me",
+    "/v1/me",
+    "/auth/refresh",
+    "/auth/activity",
+  ]);
+});
+
+it("clears private state immediately on logout and fences an older bootstrap response", async () => {
+  let resolveOld: (response: Response) => void = () => {};
+  let calls = 0;
+  vi.stubGlobal("fetch", async (url: URL) => {
+    calls++;
+    if (calls === 2)
+      return new Promise<Response>((resolve) => {
+        resolveOld = resolve;
+      });
+    return reply(
+      url.pathname === "/auth/logout" ? { signed_out: true } : me(13),
+    );
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  const old = controller.bootstrap();
+  const logout = controller.logout();
+  expect(controller.getSnapshot()).toEqual({ status: "signing_out" });
+  await logout;
+  resolveOld(reply(me(13)));
+  await old;
+  expect(controller.getSnapshot()).toEqual({ status: "signed_out" });
+});
+
+it("rejects an older private response after the account changes", async () => {
+  let identity = me(13);
+  let finish: (value: string[]) => void = () => {};
+  vi.stubGlobal("fetch", async () => reply(identity));
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  const privateRead = controller.request(
+    () =>
+      new Promise<string[]>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await Promise.resolve();
+  identity = {
+    ...me(13),
+    account: { ...identity.account, id: "another-account" },
+  };
+  await controller.bootstrap();
+  finish(["old private contact"]);
+  await expect(privateRead).rejects.toMatchObject({ code: "session_changed" });
+  expect(controller.getSnapshot()).toMatchObject({
+    status: "authenticated",
+    me: { account: { id: "another-account" } },
+  });
+});
+
+it("does not bootstrap a foreground session while logout is still pending", async () => {
+  let finishLogout: (response: Response) => void = () => {};
+  let reads = 0;
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/auth/logout")
+      return new Promise<Response>((resolve) => {
+        finishLogout = resolve;
+      });
+    reads++;
+    return reply(me(13));
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  const logout = controller.logout();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  const foreground = controller.bootstrap();
+  await Promise.resolve();
+  expect(controller.getSnapshot()).toEqual({ status: "signing_out" });
+  expect(reads).toBe(2);
+  finishLogout(reply({ signed_out: true }));
+  await Promise.all([logout, foreground]);
+  expect(controller.getSnapshot()).toEqual({ status: "signed_out" });
+});
+
+it("does not dispatch private work when sign-out happens during the ready handoff", async () => {
+  vi.stubGlobal("fetch", async () => reply(me(13)));
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  const work = vi.fn(async () => ["private contact"]);
+  const pending = controller.request(work);
+  controller.forget();
+  await expect(pending).rejects.toMatchObject({ code: "session_changed" });
+  expect(work).not.toHaveBeenCalled();
+  expect(controller.getSnapshot()).toEqual({ status: "signed_out" });
+});
+
+it("rechecks a stale protected mutation without repeating that mutation", async () => {
+  let reads = 0;
+  let mutations = 0;
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/v1/me") {
+      reads++;
+      return reply(me(13, reads > 1 ? "winner-csrf" : "old-csrf"));
+    }
+    mutations++;
+    return reply({ code: "session_stale", message: "Changed session" }, 401);
+  });
+  const client = createApiClient("http://localhost:8080");
+  const controller = createSessionController({ client, now: () => now });
+  await controller.bootstrap();
+  await expect(
+    controller.request((csrf) => client.activity(csrf)),
+  ).rejects.toMatchObject({ code: "session_stale" });
+  expect(reads).toBe(2);
+  expect(mutations).toBe(1);
+  expect(controller.getSnapshot()).toMatchObject({
+    status: "authenticated",
+    me: { session: { csrf_token: "winner-csrf" } },
+  });
+});

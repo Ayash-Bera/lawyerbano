@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { ArrowUpRight, Menu } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useSession } from "./session-provider";
 import {
   Sheet,
   SheetContent,
@@ -39,6 +40,11 @@ export function Brand({ inverse = false }: { inverse?: boolean }) {
   );
 }
 export function SiteHeader() {
+  const { state } = useSession();
+  const accountLink =
+    state.status === "authenticated"
+      ? ["My account", "/account"]
+      : ["Sign in", "/login"];
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   return (
@@ -61,8 +67,8 @@ export function SiteHeader() {
           ))}
         </nav>
         <div className="hidden items-center gap-5 lg:flex">
-          <Link href="/login" className="nav-link">
-            Sign in
+          <Link href={accountLink[1]} className="nav-link">
+            {accountLink[0]}
           </Link>
           <Link href="/contact#callback" className="button-link button-dark">
             Request a callback <ArrowUpRight className="size-4" />
@@ -96,7 +102,7 @@ export function SiteHeader() {
             >
               {[
                 ...links,
-                ["Sign in", "/login"],
+                accountLink,
                 ["Request a callback", "/contact#callback"],
               ].map(([label, href]) => (
                 <Link
