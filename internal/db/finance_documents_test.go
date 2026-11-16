@@ -1,6 +1,8 @@
 package db_test
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
+	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
@@ -19,6 +22,105 @@ import (
 
 func documentFixtureContent(amount int64) finance.DocumentContent {
 	return finance.DocumentContent{Seller: finance.DocumentParty{Name: "TEST ONLY Seller", AddressLines: []string{"TEST Address"}, TaxIdentifier: "TEST TAX"}, Buyer: finance.DocumentParty{Name: "TEST ONLY Buyer", AddressLines: []string{}, TaxIdentifier: ""}, Lines: []finance.DocumentLine{{Description: "TEST ONLY approved snapshot", QuantityDisplay: "1", UnitPricePaise: amount, NetPaise: amount, TaxLines: []finance.DocumentTaxLine{}, TotalPaise: amount}}, SubtotalPaise: amount, TaxLines: []finance.DocumentTaxLine{}, TotalPaise: amount, Currency: "INR", Notes: []string{"TEST ONLY, no operator tax configuration"}}
+}
+
+type documentBlockingJournal struct {
+	recovery.EvidenceJournal
+	op      string
+	armed   bool
+	blocked bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (j *documentBlockingJournal) Record(ctx context.Context, e recovery.Evidence) error {
+	if err := j.EvidenceJournal.Record(ctx, e); err != nil {
+		return err
+	}
+	if e.OperationID == j.op && e.Stage == "intent" {
+		j.armed = true
+	}
+	return nil
+}
+func (j *documentBlockingJournal) Verify(ctx context.Context, epoch int64, records []recovery.Evidence) error {
+	if j.armed && !j.blocked {
+		j.blocked = true
+		close(j.entered)
+		select {
+		case <-j.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return j.EvidenceJournal.Verify(ctx, epoch, records)
+}
+
+func TestDisposableDocumentVerificationReleasesGuards(t *testing.T) {
+	for _, mutation := range []string{"none", "revision", "epoch", "security"} {
+		t.Run(mutation, func(t *testing.T) {
+			f := newFinanceFixture(t)
+			sa := f.actor(t, "super_admin")
+			o := f.captured(t)
+			d := f.invoiceDocument(t, o.Order.ID)
+			f.approveDocument(t, d.ID, f.documentSeries(t, "invoice"), o.Order.Quote.TotalPaise)
+			op := uuid.NewString()
+			j := &documentBlockingJournal{EvidenceJournal: f.journal, op: op, entered: make(chan struct{}), release: make(chan struct{})}
+			store := db.NewPaymentStore(f.pool, f.accounts, j, db.PaymentOptions{MerchantContext: "acc_test:test", KeyID: "rzp_test_local", MaximumPaise: 1000000})
+			finished := make(chan error, 1)
+			go func() {
+				_, err := store.RequestDocumentRender(f.ctx, sa, d.ID, op, finance.RevisionRequest{ExpectedRevision: 1})
+				finished <- err
+			}()
+			select {
+			case <-j.entered:
+			case err := <-finished:
+				t.Fatal("verification did not block", err)
+			case <-f.ctx.Done():
+				t.Fatal(f.ctx.Err())
+			}
+			tx, err := f.owner.Begin(f.ctx)
+			if err != nil {
+				close(j.release)
+				t.Fatal(err)
+			}
+			_, lockErr := tx.Exec(f.ctx, "SET LOCAL lock_timeout='250ms'; SELECT singleton FROM app.security_guard WHERE singleton FOR UPDATE; SELECT app.lock_recovery_epoch(); SELECT revision FROM app.financial_guard WHERE singleton FOR UPDATE")
+			if lockErr == nil {
+				switch mutation {
+				case "revision":
+					_, err = tx.Exec(f.ctx, "UPDATE app.financial_guard SET revision=revision+1")
+				case "epoch":
+					_, err = tx.Exec(f.ctx, "UPDATE app.recovery_barrier SET epoch=epoch+1")
+				case "security":
+					_, err = tx.Exec(f.ctx, "UPDATE app.security_operations SET result_body=$1", []byte(`{"changed":true}`))
+				}
+			}
+			if lockErr == nil && err == nil {
+				err = tx.Commit(f.ctx)
+			} else {
+				_ = tx.Rollback(f.ctx)
+			}
+			close(j.release)
+			operationErr := <-finished
+			if lockErr != nil {
+				t.Fatal("verification retained global guards", lockErr)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mutation == "none" && operationErr != nil {
+				t.Fatal(operationErr)
+			}
+			if mutation != "none" && operationErr == nil {
+				t.Fatal("stale verified history applied")
+			}
+			if mutation != "none" {
+				var n int
+				if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.document_allocations").Scan(&n); err != nil || n != 0 {
+					t.Fatal(n, err)
+				}
+			}
+		})
+	}
 }
 
 func (f financeFixture) approveDocument(t *testing.T, id, series string, amount int64) {
@@ -597,5 +699,227 @@ func TestDisposableDocumentPendingRequestRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestDisposableDocumentResultAbortRecovery(t *testing.T) {
+	for _, terminal := range []string{"aborted", "forbidden"} {
+		t.Run(terminal, func(t *testing.T) {
+			f := newFinanceFixture(t)
+			sa := f.actor(t, "super_admin")
+			o := f.captured(t)
+			d := f.invoiceDocument(t, o.Order.ID)
+			series := f.documentSeries(t, "invoice")
+			f.approveDocument(t, d.ID, series, o.Order.Quote.TotalPaise)
+			request := uuid.NewString()
+			if _, err := f.store.RequestDocumentRender(f.ctx, sa, d.ID, request, finance.RevisionRequest{ExpectedRevision: 1}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := f.store.LoadDocumentWork(f.ctx, d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := finance.DocumentResult{ErrorCode: "E_STORAGE"}
+			if terminal == "aborted" {
+				f.journal.failStage = "intent"
+				if err = f.store.RecordDocumentResult(f.ctx, d.ID, request, result); !errors.Is(err, checkout.ErrPending) {
+					t.Fatal(err)
+				}
+				f.journal.failStage = ""
+				if _, err = f.store.RequestDocumentRender(f.ctx, sa, d.ID, uuid.NewString(), finance.RevisionRequest{ExpectedRevision: 2}); err == nil {
+					t.Fatal("unconfirmed result replaced")
+				}
+				var last string
+				if err = f.pool.QueryRow(f.ctx, "SELECT last_operation_id FROM app.finance_documents WHERE id=$1", d.ID).Scan(&last); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = f.owner.Exec(f.ctx, "UPDATE app.financial_operations SET created_at=clock_timestamp()-interval '3 minutes' WHERE id=$1", last); err != nil {
+					t.Fatal(err)
+				}
+				f.journal.failStage = "applied"
+				if err = f.store.ReconcileFinancial(f.ctx); err == nil {
+					t.Fatal("unconfirmed abort unexpectedly confirmed")
+				}
+				f.journal.failStage = ""
+				if _, err = f.store.RequestDocumentRender(f.ctx, sa, d.ID, uuid.NewString(), finance.RevisionRequest{ExpectedRevision: 2}); err == nil {
+					t.Fatal("applied but unconfirmed abort replaced")
+				}
+				if err = f.store.ReconcileFinancial(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.journal.hook = func(e recovery.Evidence) {
+					if e.Kind == "document_result" && e.Stage == "intent" {
+						if _, e := f.owner.Exec(f.ctx, "UPDATE app.accounts SET role='admin' WHERE id=$1", sa.Account.ID); e != nil {
+							t.Error(e)
+						}
+					}
+				}
+				if err = f.store.RecordDocumentResult(f.ctx, d.ID, request, result); err == nil {
+					t.Fatal("late demotion accepted")
+				}
+				f.journal.hook = nil
+				if _, err = f.owner.Exec(f.ctx, "UPDATE app.accounts SET role='super_admin' WHERE id=$1", sa.Account.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			visible, e := f.store.Document(f.ctx, sa, d.ID)
+			if e != nil || !visible.AllowedActions.Render || visible.AllowedActions.Download {
+				t.Fatal("confirmed rejection hid explicit recovery", visible, e)
+			}
+			if _, e = f.store.RequestDocumentRender(f.ctx, sa, d.ID, uuid.NewString(), finance.RevisionRequest{ExpectedRevision: 1}); !errors.Is(e, checkout.ErrConflict) {
+				t.Fatal("stale recovery revision", e)
+			}
+			if terminal == "aborted" {
+				failedRetry := uuid.NewString()
+				f.journal.failStage = "intent"
+				if _, e = f.store.RequestDocumentRender(f.ctx, sa, d.ID, failedRetry, finance.RevisionRequest{ExpectedRevision: 2}); !errors.Is(e, checkout.ErrPending) {
+					t.Fatal(e)
+				}
+				f.journal.failStage = ""
+				if _, e = f.store.RequestDocumentRender(f.ctx, sa, d.ID, uuid.NewString(), finance.RevisionRequest{ExpectedRevision: 2}); e == nil {
+					t.Fatal("unresolved recovery replaced")
+				}
+				if _, e = f.owner.Exec(f.ctx, "UPDATE app.financial_operations SET created_at=clock_timestamp()-interval '3 minutes' WHERE id=$1", failedRetry); e != nil {
+					t.Fatal(e)
+				}
+				if e = f.store.ReconcileFinancial(f.ctx); e != nil {
+					t.Fatal(e)
+				}
+				f.journal.mu.Lock()
+				saved := f.journal.records[failedRetry+"applied"]
+				delete(f.journal.records, failedRetry+"applied")
+				f.journal.mu.Unlock()
+				if _, e = f.store.RequestDocumentRender(f.ctx, sa, d.ID, uuid.NewString(), finance.RevisionRequest{ExpectedRevision: 2}); e == nil {
+					t.Fatal("missing predecessor receipt accepted")
+				}
+				f.journal.mu.Lock()
+				f.journal.records[failedRetry+"applied"] = saved
+				f.journal.mu.Unlock()
+			}
+			retry := uuid.NewString()
+			for i := 0; i < 2; i++ {
+				if _, err = f.store.RequestDocumentRender(f.ctx, sa, d.ID, retry, finance.RevisionRequest{ExpectedRevision: 2}); err != nil {
+					t.Fatal("confirmed rejection blocked explicit recovery", err)
+				}
+			}
+			after, err := f.store.LoadDocumentWork(f.ctx, d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.ID != before.ID || after.OperationID != retry || !bytes.Equal(after.Snapshot, before.Snapshot) {
+				t.Fatal("recovery changed allocation", after)
+			}
+			var next, count int
+			if err = f.pool.QueryRow(f.ctx, "SELECT next_sequence,(SELECT count(*) FROM app.document_allocations WHERE document_id=$2) FROM app.document_series WHERE id=$1", series, d.ID).Scan(&next, &count); err != nil || next != 2 || count != 1 {
+				t.Fatal(next, count, err)
+			}
+			if err = f.store.RecordDocumentResult(f.ctx, d.ID, request, result); !errors.Is(err, checkout.ErrConflict) {
+				t.Fatal("old result accepted", err)
+			}
+			if err = f.store.RecordDocumentResult(f.ctx, d.ID, retry, result); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDisposableDocumentSyncAbortRecovery(t *testing.T) {
+	f := newFinanceFixture(t)
+	o := f.captured(t)
+	second := f
+	second.session = f.actor(t, "student")
+	q, err := f.store.CreateQuote(f.ctx, second.session, uuid.NewString(), f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o2, _, err := f.store.PrepareOrder(f.ctx, second.session, uuid.NewString(), checkout.CreateRequest{QuoteID: q.ID, AcceptTerms: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, e := f.store.ClaimDispatch(f.ctx, second.session, o2.Order.ID); e != nil || !ok {
+		t.Fatal(ok, e)
+	}
+	observation := capturedObservation(o2)
+	observation.Order.ID = "order_recovery_second"
+	observation.Payment.ID = "pay_recovery_second"
+	observation.Payment.OrderID = observation.Order.ID
+	if err = f.store.Associate(f.ctx, o2.Order.ID, observation.Order); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.Observe(f.ctx, o2.Order.ID, observation); err != nil {
+		t.Fatal(err)
+	}
+	f.journal.failStage = "intent"
+	if err = f.store.SyncDocuments(f.ctx, 100); !errors.Is(err, checkout.ErrPending) {
+		t.Fatal(err)
+	}
+	if err = f.store.SyncDocuments(f.ctx, 100); !errors.Is(err, checkout.ErrPending) {
+		t.Fatal("unresolved key replaced", err)
+	}
+	var count int
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.financial_operations WHERE kind='document_sync'").Scan(&count); err != nil || count != 1 {
+		t.Fatal("parallel sync successor", count, err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE app.financial_operations SET created_at=clock_timestamp()-interval '3 minutes' WHERE kind='document_sync'"); err != nil {
+		t.Fatal(err)
+	}
+	f.journal.failStage = ""
+	if err = f.store.ReconcileFinancial(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.journal.failStage = "intent"
+	for i := 0; i < 2; i++ {
+		if err = f.store.SyncDocuments(f.ctx, 100); !errors.Is(err, checkout.ErrPending) {
+			t.Fatal("unresolved successor replaced", err)
+		}
+	}
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.financial_operations WHERE kind='document_sync'").Scan(&count); err != nil || count != 2 {
+		t.Fatal("duplicate active successor", count, err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE app.financial_operations SET created_at=clock_timestamp()-interval '3 minutes' WHERE kind='document_sync' AND state='prepared'"); err != nil {
+		t.Fatal(err)
+	}
+	f.journal.failStage = ""
+	if err = f.store.ReconcileFinancial(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			var e error
+			for attempt := 0; attempt < 20; attempt++ {
+				e = f.store.SyncDocuments(f.ctx, 100)
+				if e == nil {
+					break
+				}
+				if !errors.Is(e, checkout.ErrRecovery) && !errors.Is(e, checkout.ErrPending) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			errs <- e
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if e := <-errs; e != nil {
+			t.Fatal("concurrent recovery", e)
+		}
+	}
+	for i := 0; i < 2; i++ {
+		if err = f.store.SyncDocuments(f.ctx, 100); err != nil {
+			t.Fatal("confirmed sync abort poisoned batch", err)
+		}
+	}
+	for _, id := range []string{o.Order.ID, o2.Order.ID} {
+		if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.finance_documents WHERE order_id=$1 AND status='awaiting_approval'", id).Scan(&count); err != nil || count != 1 {
+			t.Fatal(count, err)
+		}
+	}
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.document_allocations").Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.financial_operations WHERE kind='document_sync'").Scan(&count); err != nil || count != 4 {
+		t.Fatal("recovery generation", count, err)
 	}
 }

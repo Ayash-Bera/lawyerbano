@@ -49,7 +49,14 @@ func (s *PaymentStore) documentActions(ctx context.Context, tx pgx.Tx, session i
 		return nil
 	}
 	d.AllowedActions.Download = d.Status == "ready" && d.SHA256 != nil
-	if a.Role != "super_admin" || !a.EmailVerified || !a.ProfileComplete || (d.Status != "held" && d.Status != "awaiting_approval") {
+	if a.Role != "super_admin" || !a.EmailVerified || !a.ProfileComplete {
+		return nil
+	}
+	if d.Status == "render_pending" && d.LastOperationID != nil {
+		d.AllowedActions.Render = documentRenderPredecessor(ctx, tx, d.ID, d.OrderID, *d.LastOperationID, d.Revision) == nil
+		return nil
+	}
+	if d.Status != "held" && d.Status != "awaiting_approval" {
 		return nil
 	}
 	if d.Number != nil {
@@ -202,10 +209,8 @@ func (s *PaymentStore) DocumentArtifact(ctx context.Context, session identity.Se
 	if !canonicalID(id) {
 		return finance.DocumentArtifact{}, checkout.ErrValidation
 	}
-	if err := s.accounts.CheckHistory(ctx); err != nil {
-		return finance.DocumentArtifact{}, err
-	}
-	if _, err := s.verifiedHistory(ctx); err != nil {
+	fence, err := s.verifyDocumentFence(ctx, "", false, true)
+	if err != nil {
 		return finance.DocumentArtifact{}, err
 	}
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (finance.DocumentArtifact, error) {
@@ -213,7 +218,7 @@ func (s *PaymentStore) DocumentArtifact(ctx context.Context, session identity.Se
 		if _, _, err := s.lock(ctx, tx); err != nil {
 			return a, err
 		}
-		if err := s.documentEvidence(ctx, tx, "", true); err != nil {
+		if err := checkDocumentFence(ctx, tx, fence, true); err != nil {
 			return a, err
 		}
 		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {

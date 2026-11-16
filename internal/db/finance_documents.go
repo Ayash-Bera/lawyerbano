@@ -32,32 +32,84 @@ type documentSource struct {
 
 func documentHash(v []byte) string { h := sha256.Sum256(v); return hex.EncodeToString(h[:]) }
 
-// Verify the full exact history while guards exclude changes, including this operation's recorded intent.
-func (s *PaymentStore) documentEvidence(ctx context.Context, tx pgx.Tx, own string, security bool) error {
-	if s.journal == nil || s.accounts == nil {
-		return checkout.ErrRecovery
-	}
-	var epoch int64
-	if err := tx.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton AND NOT held").Scan(&epoch); err != nil {
-		return checkout.ErrRecovery
+type documentFence struct {
+	Epoch, Revision int64
+	Own             string
+	Financial       []financialOperation
+	Security        []operation
+}
+
+func documentStamp(ctx context.Context, tx pgx.Tx, own string, security bool) (documentFence, error) {
+	f := documentFence{Own: own}
+	if err := tx.QueryRow(ctx, "SELECT epoch,(SELECT revision FROM app.financial_guard WHERE singleton) FROM app.recovery_barrier WHERE singleton AND NOT held").Scan(&f.Epoch, &f.Revision); err != nil {
+		return f, checkout.ErrRecovery
 	}
 	rows, err := tx.Query(ctx, "SELECT "+financialColumns+" FROM app.financial_operations ORDER BY id LIMIT 501")
 	if err != nil {
-		return err
+		return f, err
 	}
-	records := []recovery.Evidence{}
-	var pendingApplied *recovery.Evidence
 	count := 0
 	for rows.Next() {
 		o, err := scanFinancial(rows)
 		if err != nil {
 			rows.Close()
-			return err
+			return f, err
 		}
 		count++
-		if count > 500 || o.Epoch != epoch || (o.State != "confirmed" && o.ID != own) {
+		if count > 500 || o.Epoch != f.Epoch || (o.State != "confirmed" && o.ID != own) {
 			rows.Close()
-			return checkout.ErrRecovery
+			return f, checkout.ErrRecovery
+		}
+		f.Financial = append(f.Financial, o)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil || !security {
+		return f, err
+	}
+	rows, err = tx.Query(ctx, "SELECT id,kind,intent_body,result_body,state FROM app.security_operations ORDER BY id LIMIT 501")
+	if err != nil {
+		return f, err
+	}
+	count = 0
+	for rows.Next() {
+		var o operation
+		if err = rows.Scan(&o.ID, &o.Kind, &o.Intent, &o.Result, &o.State); err != nil {
+			rows.Close()
+			return f, err
+		}
+		count++
+		var header struct {
+			Epoch int64 `json:"epoch"`
+		}
+		if count > 500 || o.State != "confirmed" || json.Unmarshal(o.Intent, &header) != nil || header.Epoch != f.Epoch {
+			rows.Close()
+			return f, checkout.ErrRecovery
+		}
+		o.Epoch = header.Epoch
+		f.Security = append(f.Security, o)
+	}
+	err = rows.Err()
+	rows.Close()
+	return f, err
+}
+
+func (s *PaymentStore) verifyDocumentFence(ctx context.Context, own string, replay, security bool) (documentFence, error) {
+	if s.journal == nil || s.accounts == nil {
+		return documentFence{}, checkout.ErrRecovery
+	}
+	f, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (documentFence, error) {
+		return documentStamp(ctx, tx, own, security)
+	})
+	if err != nil {
+		return f, err
+	}
+	records := []recovery.Evidence{}
+	var pendingApplied *recovery.Evidence
+	unrecorded := false
+	for _, o := range f.Financial {
+		if replay && o.ID == own && o.State == "prepared" {
+			unrecorded = true
 		}
 		records = append(records, recovery.Evidence{OperationID: o.ID, Kind: o.Kind, Stage: "intent", Body: o.Intent})
 		if o.State == "confirmed" {
@@ -66,78 +118,77 @@ func (s *PaymentStore) documentEvidence(ctx context.Context, tx pgx.Tx, own stri
 			pendingApplied = &recovery.Evidence{OperationID: o.ID, Kind: o.Kind, Stage: "applied", Body: financeReceipt(o)}
 		}
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if err = s.journal.Verify(ctx, epoch, records); err != nil {
-		if pendingApplied == nil || s.journal.Verify(ctx, epoch, append(records, *pendingApplied)) != nil {
-			return checkout.ErrRecovery
+	if !unrecorded {
+		if err = s.journal.Verify(ctx, f.Epoch, records); err != nil {
+			if pendingApplied == nil || s.journal.Verify(ctx, f.Epoch, append(records, *pendingApplied)) != nil {
+				return f, checkout.ErrRecovery
+			}
 		}
 	}
-	if !security {
-		return nil
+	if security {
+		if s.accounts.journal == nil {
+			return f, checkout.ErrRecovery
+		}
+		records = []recovery.Evidence{}
+		for _, o := range f.Security {
+			receipt, _ := json.Marshal(map[string]any{"epoch": f.Epoch, "intent_sha256": documentHash(o.Intent), "result": json.RawMessage(o.Result)})
+			records = append(records, recovery.Evidence{OperationID: o.ID, Kind: o.Kind, Stage: "intent", Body: o.Intent}, recovery.Evidence{OperationID: o.ID, Kind: o.Kind, Stage: "applied", Body: receipt})
+		}
+		if err = s.accounts.journal.Verify(ctx, f.Epoch, records); err != nil {
+			return f, checkout.ErrRecovery
+		}
 	}
-	return s.documentSecurityEvidence(ctx, tx)
+	return f, nil
 }
 
-func (s *PaymentStore) documentSecurityEvidence(ctx context.Context, tx pgx.Tx) error {
-	if s.accounts.journal == nil {
-		return checkout.ErrRecovery
-	}
-	var epoch int64
-	if err := tx.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton").Scan(&epoch); err != nil {
-		return err
-	}
-	rows, err := tx.Query(ctx, "SELECT id,kind,intent_body,result_body,state FROM app.security_operations ORDER BY id LIMIT 501")
+func checkDocumentFence(ctx context.Context, tx pgx.Tx, want documentFence, security bool) error {
+	got, err := documentStamp(ctx, tx, want.Own, security)
 	if err != nil {
 		return err
 	}
-	records := []recovery.Evidence{}
-	count := 0
-	for rows.Next() {
-		var id, kind, state string
-		var intent, result []byte
-		if err = rows.Scan(&id, &kind, &intent, &result, &state); err != nil {
-			rows.Close()
-			return err
-		}
-		count++
-		var header struct {
-			Epoch int64 `json:"epoch"`
-		}
-		if count > 500 || state != "confirmed" || json.Unmarshal(intent, &header) != nil || header.Epoch != epoch {
-			rows.Close()
-			return checkout.ErrRecovery
-		}
-		receipt, _ := json.Marshal(map[string]any{"epoch": epoch, "intent_sha256": documentHash(intent), "result": json.RawMessage(result)})
-		records = append(records, recovery.Evidence{OperationID: id, Kind: kind, Stage: "intent", Body: intent}, recovery.Evidence{OperationID: id, Kind: kind, Stage: "applied", Body: receipt})
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	if err = s.accounts.journal.Verify(ctx, epoch, records); err != nil {
+	a, _ := json.Marshal(want)
+	b, _ := json.Marshal(got)
+	if !bytes.Equal(a, b) {
 		return checkout.ErrRecovery
 	}
 	return nil
 }
 
-func (s *PaymentStore) documentReplayEvidence(ctx context.Context, tx pgx.Tx, op string) error {
-	var state string
-	err := tx.QueryRow(ctx, "SELECT state FROM app.financial_operations WHERE id=$1", op).Scan(&state)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return s.documentSecurityEvidence(ctx, tx)
-	}
-	if err != nil {
+type documentIntentJournal struct {
+	recovery.EvidenceJournal
+	op          string
+	afterIntent func(context.Context) error
+	verified    bool
+}
+
+func (j *documentIntentJournal) Record(ctx context.Context, e recovery.Evidence) error {
+	if err := j.EvidenceJournal.Record(ctx, e); err != nil {
 		return err
 	}
-	if state == "prepared" {
-		return s.documentSecurityEvidence(ctx, tx)
+	if !j.verified && e.OperationID == j.op && e.Stage == "intent" {
+		if err := j.afterIntent(ctx); err != nil {
+			return err
+		}
+		j.verified = true
 	}
-	return s.documentEvidence(ctx, tx, op, true)
+	return nil
+}
+
+// A private forwarding journal verifies after intent I/O, before critical opens its apply transaction.
+func (s *PaymentStore) documentCritical(ctx context.Context, id, kind, actor, order string, payload any, reserve func(context.Context, pgx.Tx) error, security bool, apply func(context.Context, pgx.Tx) (any, error)) ([]byte, error) {
+	var fence documentFence
+	local := *s
+	local.journal = &documentIntentJournal{EvidenceJournal: s.journal, op: id, afterIntent: func(ctx context.Context) error {
+		var err error
+		fence, err = s.verifyDocumentFence(ctx, id, false, security)
+		return err
+	}}
+	return local.critical(ctx, id, kind, actor, order, payload, reserve, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		if err := checkDocumentFence(ctx, tx, fence, security); err != nil {
+			return nil, err
+		}
+		return apply(ctx, tx)
+	})
 }
 
 func documentSourceAt(ctx context.Context, tx pgx.Tx, id string, lock bool) (documentSource, error) {
@@ -254,6 +305,122 @@ func documentSourceAt(ctx context.Context, tx pgx.Tx, id string, lock bool) (doc
 	return v, nil
 }
 
+type documentRecoveryRequest struct {
+	DocumentID             string                  `json:"document_id"`
+	SourceOperationID      string                  `json:"source_operation_id"`
+	SourceSHA256           string                  `json:"source_sha256"`
+	RequestOperationID     string                  `json:"request_operation_id"`
+	PredecessorOperationID string                  `json:"predecessor_operation_id"`
+	Request                finance.RevisionRequest `json:"request"`
+}
+
+func documentRejected(ctx context.Context, tx pgx.Tx, id, op, order string) (financialOperation, documentRecoveryRequest, error) {
+	o, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", op))
+	var request documentRecoveryRequest
+	if err != nil {
+		return o, request, err
+	}
+	var result financialResult
+	if o.State != "confirmed" || o.OrderID != order || json.Unmarshal(o.Result, &result) != nil || result.Error == "" || len(result.Data) != 0 {
+		return o, request, checkout.ErrRecovery
+	}
+	if result.Error != "operation_aborted" && financeCode(financeError(result.Error)) != result.Error {
+		return o, request, checkout.ErrRecovery
+	}
+	canonical, _ := json.Marshal(financialResult{Error: result.Error})
+	if !bytes.Equal(canonical, o.Result) {
+		return o, request, checkout.ErrRecovery
+	}
+	var intent struct {
+		Epoch   int64           `json:"epoch"`
+		ID      string          `json:"operation_id"`
+		Kind    string          `json:"kind"`
+		Actor   string          `json:"actor_id"`
+		Order   string          `json:"order_id"`
+		Hash    string          `json:"request_sha256"`
+		Request json.RawMessage `json:"request"`
+	}
+	if json.Unmarshal(o.Intent, &intent) != nil || json.Unmarshal(intent.Request, &request) != nil || intent.Epoch != o.Epoch || intent.ID != o.ID || intent.Kind != o.Kind || intent.Actor != o.ActorID || intent.Order != o.OrderID || request.DocumentID != id {
+		return o, request, checkout.ErrRecovery
+	}
+	hash := sha256.Sum256(append([]byte(o.Kind+"|"+o.ActorID+"|"+o.OrderID+"|"), intent.Request...))
+	if !bytes.Equal(hash[:], o.Hash) || intent.Hash != hex.EncodeToString(hash[:]) {
+		return o, request, checkout.ErrRecovery
+	}
+	var bound bool
+	if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.finance_operation_resources WHERE operation_id=$1 AND resource_kind='document' AND resource_id=$2)", op, id).Scan(&bound); err != nil {
+		return o, request, err
+	}
+	if !bound {
+		return o, request, checkout.ErrRecovery
+	}
+	return o, request, nil
+}
+
+func documentSyncPredecessor(ctx context.Context, tx pgx.Tx, v documentSource, op string) error {
+	if op == "" {
+		return nil
+	}
+	o, r, err := documentRejected(ctx, tx, v.ID, op, v.OrderID)
+	if err != nil {
+		return err
+	}
+	if o.Kind != "document_sync" || o.ActorID != v.ActorID || r.SourceOperationID != v.OperationID || r.SourceSHA256 != hex.EncodeToString(v.Hash) || string(o.Result) != `{"error":"operation_aborted"}` {
+		return checkout.ErrRecovery
+	}
+	return nil
+}
+
+func documentSyncOperation(ctx context.Context, tx pgx.Tx, v documentSource) (string, string, error) {
+	op := uuid.NewSHA1(uuid.NameSpaceOID, []byte("document-sync:v1|"+v.ID)).String()
+	predecessor := ""
+	for i := 0; i < 100; i++ {
+		o, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", op))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return op, predecessor, nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		if o.State != "confirmed" || string(o.Result) != `{"error":"operation_aborted"}` {
+			return op, predecessor, nil
+		}
+		if err = documentSyncPredecessor(ctx, tx, v, op); err != nil {
+			return "", "", err
+		}
+		predecessor = op
+		op = uuid.NewSHA1(uuid.NameSpaceOID, []byte("document-sync-retry:v1|"+v.ID+"|"+predecessor)).String()
+	}
+	return "", "", checkout.ErrRecovery
+}
+
+func documentRenderPredecessor(ctx context.Context, tx pgx.Tx, id, order, predecessor string, revision uint64) error {
+	var current string
+	if err := tx.QueryRow(ctx, "SELECT change_operation_id FROM app.finance_documents WHERE id=$1", id).Scan(&current); err != nil {
+		return err
+	}
+	for i := 0; i < 100 && canonicalID(predecessor); i++ {
+		o, r, err := documentRejected(ctx, tx, id, predecessor, order)
+		if err != nil {
+			return err
+		}
+		if o.Kind == "document_result" && r.RequestOperationID == current {
+			var bound bool
+			if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.document_render_requests WHERE operation_id=$1 AND document_id=$2 AND actor_id=$3)", current, id, o.ActorID).Scan(&bound); err != nil {
+				return err
+			}
+			if bound {
+				return nil
+			}
+		}
+		if o.Kind != "document_render" || r.Request.ExpectedRevision != revision {
+			return checkout.ErrConflict
+		}
+		predecessor = r.PredecessorOperationID
+	}
+	return checkout.ErrRecovery
+}
+
 func (s *PaymentStore) SyncDocuments(ctx context.Context, limit int) error {
 	if limit < 1 || limit > 100 {
 		return checkout.ErrValidation
@@ -273,7 +440,18 @@ func (s *PaymentStore) SyncDocuments(ctx context.Context, limit int) error {
 		if err != nil {
 			return err
 		}
-		op := uuid.NewSHA1(uuid.NameSpaceOID, []byte("document-sync:v1|"+id)).String()
+		selection, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) ([2]string, error) {
+			op, previous, e := documentSyncOperation(ctx, tx, before)
+			return [2]string{op, previous}, e
+		})
+		if err != nil {
+			return err
+		}
+		op, predecessor := selection[0], selection[1]
+		payload := map[string]any{"document_id": id, "source_operation_id": before.OperationID, "source_sha256": hex.EncodeToString(before.Hash)}
+		if predecessor != "" {
+			payload["predecessor_operation_id"] = predecessor
+		}
 		reserve := func(ctx context.Context, tx pgx.Tx) error {
 			v, e := documentSourceAt(ctx, tx, id, true)
 			if e != nil {
@@ -282,19 +460,22 @@ func (s *PaymentStore) SyncDocuments(ctx context.Context, limit int) error {
 			if !bytes.Equal(v.Hash, before.Hash) {
 				return checkout.ErrConflict
 			}
+			if e = documentSyncPredecessor(ctx, tx, v, predecessor); e != nil {
+				return e
+			}
 			_, e = tx.Exec(ctx, `INSERT INTO app.finance_operation_resources(operation_id,resource_kind,resource_id) VALUES($1,'document',$2)`, op, id)
 			return e
 		}
-		_, err = s.critical(ctx, op, "document_sync", before.ActorID, before.OrderID, map[string]any{"document_id": id, "source_operation_id": before.OperationID, "source_sha256": hex.EncodeToString(before.Hash)}, reserve, func(ctx context.Context, tx pgx.Tx) (any, error) {
-			if err := s.documentEvidence(ctx, tx, op, false); err != nil {
-				return nil, err
-			}
+		_, err = s.documentCritical(ctx, op, "document_sync", before.ActorID, before.OrderID, payload, reserve, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
 			v, e := documentSourceAt(ctx, tx, id, true)
 			if e != nil {
 				return nil, e
 			}
 			if !bytes.Equal(v.Hash, before.Hash) {
 				return nil, checkout.ErrConflict
+			}
+			if e = documentSyncPredecessor(ctx, tx, v, predecessor); e != nil {
+				return nil, e
 			}
 			if _, e = tx.Exec(ctx, `INSERT INTO app.finance_documents(id,order_id,refund_id,kind,student_id,source_operation_id,source_hash,original_document_id,status,revision,change_operation_id,last_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_approval',1,$9,$9)`, id, v.OrderID, v.RefundID, v.Kind, v.ActorID, v.OperationID, v.Hash, v.OriginalID, op); e != nil {
 				return nil, e
@@ -348,7 +529,7 @@ func (s *PaymentStore) documentSA(ctx context.Context, tx pgx.Tx, actor string) 
 	return err
 }
 
-func (s *PaymentStore) documentRequestState(ctx context.Context, tx pgx.Tx, session identity.Session, id, op string, revision uint64) (documentSource, finance.Document, error) {
+func (s *PaymentStore) documentRequestState(ctx context.Context, tx pgx.Tx, session identity.Session, id, op, predecessor string, revision uint64) (documentSource, finance.Document, error) {
 	v, err := documentSourceAt(ctx, tx, id, true)
 	if err != nil {
 		return v, finance.Document{}, err
@@ -367,7 +548,17 @@ func (s *PaymentStore) documentRequestState(ctx context.Context, tx pgx.Tx, sess
 	if !confirmed || v.Order.Snapshot.MerchantContext != s.options.MerchantContext || (d.OperationStatus != "confirmed" && (d.LastOperationID == nil || *d.LastOperationID != op)) {
 		return v, d, checkout.ErrRecovery
 	}
-	if d.Revision != revision || (d.Status != "awaiting_approval" && d.Status != "held") {
+	if d.Status == "render_pending" {
+		if predecessor == "" || d.LastOperationID == nil || (*d.LastOperationID != op && *d.LastOperationID != predecessor) {
+			return v, d, checkout.ErrConflict
+		}
+		if err = documentRenderPredecessor(ctx, tx, id, d.OrderID, predecessor, revision); err != nil {
+			return v, d, err
+		}
+	} else if d.Status != "awaiting_approval" && d.Status != "held" {
+		return v, d, checkout.ErrConflict
+	}
+	if d.Revision != revision {
 		return v, d, checkout.ErrConflict
 	}
 	return v, d, nil
@@ -449,11 +640,16 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 	if err != nil {
 		return finance.Operation{}, err
 	}
+	predecessor := ""
+	fence, err := s.verifyDocumentFence(ctx, op, true, true)
+	if err != nil {
+		return finance.Operation{}, err
+	}
 	if err = withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, _, e := s.lock(ctx, tx); e != nil {
 			return e
 		}
-		if e := s.documentReplayEvidence(ctx, tx, op); e != nil {
+		if e := checkDocumentFence(ctx, tx, fence, true); e != nil {
 			return e
 		}
 		if e := lockAnchors(ctx, tx, false, session.Account.ID); e != nil {
@@ -466,6 +662,23 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		if a.Role != "super_admin" {
 			return identity.ErrForbidden
 		}
+		var prior []byte
+		e = tx.QueryRow(ctx, "SELECT intent_body FROM app.financial_operations WHERE id=$1", op).Scan(&prior)
+		if e == nil {
+			var intent struct {
+				Request documentRecoveryRequest `json:"request"`
+			}
+			if json.Unmarshal(prior, &intent) != nil {
+				return checkout.ErrRecovery
+			}
+			predecessor = intent.Request.PredecessorOperationID
+		} else if errors.Is(e, pgx.ErrNoRows) {
+			if before.Status == "render_pending" && before.LastOperationID != nil {
+				predecessor = *before.LastOperationID
+			}
+		} else {
+			return e
+		}
 		return nil
 	}); err != nil {
 		return finance.Operation{}, err
@@ -474,7 +687,7 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		if e := lockAnchors(ctx, tx, false, session.Account.ID); e != nil {
 			return e
 		}
-		v, d, e := s.documentRequestState(ctx, tx, session, id, op, in.ExpectedRevision)
+		v, d, e := s.documentRequestState(ctx, tx, session, id, op, predecessor, in.ExpectedRevision)
 		if e != nil {
 			return e
 		}
@@ -489,11 +702,12 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		_, e = tx.Exec(ctx, "UPDATE app.finance_documents SET last_operation_id=$2 WHERE id=$1", id, op)
 		return e
 	}
-	_, opErr := s.critical(ctx, op, "document_render", session.Account.ID, before.OrderID, map[string]any{"document_id": id, "request": in}, reserve, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		if e := s.documentEvidence(ctx, tx, op, true); e != nil {
-			return nil, e
-		}
-		v, d, e := s.documentRequestState(ctx, tx, session, id, op, in.ExpectedRevision)
+	payload := map[string]any{"document_id": id, "request": in}
+	if predecessor != "" {
+		payload["predecessor_operation_id"] = predecessor
+	}
+	_, opErr := s.documentCritical(ctx, op, "document_render", session.Account.ID, before.OrderID, payload, reserve, true, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		v, d, e := s.documentRequestState(ctx, tx, session, id, op, predecessor, in.ExpectedRevision)
 		if e != nil {
 			return nil, e
 		}
@@ -603,14 +817,15 @@ func (s *PaymentStore) LoadDocumentWork(ctx context.Context, id string) (finance
 	if !canonicalID(id) {
 		return finance.DocumentWork{}, checkout.ErrValidation
 	}
-	if _, err := s.verifiedHistory(ctx); err != nil {
+	fence, err := s.verifyDocumentFence(ctx, "", false, true)
+	if err != nil {
 		return finance.DocumentWork{}, err
 	}
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (finance.DocumentWork, error) {
 		if _, _, err := s.lock(ctx, tx); err != nil {
 			return finance.DocumentWork{}, err
 		}
-		if err := s.documentEvidence(ctx, tx, "", true); err != nil {
+		if err := checkDocumentFence(ctx, tx, fence, true); err != nil {
 			return finance.DocumentWork{}, err
 		}
 		w, _, err := s.loadDocumentWork(ctx, tx, id, "", "")
@@ -627,12 +842,16 @@ func (s *PaymentStore) RecordDocumentResult(ctx context.Context, id, request str
 		return err
 	}
 	op := uuid.NewSHA1(uuid.NameSpaceOID, []byte("document-result:v1|"+request+"|"+documentHash(raw))).String()
+	fence, err := s.verifyDocumentFence(ctx, op, true, true)
+	if err != nil {
+		return err
+	}
 	var order, actor string
 	err = withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, _, e := s.lock(ctx, tx); e != nil {
 			return e
 		}
-		if e := s.documentReplayEvidence(ctx, tx, op); e != nil {
+		if e := checkDocumentFence(ctx, tx, fence, true); e != nil {
 			return e
 		}
 		var current bool
@@ -684,10 +903,7 @@ func (s *PaymentStore) RecordDocumentResult(ctx context.Context, id, request str
 		_, e := tx.Exec(ctx, "UPDATE app.finance_documents SET last_operation_id=$2 WHERE id=$1", id, op)
 		return e
 	}
-	_, err = s.critical(ctx, op, "document_result", actor, order, map[string]any{"document_id": id, "request_operation_id": request, "result": result}, reserve, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		if e := s.documentEvidence(ctx, tx, op, true); e != nil {
-			return nil, e
-		}
+	_, err = s.documentCritical(ctx, op, "document_result", actor, order, map[string]any{"document_id": id, "request_operation_id": request, "result": result}, reserve, true, func(ctx context.Context, tx pgx.Tx) (any, error) {
 		if _, e := check(ctx, tx); e != nil {
 			return nil, e
 		}
