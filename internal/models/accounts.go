@@ -76,9 +76,11 @@ type SecurityChange struct {
 	Phone            string     `json:"phone"`
 }
 type OperationStatus struct {
-	OperationID string `json:"operation_id"`
-	Status      string `json:"status"`
-	AccountID   string `json:"account_id,omitempty"`
-	Revision    uint64 `json:"revision,omitempty"`
-	Error       string `json:"error,omitempty"`
+	OperationID  string `json:"operation_id"`
+	Status       string `json:"status"`
+	AccountID    string `json:"account_id,omitempty"`
+	Revision     uint64 `json:"revision,omitempty"`
+	Error        string `json:"error,omitempty"`
+	ResourceType string `json:"resource_type,omitempty"`
+	ResourceID   string `json:"resource_id,omitempty"`
 }

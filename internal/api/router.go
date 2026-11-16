@@ -57,7 +57,8 @@ func New(o Options) http.Handler {
 		if available {
 			available = o.Identity.ready.Load()
 		}
-		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "purchases": false, "instructor_roster": false, "checkout": false, "callbacks": o.Leads != nil})
+		catalogueAvailable := available && o.Identity.Catalogue != nil
+		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": false, "instructor_roster": false, "checkout": false, "callbacks": o.Leads != nil})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -170,6 +171,7 @@ func New(o Options) http.Handler {
 	})
 	if o.Identity != nil {
 		o.Identity.mount(r)
+		o.Identity.mountInstructorCatalogue(r)
 	}
 	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
 		if o.Identity != nil && (prefix == "/auth" || prefix == "/v1/me" || prefix == "/v1/staff" || prefix == "/v1/operations") {

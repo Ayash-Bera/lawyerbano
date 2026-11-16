@@ -213,7 +213,7 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := db.NewStore(pool, []byte(strings.Repeat("y", 32)))
-	router := New(Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: []string{"http://127.0.0.1:3104"}, Identity: &IdentityOptions{Service: service, Accounts: repository, FrontendOrigin: "http://127.0.0.1:3104"}})
+	router := New(Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: []string{"http://127.0.0.1:3104"}, Identity: &IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, FrontendOrigin: "http://127.0.0.1:3104"}})
 	var cookie *http.Cookie
 	csrf := ""
 	request := func(method, path, body string) *httptest.ResponseRecorder {
@@ -283,6 +283,22 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	}
 	if w := request("GET", "/v1/staff/students", ""); w.Code != 200 {
 		t.Fatalf("staff read after bootstrap: %d %s", w.Code, w.Body.String())
+	}
+	created := request("POST", "/v1/staff/courses", `{"slug":"local-http-course","title":"Local HTTP course","summary":"Local protocol test","description":"Local test content only","image_url":"","content_approval_ref":"local-test-only","reason":"Create local fixture"}`)
+	var receipt struct {
+		Data models.OperationStatus `json:"data"`
+	}
+	if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &receipt) != nil || receipt.Data.ResourceID == "" {
+		t.Fatalf("catalogue creation: %d %s", created.Code, created.Body.String())
+	}
+	if w := request("GET", "/v1/staff/courses/"+receipt.Data.ResourceID, ""); w.Code != 200 {
+		t.Fatalf("catalogue protected read: %d %s", w.Code, w.Body.String())
+	}
+	if w := request("POST", "/v1/staff/courses/"+receipt.Data.ResourceID+"/publication", `{"published":true,"expected_revision":1,"reason":"Publish local fixture"}`); w.Code != 200 {
+		t.Fatalf("catalogue publication: %d %s", w.Code, w.Body.String())
+	}
+	if w := request("GET", "/v1/courses/local-http-course", ""); w.Code != 200 {
+		t.Fatalf("confirmed public course: %d %s", w.Code, w.Body.String())
 	}
 	if w := request("PATCH", "/v1/staff/accounts/"+uuid.NewString()+"/status", `{"blocked":true,"expected_revision":1,"reason":"unknown account"}`); w.Code != 404 {
 		t.Fatalf("unknown target must be terminal: %d %s", w.Code, w.Body.String())

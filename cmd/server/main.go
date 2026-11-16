@@ -65,7 +65,7 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("initialize identity service: %w", err)
 		}
-		accounts = &api.IdentityOptions{Service: service, Accounts: repository, Cookies: identity.CookieConfig{Secure: cfg.Environment == "production"}, FrontendOrigin: cfg.Identity.FrontendOrigin}
+		accounts = &api.IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, Cookies: identity.CookieConfig{Secure: cfg.Environment == "production"}, FrontendOrigin: cfg.Identity.FrontendOrigin}
 		accounts.SetReady(repository.CheckHistory(ctx) == nil)
 		receiptCtx, cancelReceipts := context.WithCancel(ctx)
 		var receipts sync.WaitGroup

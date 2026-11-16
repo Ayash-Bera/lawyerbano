@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
@@ -28,12 +29,15 @@ func NewIdentityStore(pool *pgxpool.Pool, journal recovery.EvidenceJournal) *Ide
 }
 
 type operationResult struct {
-	AccountID  string         `json:"account_id,omitempty"`
-	Revision   uint64         `json:"revision,omitempty"`
-	SessionID  string         `json:"session_id,omitempty"`
-	Generation uint64         `json:"generation,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	Grant      *grantEvidence `json:"grant,omitempty"`
+	AccountID    string          `json:"account_id,omitempty"`
+	Revision     uint64          `json:"revision,omitempty"`
+	SessionID    string          `json:"session_id,omitempty"`
+	Generation   uint64          `json:"generation,omitempty"`
+	Error        string          `json:"error,omitempty"`
+	Grant        *grantEvidence  `json:"grant,omitempty"`
+	ResourceType string          `json:"resource_type,omitempty"`
+	ResourceID   string          `json:"resource_id,omitempty"`
+	Catalogue    json.RawMessage `json:"catalogue,omitempty"`
 }
 type grantEvidence struct {
 	ID        string     `json:"id"`
@@ -79,6 +83,8 @@ func lockAnchors(ctx context.Context, tx pgx.Tx, exclusive bool, ids ...string) 
 }
 func businessCode(err error) string {
 	switch {
+	case errors.Is(err, catalog.ErrPublicationBlocked):
+		return "publication_blocked"
 	case errors.Is(err, identity.ErrSessionStale):
 		return "session_stale"
 	case errors.Is(err, identity.ErrForbidden):
@@ -103,6 +109,8 @@ func businessCode(err error) string {
 }
 func codeError(code string) error {
 	switch code {
+	case "publication_blocked":
+		return catalog.ErrPublicationBlocked
 	case "":
 		return nil
 	case "session_stale":

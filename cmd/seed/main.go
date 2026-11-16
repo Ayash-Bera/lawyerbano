@@ -30,13 +30,14 @@ func main() {
 		os.Exit(1)
 	}
 	defer conn.Close(context.Background())
-	_, err = conn.Exec(ctx, `INSERT INTO app.courses(id,slug,title,summary,description,published) VALUES
- ('11111111-1111-4111-8111-111111111111','local-contract-law','Local development: Contract Law','Sample course for local interface checks.','This is sample development content, not a published LawyerBano offer.',true) ON CONFLICT(id) DO NOTHING;
+	_, err = conn.Exec(ctx, `INSERT INTO app.courses(id,slug,title,summary,description,published,content_approval_ref) VALUES
+ ('11111111-1111-4111-8111-111111111111','local-contract-law','Local development: Contract Law','Sample course for local interface checks.','This is sample development content, not a published LawyerBano offer.',true,'local-development-content-only') ON CONFLICT(id) DO NOTHING;
+ UPDATE app.courses SET content_approval_ref='local-development-content-only' WHERE id='11111111-1111-4111-8111-111111111111' AND slug='local-contract-law' AND title='Local development: Contract Law';
  INSERT INTO app.batches(id,course_id,title,starts_at,ends_at,sales_open_at,sales_close_at,price_paise,instructor_names,published) VALUES
  ('22222222-2222-4222-8222-222222222222','11111111-1111-4111-8111-111111111111','Local sample batch',now()+interval '14 days',now()+interval '30 days',now()-interval '1 day',now()+interval '13 days',10000,ARRAY['Local sample instructor'],true) ON CONFLICT(id) DO NOTHING`)
 	if err != nil {
 		log.Error("local sample insertion failed")
 		os.Exit(1)
 	}
-	log.Info("local sample present", "checkout", false)
+	log.Info("local sample present", "checkout", false, "batch_offer", false)
 }

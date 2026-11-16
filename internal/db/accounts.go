@@ -424,6 +424,8 @@ func (s *IdentityStore) Operation(ctx context.Context, session identity.Session,
 			out.AccountID = r.AccountID
 			out.Revision = r.Revision
 			out.Error = r.Error
+			out.ResourceType = r.ResourceType
+			out.ResourceID = r.ResourceID
 		}
 		return out, nil
 	})

@@ -1,0 +1,21 @@
+# Catalogue administration
+
+The catalogue uses the current managed session and database authority. Super admins create and edit courses, batches, price/policy versions and instructor assignments. Admins read inventory. Instructors read only their current assigned course summaries and individually authorized batches. The public `catalogue.view` action does not grant private inventory access. `catalogue.staff_view` cannot be delegated through a grant.
+
+Price and policy versions are append-only. The runtime role cannot update or delete them, and database triggers reject changes even through the owner connection. Composite foreign keys bind a price to its batch and a policy to its course. Amounts are integer INR paise, from 1 through 9000000000000000. Public prices include applicable taxes. An approval reference is an operator-supplied pointer to evidence, not independent verification of tax or legal treatment.
+
+Published course content and batch fields must be unpublished before editing. A course slug becomes fixed after its first publication. Course unpublication hides public offers; it does not alter purchased learning entitlements, attendance or certificates. Price/policy creation never changes a batch's selected version. Assignment creation/revocation is separate from provider host eligibility and does not create a meeting.
+
+Publication checks run again under the current session, account anchors and resource locks. They require approved content and schedule disclosures, exact owned price/policy versions, future start/cutoff, no held classes, and an eligible instructor assignment covering the batch start. A future sale opening is allowed. There is no enrollment limit. Teaching boundaries and provider meeting scheduling remain separate work.
+
+Every catalogue write uses a UUID `Idempotency-Key`, current `expected_revision` where applicable, and a reason. The existing independent encrypted intent/applied receipt protocol stores the resource snapshot and exact generated identities. A public offer requires the relevant operation to be confirmed. Pending results return 202 and must not be shown as saved. Polling `/v1/operations/{id}` returns the canonical outcome; a rejected operation is not replayed after the facts change. The bounded recovery-history limit and unproved hosted R2 setup still apply.
+
+The receipt revision belongs to the aggregate whose revision the request supplied: course creation starts at 1; policy creation, batch creation and assignment changes advance the parent course; price creation advances the batch. Clients refetch the returned resource and its parent after confirmation. IDs identify the created version or assignment when applicable.
+
+Endpoints use the existing credentialed, no-store API client and CSRF header. Staff course lists accept `q`, `status=all|published|unpublished`, `limit` and `cursor`. Details include draft and closed batches, selected version IDs, immutable version history and structured publication blockers. Instructor responses filter embedded batches separately. The instructor picker returns account IDs and display names, never contact details.
+
+Migration 6 preserves existing content and IDs. Rows without approval references, selected versions or eligible assignments do not become approved offers. The explicit development seed labels its content as local test material and leaves its batch unavailable; it does not manufacture instructor identities, independent security receipts or tax approval. Repository tests create isolated, clearly marked fixtures to exercise a complete offer lifecycle.
+
+Checks include the disposable database catalogue journey and the real router with the supported SDK, local HTTPS identity fixture, Postgres and an independent filesystem test journal. Those are local protocol checks. Actual hosted identity, R2 retention/region, restore/checkpoint compaction, tax approval, provider permissions and target-device operation remain release gates. Checkout, uploads and meetings remain disabled.
+
+Primary references: [PostgreSQL constraints](https://www.postgresql.org/docs/current/ddl-constraints.html), [view security](https://www.postgresql.org/docs/current/sql-createview.html), [Supabase database connections](https://supabase.com/docs/guides/database/connecting-to-postgres).

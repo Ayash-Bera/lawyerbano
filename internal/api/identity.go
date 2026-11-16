@@ -43,6 +43,7 @@ type AccountRepository interface {
 type IdentityOptions struct {
 	Service        AuthService
 	Accounts       AccountRepository
+	Catalogue      catalog.AdminRepository
 	Cookies        identity.CookieConfig
 	FrontendOrigin string
 	ready          atomic.Bool
@@ -77,7 +78,12 @@ func meData(v identityContext) any {
 	}{v.Account, meSession{v.Session.AccessExpiresAt, v.Session.AbsoluteExpiresAt, v.Session.IdleExpiresAt, v.Session.AccessExpiresAt.Add(-identity.RefreshWindow), v.Session.CSRFToken}, v.Permissions}
 }
 func identityError(w http.ResponseWriter, r *http.Request, err error) {
+	var validation *catalog.ValidationError
 	switch {
+	case errors.As(err, &validation):
+		failure(w, r, 422, "validation", "Check the highlighted fields.", validation.Fields)
+	case errors.Is(err, catalog.ErrPublicationBlocked):
+		failure(w, r, 409, "publication_blocked", "Resolve the publication requirements and reload before publishing.", nil)
 	case errors.Is(err, identity.ErrSessionStale):
 		failure(w, r, 401, "session_stale", "This session changed. Sign in again if needed.", nil)
 	case errors.Is(err, identity.ErrReauthenticationRequired):
@@ -398,6 +404,8 @@ func (o *IdentityOptions) mount(router chi.Router) {
 				err = identity.ErrUnauthenticated
 			case "not_found":
 				err = db.ErrNotFound
+			case "publication_blocked":
+				err = catalog.ErrPublicationBlocked
 			}
 			identityError(w, r, err)
 			return
@@ -406,6 +414,7 @@ func (o *IdentityOptions) mount(router chi.Router) {
 	})
 	router.Route("/v1/staff", func(staff chi.Router) {
 		staff.Use(o.authenticate, staffOnly(false))
+		o.mountCatalogueStaff(staff)
 		staff.Get("/students", func(w http.ResponseWriter, r *http.Request) {
 			q, ok := parseStaffQuery(w, r)
 			if !ok {

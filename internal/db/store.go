@@ -86,7 +86,7 @@ func (s *Store) batches(ctx context.Context, tx pgx.Tx, courses []catalog.Course
 		index[ids[i]] = i
 		courses[i].Batches = []catalog.Batch{}
 	}
-	rows, err := tx.Query(ctx, `SELECT id,course_id,title,starts_at,ends_at,sales_close_at,price_paise,currency,tax_inclusive,access_years,instructor_names FROM app.public_batches WHERE course_id=ANY($1::uuid[]) ORDER BY starts_at,id`, ids)
+	rows, err := tx.Query(ctx, `SELECT id,course_id,title,starts_at,ends_at,sales_close_at,price_paise,currency,tax_inclusive,access_years,instructor_names,price_version_id,policy_version_id,refund_terms,schedule_disclosure FROM app.public_batches WHERE course_id=ANY($1::uuid[]) ORDER BY starts_at,id`, ids)
 	if err != nil {
 		return fmt.Errorf("list batches: %w", err)
 	}
@@ -94,9 +94,12 @@ func (s *Store) batches(ctx context.Context, tx pgx.Tx, courses []catalog.Course
 	for rows.Next() {
 		var b catalog.Batch
 		var courseID string
-		if err := rows.Scan(&b.ID, &courseID, &b.Title, &b.StartsAt, &b.EndsAt, &b.SalesCloseAt, &b.PricePaise, &b.Currency, &b.TaxInclusive, &b.AccessYears, &b.InstructorNames); err != nil {
+		if err := rows.Scan(&b.ID, &courseID, &b.Title, &b.StartsAt, &b.EndsAt, &b.SalesCloseAt, &b.PricePaise, &b.Currency, &b.TaxInclusive, &b.AccessYears, &b.InstructorNames, &b.PriceVersionID, &b.PolicyVersionID, &b.RefundTerms, &b.ScheduleDisclosure); err != nil {
 			return fmt.Errorf("read batch: %w", err)
 		}
+		b.Timezone = "Asia/Kolkata"
+		b.ClassAttendancePercent = catalog.ClassAttendancePercent
+		b.CertificateClassesPercent = catalog.CertificateClassesPercent
 		i := index[courseID]
 		courses[i].Batches = append(courses[i].Batches, b)
 	}

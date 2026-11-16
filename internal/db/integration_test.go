@@ -61,8 +61,11 @@ func TestDisposableDatabase(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM app.accounts").Scan(&backendAccounts); err != nil {
 		t.Fatal("trusted identity repository cannot read accounts", err)
 	}
-	if _, err := pool.Exec(ctx, "SELECT * FROM app.courses"); err == nil {
-		t.Fatal("runtime can read draft courses")
+	if _, err := pool.Exec(ctx, "SELECT * FROM app.courses"); err != nil {
+		t.Fatal("trusted catalogue repository cannot read drafts", err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM app.courses"); err == nil {
+		t.Fatal("runtime can hard-delete courses")
 	}
 	owner, err := pgx.Connect(ctx, ownerURL)
 	if err != nil {
@@ -86,11 +89,14 @@ func TestDisposableDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := db.NewStore(pool, []byte(strings.Repeat("x", 32)))
+	if _, err = owner.Exec(ctx, "UPDATE app.courses SET content_approval_ref='local-test-content-evidence' WHERE published"); err != nil {
+		t.Fatal(err)
+	}
 	page, err := store.List(ctx, catalog.Query{Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(page.Courses) != 1 || page.Courses[0].Slug != "course-a" || page.NextCursor == nil || len(page.Courses[0].Batches) != 1 || page.Courses[0].Batches[0].Title != "Future" {
+	if len(page.Courses) != 1 || page.Courses[0].Slug != "course-a" || page.NextCursor == nil || len(page.Courses[0].Batches) != 0 {
 		t.Fatalf("unexpected page: %+v", page)
 	}
 	after, err := catalog.DecodeCursor(*page.NextCursor)
