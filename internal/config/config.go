@@ -59,6 +59,13 @@ func Parse(get func(string) string) (Config, error) {
 	if runtime.User.Username() == migration.User.Username() {
 		return Config{}, errors.New("database runtime and migration identities must differ")
 	}
+	if c.Environment == "production" {
+		runtimeProject, runtimeOK := poolerProject(runtime.User.Username())
+		migrationProject, migrationOK := poolerProject(migration.User.Username())
+		if !runtimeOK || !migrationOK || runtimeProject != migrationProject {
+			return Config{}, errors.New("production database identities require the same explicit project suffix")
+		}
+	}
 	for _, s := range strings.Split(get("ALLOWED_ORIGINS"), ",") {
 		s = strings.TrimSpace(s)
 		u, e := url.Parse(s)
@@ -106,4 +113,18 @@ func databaseURL(raw, environment, key string, port int) (*url.URL, error) {
 		return nil, fmt.Errorf("%s must target loopback outside production", key)
 	}
 	return u, nil
+}
+
+func poolerProject(username string) (string, bool) {
+	separator := strings.LastIndexByte(username, '.')
+	if separator < 1 || separator == len(username)-1 {
+		return "", false
+	}
+	project := username[separator+1:]
+	for _, r := range project {
+		if !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') {
+			return "", false
+		}
+	}
+	return project, true
 }

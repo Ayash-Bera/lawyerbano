@@ -28,7 +28,7 @@ Run `fish scripts/local-db.fish stop` to remove this session's local database. T
 
 The production configuration parser requires runtime Supabase transaction port 6543, migration session port 5432, the same pooler hostname/database, distinct usernames and sslmode=verify-full. The migration connection is the documented IPv4 session-pool exception. It is not the direct IPv6 endpoint. Provider account configuration and CA-chain verification remain deployment work. No application setting enables an auth or payment success stub.
 
-Database URL query options are limited to sslmode, sslrootcert, connect_timeout and application_name, each occurring once. Host, port, database and identity overrides in the query are rejected so they cannot bypass the validated URL authority.
+Database URL query options are limited to sslmode, sslrootcert, connect_timeout and application_name, each occurring once. Host, port, database and identity overrides in the query are rejected so they cannot bypass the validated URL authority. Production usernames must include the same nonempty project-ref suffix, such as app.abcdefghijklmnopqrst and owner.abcdefghijklmnopqrst. The role prefixes may differ. Missing or mismatched suffixes fail during configuration parsing, before migrations or runtime connections. Local development usernames do not need a suffix.
 
 ## Database boundary
 

@@ -37,8 +37,8 @@ func TestProductionRequiresVerifiedPoolerConnections(t *testing.T) {
 	if _, err := Parse(func(k string) string { return m[k] }); err == nil {
 		t.Fatal("insecure production settings accepted")
 	}
-	m["DATABASE_URL"] = "postgres://runtime:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full"
-	m["MIGRATION_DATABASE_URL"] = "postgres://owner:secret@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full"
+	m["DATABASE_URL"] = "postgres://runtime.abcdefghijklmnopqrst:secret@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full"
+	m["MIGRATION_DATABASE_URL"] = "postgres://owner.abcdefghijklmnopqrst:secret@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full"
 	m["ALLOWED_ORIGINS"] = "https://lawyerbano.com"
 	c, err := Parse(func(k string) string { return m[k] })
 	if err != nil {
@@ -47,8 +47,37 @@ func TestProductionRequiresVerifiedPoolerConnections(t *testing.T) {
 	if c.Port != 8080 || len(c.RateLimitKey) != 32 {
 		t.Fatal("invalid defaults")
 	}
-	m["MIGRATION_DATABASE_URL"] = "postgres://owner:secret@other.pooler.supabase.com:5432/postgres?sslmode=verify-full"
+	m["MIGRATION_DATABASE_URL"] = "postgres://owner.abcdefghijklmnopqrst:secret@other.pooler.supabase.com:5432/postgres?sslmode=verify-full"
 	if _, err = Parse(func(k string) string { return m[k] }); err == nil {
 		t.Fatal("different database target accepted")
+	}
+}
+
+func TestProductionProjectIdentityBeforeConnections(t *testing.T) {
+	for _, tc := range []struct {
+		name, runtime, owner string
+		valid                bool
+	}{
+		{"same project different roles", "app.abcdefghijklmnopqrst", "owner.abcdefghijklmnopqrst", true},
+		{"different projects", "app.abcdefghijklmnopqrst", "owner.zyxwvutsrqponmlkjihg", false},
+		{"runtime missing suffix", "app", "owner.abcdefghijklmnopqrst", false},
+		{"owner missing suffix", "app.abcdefghijklmnopqrst", "owner", false},
+		{"empty suffix", "app.", "owner.", false},
+		{"empty role", ".abcdefghijklmnopqrst", "owner.abcdefghijklmnopqrst", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := values()
+			m["APP_ENV"] = "production"
+			m["ALLOWED_ORIGINS"] = "https://lawyerbano.com"
+			m["DATABASE_URL"] = "postgres://" + tc.runtime + ":sensitive-marker@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full"
+			m["MIGRATION_DATABASE_URL"] = "postgres://" + tc.owner + ":sensitive-marker@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full"
+			_, err := Parse(func(k string) string { return m[k] })
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, error=%v", tc.valid, err)
+			}
+			if err != nil && (strings.Contains(err.Error(), "sensitive-marker") || strings.Contains(err.Error(), "postgres://")) {
+				t.Fatal("credentials disclosed")
+			}
+		})
 	}
 }
