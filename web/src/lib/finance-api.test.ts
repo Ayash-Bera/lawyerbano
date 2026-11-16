@@ -12,6 +12,59 @@ const receipt = {
 };
 const client = () => createApiClient("http://127.0.0.1:8080");
 afterEach(() => vi.unstubAllGlobals());
+it("preserves a confirmed finance receipt returned with HTTP 202 uncertainty", async () => {
+  const confirmed = { ...receipt, status: "confirmed", resource_id: other };
+  const fetch = vi.fn(async () => jsonReply(confirmed, 202));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    client().refundAction("csrf", other, "execute", { expected_revision: 1 }, id),
+  ).resolves.toEqual(confirmed);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it.each([
+  [
+    "rejected",
+    { ...receipt, status: "rejected", error_code: "refund_state_conflict" },
+  ],
+  ["unknown status", { ...receipt, status: "processed" }],
+  ["missing kind", { ...receipt, status: "confirmed", resource_kind: undefined }],
+  ["different kind", { ...receipt, status: "confirmed", resource_kind: "export" }],
+  ["different key", { ...receipt, status: "confirmed", operation_id: other }],
+  ["different resource", { ...receipt, status: "confirmed", resource_id: id }],
+])("rejects a %s finance receipt in HTTP 202", async (_name, value) => {
+  const fetch = vi.fn(async () => jsonReply(value, 202));
+  vi.stubGlobal("fetch", fetch);
+  await expect(
+    client().refundAction("csrf", other, "execute", { expected_revision: 1 }, id),
+  ).rejects.toMatchObject({ code: "invalid_response" });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+it("keeps confirmed security receipts subject to the ordinary HTTP 202 guard", async () => {
+  const confirmed = {
+    operation_id: id,
+    status: "confirmed",
+    account_id: other,
+    revision: 2,
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(jsonReply(confirmed, 200))
+    .mockResolvedValueOnce(jsonReply(confirmed, 202));
+  vi.stubGlobal("fetch", fetch);
+  const change = () =>
+    client().changeRole(
+      "csrf",
+      other,
+      { role: "admin", expected_revision: 1, reason: "Review role" },
+      id,
+    );
+  await expect(change()).resolves.toEqual(confirmed);
+  await expect(change()).rejects.toMatchObject({
+    code: "invalid_response",
+    status: 202,
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
 it("sends refund requests once with current CSRF, original key and no-store credentials", async () => {
   const fetch = vi.fn(async () => jsonReply(receipt, 202));
   vi.stubGlobal("fetch", fetch);

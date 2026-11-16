@@ -167,6 +167,7 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     schema: z.ZodType<T>,
     init?: RequestInit,
     pendingOrder = false,
+    financeReceipt = false,
   ): Promise<{ data: T; status: number }> {
     if (!origin) throw new ApiError("not_configured");
     let response: Response;
@@ -202,19 +203,18 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
         );
       throw new ApiError("unavailable", response.status);
     }
-    if (
-      response.status === 202 &&
-      !pendingOrder &&
-      !z
-        .object({
-          data: z.object({
+    if (response.status === 202 && !pendingOrder) {
+      const receiptSchema = financeReceipt
+        ? financeOperationSchema.refine(
+            (value) => value.status === "pending" || value.status === "confirmed",
+          )
+        : z.object({
             operation_id: z.string().min(1),
             status: z.literal("pending"),
-          }),
-        })
-        .safeParse(body).success
-    )
-      throw new ApiError("invalid_response", response.status);
+          });
+      if (!z.object({ data: receiptSchema }).safeParse(body).success)
+        throw new ApiError("invalid_response", response.status);
+    }
     const parsed = z
       .object({ request_id: z.string(), data: schema })
       .safeParse(body);
@@ -247,7 +247,13 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     resourceId?: string,
     init?: RequestInit,
   ) {
-    const result = await request(path, financeOperationSchema, init);
+    const { data: result } = await requestWithStatus(
+      path,
+      financeOperationSchema,
+      init,
+      false,
+      true,
+    );
     if (
       result.operation_id !== key ||
       (kind && result.resource_kind !== kind) ||
