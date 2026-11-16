@@ -100,6 +100,14 @@ func zoomTokenEvidence(raw []byte) error {
 	if err != nil {
 		return err
 	}
+	// The OAuth library decodes these fields with case-insensitive struct matching.
+	for key := range fields {
+		for _, canonical := range []string{"access_token", "token_type", "refresh_token", "expires_in", "error", "error_description", "error_uri"} {
+			if key != canonical && strings.EqualFold(key, canonical) {
+				return ErrValidation
+			}
+		}
+	}
 	f := zoomFields{values: fields}
 	access, kind := f.text("access_token", 8192, true), f.text("token_type", 32, true)
 	f.integer("expires_in", true, 1, 3600)
@@ -381,11 +389,21 @@ func zoomPage(fields map[string]any, key, previous string) ([]map[string]any, st
 		return nil, "", ErrValidation
 	}
 	f := zoomFields{values: fields}
-	f.integer("page_size", false, 0, 100)
-	f.integer("total_records", false, 0, 2147483647)
-	f.integer("page_count", false, 0, 2147483647)
-	if f.err != nil {
+	pageSize := f.integer("page_size", false, 0, 100)
+	total := f.integer("total_records", false, 0, 2147483647)
+	pages := f.integer("page_count", false, 0, 2147483647)
+	if f.err != nil || (pageSize != nil && *pageSize < len(array)) {
 		return nil, "", ErrValidation
+	}
+	if total != nil {
+		if *total < len(array) || (previous == "" && token == "" && *total != len(array)) || (token != "" && *total <= len(array)) {
+			return nil, "", ErrValidation
+		}
+	}
+	if pages != nil {
+		if (*pages == 0 && (len(array) > 0 || previous != "" || token != "")) || (*pages == 1 && (previous != "" || token != "")) || (*pages > 1 && previous == "" && token == "") {
+			return nil, "", ErrValidation
+		}
 	}
 	items := make([]map[string]any, 0, len(array))
 	for _, value := range array {

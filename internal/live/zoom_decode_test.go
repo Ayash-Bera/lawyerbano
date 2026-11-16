@@ -188,6 +188,75 @@ func TestZoomPaginationRejectsIncompleteOrConflictingEvidence(t *testing.T) {
 	}
 }
 
+func TestZoomPageCountsCannotClaimMissingRowsAreComplete(t *testing.T) {
+	for _, method := range []struct {
+		name, item string
+		call       func(*Zoom, string) (int, bool, error)
+	}{
+		{"meetings", zoomMeetingJSON, func(z *Zoom, previous string) (int, bool, error) {
+			page, err := z.ListMeetings(context.Background(), "owner-1", previous)
+			return len(page.Meetings), page.Terminal, err
+		}},
+		{"registrants", `{"id":"reg-1","email":"a@example.com","status":"pending"}`, func(z *Zoom, previous string) (int, bool, error) {
+			page, err := z.ListRegistrants(context.Background(), "98765432101", "pending", previous)
+			return len(page.Registrants), page.Terminal, err
+		}},
+		{"participants", `{"user_id":"1"}`, func(z *Zoom, previous string) (int, bool, error) {
+			page, err := z.ReadParticipants(context.Background(), "occurrence-one=", previous)
+			return len(page.Participants), page.Terminal, err
+		}},
+	} {
+		for _, tc := range []struct {
+			name, previous, next, counts string
+			empty, valid                 bool
+		}{
+			{"first_complete", "", "", `,"total_records":1,"page_count":1,"page_size":100`, false, true},
+			{"empty_complete", "", "", `,"total_records":0,"page_count":1,"page_size":100`, true, true},
+			{"missing_first", "", "", `,"total_records":1,"page_count":1,"page_size":100`, true, false},
+			{"partial_first", "", "", `,"total_records":2,"page_count":1,"page_size":100`, false, false},
+			{"total_below_rows", "previous", "", `,"total_records":0,"page_count":2,"page_size":100`, false, false},
+			{"size_below_rows", "", "", `,"total_records":1,"page_count":1,"page_size":0`, false, false},
+			{"zero_pages", "", "", `,"total_records":1,"page_count":0,"page_size":100`, false, false},
+			{"missing_pages", "", "", `,"page_count":2,"page_size":100`, false, false},
+			{"extra_page", "", "next", `,"total_records":2,"page_count":1,"page_size":100`, false, false},
+			{"exhausted_total", "", "next", `,"total_records":1,"page_count":2,"page_size":100`, false, false},
+			{"continuation_complete", "previous", "", `,"total_records":101,"page_count":2,"page_size":100`, false, true},
+			{"first_nonterminal", "", "next", `,"total_records":2,"page_count":2,"page_size":100`, false, true},
+			{"unknown_counts", "", "", "", false, true},
+		} {
+			t.Run(method.name+"/"+tc.name, func(t *testing.T) {
+				item := method.item
+				if tc.empty {
+					item = ""
+				}
+				var reads atomic.Int64
+				z, _ := zoomFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					reads.Add(1)
+					_, _ = io.WriteString(w, `{"`+method.name+`":[`+item+`],"next_page_token":"`+tc.next+`"`+tc.counts+`}`)
+				})
+				count, terminal, err := method.call(z, tc.previous)
+				if reads.Load() != 1 {
+					t.Fatal("page read was retried")
+				}
+				if tc.valid {
+					wantCount := 1
+					if tc.empty {
+						wantCount = 0
+					}
+					if err != nil || count != wantCount || terminal != (tc.next == "") {
+						t.Fatalf("consistent page rejected: %v", err)
+					}
+				} else {
+					var pe *ProviderError
+					if !errors.As(err, &pe) || pe.HTTPStatus != 200 || pe.OutcomeUnknown || terminal || count != 0 {
+						t.Fatalf("contradictory page accepted: %v, count=%d terminal=%t", err, count, terminal)
+					}
+				}
+			})
+		}
+	}
+}
+
 type zoomTrackedBody struct {
 	io.Reader
 	closed *atomic.Int64
@@ -295,6 +364,91 @@ func TestZoomMalformedOAuthSuccessNeverDispatchesMeeting(t *testing.T) {
 		if !errors.As(err, &pe) || pe.HTTPStatus != 200 || pe.OutcomeUnknown || calls.Load() != 1 || strings.Contains(err.Error(), "private-") {
 			t.Errorf("invalid token escaped boundary: %v, calls=%d", err, calls.Load())
 		}
+	}
+}
+
+func TestZoomOAuthOnlyDocumentedSuccessMayAuthorizeMutation(t *testing.T) {
+	for _, status := range []int{200, 201, 202} {
+		for _, tc := range []struct{ name, body string }{
+			{"valid", `{"access_token":"private-marker-value","token_type":"bearer","expires_in":3600}`},
+			{"duplicate", `{"access_token":"first","access_token":"private-marker-value","token_type":"bearer","expires_in":3600}`},
+			{"overlong_ttl", `{"access_token":"private-marker-value","token_type":"bearer","expires_in":7200}`},
+			{"malformed", `{"access_token":"private-marker-value"`},
+		} {
+			t.Run(http.StatusText(status)+"/"+tc.name, func(t *testing.T) {
+				var tokens, mutations, closed atomic.Int64
+				z, err := NewZoom(ZoomConfig{AccountID: "account-1", ClientID: "test-client", ClientSecret: "test-secret"}, zoomRoundTrip(func(r *http.Request) (*http.Response, error) {
+					responseStatus, body := status, tc.body
+					if r.URL.Host == "zoom.us" {
+						tokens.Add(1)
+					} else {
+						mutations.Add(1)
+						responseStatus, body = 201, zoomMeetingJSON
+					}
+					return &http.Response{StatusCode: responseStatus, Header: http.Header{"Content-Type": {"application/json"}}, Body: &zoomTrackedBody{Reader: strings.NewReader(body), closed: &closed}}, nil
+				}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := z.CreateMeeting(context.Background(), zoomSpec())
+				if status == 200 && tc.name == "valid" {
+					if err != nil || got.ID != "98765432101" || tokens.Load() != 1 || mutations.Load() != 1 || closed.Load() != 2 {
+						t.Fatalf("valid token rejected: %v", err)
+					}
+					return
+				}
+				var pe *ProviderError
+				if !errors.As(err, &pe) || pe.HTTPStatus != status || pe.OutcomeUnknown || pe.RetryableRead || tokens.Load() != 1 || mutations.Load() != 0 || closed.Load() != 1 || got.ID != "" || z.token != nil || strings.Contains(err.Error(), "private-marker") {
+					t.Fatalf("invalid OAuth response authorized mutation: %v, tokens=%d mutations=%d closed=%d", err, tokens.Load(), mutations.Load(), closed.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestZoomOAuthRejectsCaseAliasesBeforeLibraryDecode(t *testing.T) {
+	for _, tc := range []struct{ name, alias string }{
+		{"canonical", ""},
+		{"uppercase_expiry", `,"EXPIRES_IN":7200`},
+		{"mixed_expiry", `,"ExPiReS_In":7200`},
+		{"escaped_expiry", `,"\u0045XPIRES_IN":7200`},
+		{"escaped_duplicate", `,"expi\u0072es_in":7200`},
+		{"uppercase_access", `,"ACCESS_TOKEN":"private-marker-alias"`},
+		{"mixed_access", `,"Access_Token":"private-marker-alias"`},
+		{"escaped_access", `,"\u0041CCESS_TOKEN":"private-marker-alias"`},
+		{"token_type", `,"TOKEN_TYPE":"bearer"`},
+		{"refresh_token", `,"REFRESH_TOKEN":""`},
+		{"error", `,"ERROR":""`},
+		{"error_description", `,"ERROR_DESCRIPTION":"private-marker-alias"`},
+		{"error_uri", `,"ERROR_URI":"https://private-marker.example"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tokens, mutations, closed atomic.Int64
+			z, err := NewZoom(ZoomConfig{AccountID: "account-1", ClientID: "test-client", ClientSecret: "test-secret"}, zoomRoundTrip(func(r *http.Request) (*http.Response, error) {
+				status, body := 200, `{"access_token":"canonical","token_type":"bearer","expires_in":3600`+tc.alias+`}`
+				if r.URL.Host == "zoom.us" {
+					tokens.Add(1)
+				} else {
+					mutations.Add(1)
+					status, body = 201, zoomMeetingJSON
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: &zoomTrackedBody{Reader: strings.NewReader(body), closed: &closed}}, nil
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := z.CreateMeeting(context.Background(), zoomSpec())
+			if tc.alias == "" {
+				if err != nil || got.ID != "98765432101" || tokens.Load() != 1 || mutations.Load() != 1 || closed.Load() != 2 {
+					t.Fatalf("canonical OAuth rejected: %v", err)
+				}
+				return
+			}
+			var pe *ProviderError
+			if !errors.As(err, &pe) || pe.HTTPStatus != 200 || pe.OutcomeUnknown || tokens.Load() != 1 || mutations.Load() != 0 || closed.Load() != 1 || got.ID != "" || z.token != nil || strings.Contains(err.Error(), "private-marker") {
+				t.Fatalf("OAuth alias reached library: %v, mutations=%d", err, mutations.Load())
+			}
+		})
 	}
 }
 

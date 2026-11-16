@@ -70,7 +70,10 @@ func (t zoomBoundedTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	if readErr != nil || closeErr != nil || len(body) > zoomBodyLimit {
 		return nil, zoomFailure(resp.StatusCode, resp.Header, nil, false, true)
 	}
-	if r.URL.Host == "zoom.us" && resp.StatusCode == http.StatusOK {
+	if r.URL.Host == "zoom.us" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if resp.StatusCode != http.StatusOK {
+			return nil, &ProviderError{HTTPStatus: resp.StatusCode}
+		}
 		if err := zoomTokenEvidence(body); err != nil {
 			return nil, &ProviderError{HTTPStatus: http.StatusOK}
 		}
