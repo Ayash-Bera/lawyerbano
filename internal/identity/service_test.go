@@ -251,6 +251,21 @@ func TestPurchaseReturnPaths(t *testing.T) {
 	}
 }
 
+func TestRefundAndDocumentReturnPaths(t *testing.T) {
+	id := "a85d9161-56ac-48e4-9928-9092d31dcf9a"
+	for _, suffix := range []string{"refunds", "documents"} {
+		value := "/orders/" + id + "/" + suffix
+		if !allowedReturnPath(value) || !allowedReturnPath("/account/complete-profile?return_to="+url.QueryEscape(value)) {
+			t.Errorf("safe financial history return rejected: %s", value)
+		}
+		for _, bad := range []string{value + "/", value + "/extra", value + "?token=x", "/orders/" + strings.ToUpper(id) + "/" + suffix, strings.ReplaceAll(value, "/", "%2F")} {
+			if allowedReturnPath(bad) {
+				t.Errorf("unsafe financial return accepted: %s", bad)
+			}
+		}
+	}
+}
+
 func TestAuthenticationBoundaries(t *testing.T) {
 	for _, scenario := range []string{"incomplete-valid", "invalid-jwt", "expired-jwt", "absolute", "idle", "revoked", "rotating", "disabled", "wrong-binding", "wrong-subject", "stale-security", "future-security", "security-error", "deleted", "provider-blocked", "changed-empty-reset", "late-local-block"} {
 		t.Run(scenario, func(t *testing.T) {

@@ -372,6 +372,11 @@ func purchaseReturnPath(value string) bool {
 		id = strings.TrimPrefix(value, "/checkout?batch=")
 	case strings.HasPrefix(value, "/orders/"):
 		id = strings.TrimPrefix(value, "/orders/")
+		if strings.HasSuffix(id, "/refunds") {
+			id = strings.TrimSuffix(id, "/refunds")
+		} else if strings.HasSuffix(id, "/documents") {
+			id = strings.TrimSuffix(id, "/documents")
+		}
 	default:
 		return false
 	}

@@ -287,6 +287,13 @@ func TestDisposableDatabase(t *testing.T) {
 			t.Fatalf("initial migration lock ignored cancellation: elapsed=%v err=%v", time.Since(started), err)
 		}
 	})
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := owner.Exec(cleanup, "UPDATE public.schema_migrations SET dirty=false"); err != nil {
+			t.Error("restore disposable migration state", err)
+		}
+	}()
 	if _, err := owner.Exec(ctx, "UPDATE public.schema_migrations SET dirty=true"); err != nil {
 		t.Fatal(err)
 	}
