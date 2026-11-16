@@ -155,3 +155,12 @@ Production checkout remains incomplete until those external proofs, known-expire
 Private artifacts require the complete `FINANCE_R2_ACCOUNT_ID`, `FINANCE_R2_ACCESS_KEY_ID`, `FINANCE_R2_SECRET_ACCESS_KEY` and `FINANCE_R2_BUCKET` group. Use an explicitly private bucket with its own approved retention and access policy. Document execution also requires absolute `FINANCE_RENDER_RUNTIME` and `FINANCE_RENDER_SOCKET` paths, a preloaded immutable `FINANCE_RENDER_IMAGE` SHA256 ID, exact `FINANCE_RENDER_MANIFEST_SHA256` and an explicit `FINANCE_RENDER_SESSION_ID` label. All storage and runtime values must be supplied together; no path, image, merchant or tax default is inferred.
 
 The document worker requires a Linux amd64 host with the configured local Docker socket and supported hard resource limits. It verifies actual manifest bytes and runs offline with a read-only filesystem. A rendering refusal keeps its allocated identity; `E_CLEANUP_UNCONFIRMED` requires operator reconciliation of the labelled container before resuming. The local renderer refuses affected text when extraction fidelity cannot be established. Accountant, script/template and dedicated production runtime acceptance remain external gates.
+Finance jobs retain one immutable queue association per original request. Report,
+document render and CSV jobs have a 90-second visibility lease and a 60-second
+caller deadline; the renderer keeps its own stricter 20-second limit. Every
+database write and final completion checks the current delivery. A confirmed
+stored result is recovered without repeating generation. Failed deliveries retain
+the existing five-attempt cap. Exhausted jobs require operator reconciliation;
+the scheduler does not silently replace their request or allocate a new document
+number. An explicit authorized document retry creates a new request generation
+while keeping the original document identity.

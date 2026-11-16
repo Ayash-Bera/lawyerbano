@@ -12,6 +12,8 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/documentrender"
+	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/Ayash-Bera/lawyerbano/internal/observability"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
@@ -45,6 +47,7 @@ func run() error {
 	store := db.NewStore(pool, cfg.RateLimitKey)
 	var financial *db.PaymentStore
 	var service *checkout.Service
+	financeJobs := financeJobHandler{reports: cfg.Finance.Reports, assets: cfg.Finance.Assets}
 	if cfg.Payments.Configured {
 		securityJournal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -60,8 +63,30 @@ func run() error {
 		}
 		financial = db.NewPaymentStore(pool, db.NewIdentityStore(pool, securityJournal), financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
 		service = checkout.NewService(financial, provider)
+		financeJobs.store = financial
+		if cfg.Finance.Reports {
+			financeJobs.report = finance.NewReportService(financial, provider).Process
+		}
+		if cfg.Finance.Assets {
+			objects, err := finance.NewArtifacts(cfg.Finance.Storage, nil)
+			if err != nil {
+				return fmt.Errorf("initialize artifact storage: %w", err)
+			}
+			renderer, err := documentrender.New(cfg.Finance.Renderer)
+			if err != nil {
+				return fmt.Errorf("initialize document runtime: %w", err)
+			}
+			financeJobs.export = finance.NewExportService(exportTaskRepository{financial}, objects).Process
+			financeJobs.document = func(ctx context.Context, id, request string) error {
+				repo := documentTaskRepository{DocumentRepository: financial, id: id, request: request}
+				return finance.NewDocumentService(repo, renderer, objects, cfg.Finance.Renderer.ImageID, cfg.Finance.Renderer.ManifestSHA256).Process(ctx, id)
+			}
+		}
 	}
 	handle := func(ctx context.Context, message jobs.Message) error {
+		if message.Kind == "finance_report" || message.Kind == "document_render" || message.Kind == "export_csv" {
+			return financeJobs.Handle(ctx, message)
+		}
 		if message.Kind != "payment_reconcile" && message.Kind != "payment_event" {
 			return store.HandleJob(ctx, message)
 		}
@@ -124,12 +149,22 @@ func run() error {
 						if err := financial.EnqueueReconciliation(cycle); err != nil {
 							log.Warn("payment reconciliation enqueue deferred")
 						}
+						if cfg.Finance.Assets {
+							if err := financial.SyncDocuments(cycle, 100); err != nil {
+								log.Warn("document synchronization deferred")
+							}
+						}
+						if cfg.Finance.Reports || cfg.Finance.Assets {
+							if err := financial.EnqueueFinanceTasks(cycle, cfg.Finance.Reports, cfg.Finance.Assets, 100); err != nil {
+								log.Warn("finance task enqueue deferred")
+							}
+						}
 					}
 					cancel()
 				}
 			}
 		}
 	}()
-	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled)
+	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
 	return (jobs.Worker{Queue: store, Handle: handle, PollInterval: time.Second, Logger: log}).Run(ctx)
 }
