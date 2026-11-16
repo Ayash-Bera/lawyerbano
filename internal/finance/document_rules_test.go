@@ -158,7 +158,7 @@ func TestDocumentSnapshotAndResultRules(t *testing.T) {
 			t.Fatal(code, err)
 		}
 	}
-	for _, code := range []string{"E_STORAGE", "E_ARTIFACT_CONFLICT"} {
+	for _, code := range []string{"E_STORAGE", "E_ARTIFACT_CONFLICT", "E_CLEANUP_UNCONFIRMED"} {
 		t.Run(code, func(t *testing.T) {
 			if err := ValidateDocumentResult(id, DocumentResult{ErrorCode: code}); err != nil {
 				t.Fatal("safe orchestration code refused", err)

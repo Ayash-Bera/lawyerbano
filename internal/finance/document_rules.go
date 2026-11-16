@@ -323,7 +323,7 @@ func ValidateDocumentResult(id string, v DocumentResult) error {
 		switch v.ErrorCode {
 		case "E_ARGUMENTS", "E_JSON", "E_SCHEMA", "E_INPUT_SIZE", "E_GLYPH", "E_ASSET", "E_ENVIRONMENT", "E_PAGE_LIMIT", "E_OUTPUT_SIZE", "E_RESOURCE", "E_RENDER", "E_TEXT_FIDELITY":
 			return nil
-		case "E_STORAGE", "E_ARTIFACT_CONFLICT":
+		case "E_STORAGE", "E_ARTIFACT_CONFLICT", "E_CLEANUP_UNCONFIRMED":
 			return nil
 		default:
 			return ErrValidation
