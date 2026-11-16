@@ -1,0 +1,1 @@
+DROP TABLE IF EXISTS app.finance_dispute_reviews,app.finance_disputes,app.finance_settlements,app.finance_report_rows,app.finance_report_observations,app.finance_reports,app.finance_report_dates,app.finance_report_requests;
