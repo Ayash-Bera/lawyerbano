@@ -261,7 +261,9 @@ func (s *PaymentStore) Disputes(ctx context.Context, session identity.Session, l
 			if err != nil {
 				return out, err
 			}
-			d.AllowedActions.Review = ready && confirmed && a.Role == "super_admin"
+			if err = s.disputeActions(ctx, tx, &d, ready, confirmed, a.Role == "super_admin"); err != nil {
+				return out, err
+			}
 			if !ready {
 				d.OperationStatus = "pending"
 			}
@@ -304,7 +306,9 @@ func (s *PaymentStore) Dispute(ctx context.Context, session identity.Session, id
 		if err != nil {
 			return d, err
 		}
-		d.AllowedActions.Review = ready && confirmed && a.Role == "super_admin"
+		if err = s.disputeActions(ctx, tx, &d, ready, confirmed, a.Role == "super_admin"); err != nil {
+			return d, err
+		}
 		if !ready {
 			d.OperationStatus = "pending"
 		}

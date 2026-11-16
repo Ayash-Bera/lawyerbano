@@ -27,7 +27,7 @@ func TestDisposableReportStaffProjectionAndReview(t *testing.T) {
 			t.Fatal(page, err)
 		}
 		d := page.Disputes[0]
-		if d.AmountPaise != "9223372036854775807" || d.Currency != "USD" || d.OrderID != nil || d.Evidence.PurchaseConsent || len(d.Evidence.DocumentIDs) != 0 || d.AccessSuspended || d.AllowedActions.Suspend || d.AllowedActions.ReleaseSuspension || d.AllowedActions.Reconcile {
+		if d.AmountPaise != "9223372036854775807" || d.Currency != "USD" || d.OrderID != nil || d.Evidence.PurchaseConsent || len(d.Evidence.DocumentIDs) != 0 || d.AccessSuspended || d.AllowedActions.Suspend || d.AllowedActions.ReleaseSuspension || d.AllowedActions.Reconcile != (actor.ID == sa.ID) {
 			t.Fatal("invented evidence/action", d)
 		}
 		if d.AllowedActions.Review != (actor.ID == sa.ID) {

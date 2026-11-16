@@ -196,9 +196,19 @@ func (s *PaymentStore) FinanceOperation(ctx context.Context, session identity.Se
 	if !canonicalID(id) {
 		return finance.Operation{}, checkout.ErrValidation
 	}
+	fence, err := s.reportFence(ctx)
+	if err != nil {
+		return finance.Operation{}, err
+	}
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (finance.Operation, error) {
 		out := finance.Operation{OperationID: id, Status: "pending"}
-		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
+		if err := s.accounts.lockGuard(ctx, tx); err != nil {
+			return out, err
+		}
+		if err := checkReportFence(ctx, tx, fence); err != nil {
+			return out, err
+		}
+		if _, err := s.exportBrowser(ctx, tx, session); err != nil {
 			return out, err
 		}
 		o, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", id))
@@ -214,10 +224,7 @@ func (s *PaymentStore) FinanceOperation(ctx context.Context, session identity.Se
 			}
 			return out, err
 		}
-		if out.ResourceKind != "refund" {
-			return out, checkout.ErrNotFound
-		}
-		if _, _, err := s.refundOrder(ctx, tx, session, o.OrderID, false); err != nil {
+		if err := s.financeOperationAuthority(ctx, tx, session, o, out); err != nil {
 			return out, err
 		}
 		if o.State == "confirmed" {
@@ -230,6 +237,7 @@ func (s *PaymentStore) FinanceOperation(ctx context.Context, session identity.Se
 				out.Status, out.ErrorCode = "rejected", &result.Error
 			}
 		}
-		return out, nil
+		_, err = s.exportBrowser(ctx, tx, session)
+		return out, err
 	})
 }
