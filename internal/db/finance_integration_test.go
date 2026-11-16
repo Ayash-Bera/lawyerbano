@@ -3,10 +3,13 @@ package db_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -171,7 +174,8 @@ func newFinanceFixture(t *testing.T) financeFixture {
 		}
 		owner.Close(c)
 	})
-	accounts := db.NewIdentityStore(pool, &testEvidence{records: map[string]string{}})
+	securityJournal := &testEvidence{records: map[string]string{}}
+	accounts := db.NewIdentityStore(pool, securityJournal)
 	now := time.Now().UTC()
 	key := identity.Key{Issuer: "https://finance.auth0.com/", Subject: "auth0|" + uuid.NewString()}
 	sec, err := accounts.EnsureSecurity(ctx, key, now, identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
@@ -193,7 +197,14 @@ func newFinanceFixture(t *testing.T) financeFixture {
 	exec("UPDATE app.accounts SET name='Local payment test',phone='+919876543210' WHERE id=$1", session.Account.ID)
 	course, batch, price, policy, instructor, assignment := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	for _, id := range []string{price, policy, assignment} {
-		exec("INSERT INTO app.security_operations(id,kind,request_hash,intent_body,result_body,state) VALUES($1,'local_test',$2,$3,$3,'confirmed')", id, make([]byte, 32), []byte(`{}`))
+		intent, result := []byte(`{"epoch":1}`), []byte(`{}`)
+		exec("INSERT INTO app.security_operations(id,kind,request_hash,intent_body,result_body,state) VALUES($1,'local_test',$2,$3,$4,'confirmed')", id, make([]byte, 32), intent, result)
+		receipt, _ := json.Marshal(map[string]any{"epoch": int64(1), "intent_sha256": fmt.Sprintf("%x", sha256.Sum256(intent)), "result": json.RawMessage(result)})
+		for _, e := range []recovery.Evidence{{OperationID: id, Kind: "local_test", Stage: "intent", Body: intent}, {OperationID: id, Kind: "local_test", Stage: "applied", Body: receipt}} {
+			if err := securityJournal.Record(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	exec("INSERT INTO app.courses(id,slug,title,summary,description,published,content_approval_ref) VALUES($1,$2,'Local payment course','Summary','Description',true,'test-only')", course, "payment-"+course)
 	exec("INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,published,schedule_disclosure,schedule_approval_ref) VALUES($1,$2,'Local batch',$3,$4,$5,true,'Local test schedule','test-only')", batch, course, now.Add(24*time.Hour), now.Add(-time.Hour), now.Add(time.Hour))
