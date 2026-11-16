@@ -36,7 +36,7 @@ type LiveRepository interface {
 	ChangeTeaching(context.Context, identity.Session, string, string, live.TeachingRequest) (live.Operation, error)
 	RequestRemoval(context.Context, identity.Session, string, string, live.RemovalRequest) (live.Operation, error)
 	AuthorizeRemoval(context.Context, identity.Session, string, string) (live.RemovalAuthorization, error)
-	RecordRemovalEvidence(context.Context, identity.Session, string, string, live.RemovalEvidence) (live.Operation, error)
+	RecordRemovalEvidence(context.Context, identity.Session, string, string, string, live.RemovalEvidence) (live.Operation, error)
 }
 
 type LiveRedeemer interface {
