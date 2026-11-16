@@ -48,12 +48,12 @@ func (o *FinanceOptions) orderRefunds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth := r.Context().Value(authContextKey{}).(identityContext)
+	ready := o.Enabled && o.Repository.CheckHistory(r.Context()) == nil
 	v, err := o.Repository.OrderRefunds(r.Context(), auth.Session, id, limit, after)
 	if err != nil {
 		financeError(w, r, err)
 		return
 	}
-	ready := o.Enabled && o.Repository.CheckHistory(r.Context()) == nil
 	if !ready || auth.Account.Role != "student" || !auth.Account.ProfileComplete || !auth.Account.EmailVerified {
 		v.AllowedActions.Request = false
 	}
@@ -69,12 +69,12 @@ func (o *FinanceOptions) refund(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.Context().Value(authContextKey{}).(identityContext).Session
+	ready := o.Enabled && o.Repository.CheckHistory(r.Context()) == nil
 	v, err := o.Repository.Refund(r.Context(), session, id)
 	if err != nil {
 		financeError(w, r, err)
 		return
 	}
-	ready := o.Enabled && o.Repository.CheckHistory(r.Context()) == nil
 	respond(w, r, 200, map[string]any{"refund": o.refundActions(r, v, ready)})
 }
 
@@ -91,12 +91,12 @@ func (o *FinanceOptions) staffRefunds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := r.Context().Value(authContextKey{}).(identityContext).Session
+	ready := o.Enabled && o.Repository.CheckHistory(r.Context()) == nil
 	v, err := o.Repository.StaffRefunds(r.Context(), session, limit, after, approval)
 	if err != nil {
 		financeError(w, r, err)
 		return
 	}
-	ready := o.Enabled && o.Repository.CheckHistory(r.Context()) == nil
 	for i := range v.Refunds {
 		v.Refunds[i] = o.refundActions(r, v.Refunds[i], ready)
 	}

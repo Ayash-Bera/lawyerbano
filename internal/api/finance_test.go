@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
@@ -23,6 +24,7 @@ const financeTestOrigin = "http://127.0.0.1:3104"
 type financeRepoFixture struct {
 	current                          finance.Operation
 	mutationErr, readErr, historyErr error
+	onHistory                        func()
 	calls                            []string
 	key, id, after, approval         string
 	limit                            int
@@ -31,7 +33,12 @@ type financeRepoFixture struct {
 	refund                           finance.Refund
 }
 
-func (f *financeRepoFixture) CheckHistory(context.Context) error { return f.historyErr }
+func (f *financeRepoFixture) CheckHistory(context.Context) error {
+	if f.onHistory != nil {
+		f.onHistory()
+	}
+	return f.historyErr
+}
 func (f *financeRepoFixture) FinanceOperation(_ context.Context, s identity.Session, key string) (finance.Operation, error) {
 	f.calls = append(f.calls, "operation")
 	f.key, f.session = key, s
@@ -470,5 +477,34 @@ func TestFinanceInvalidReadIdentifiersAndFiltersStopBeforeRepository(t *testing.
 		if len(f.repo.calls) != 0 {
 			t.Fatal("invalid lookup reached repository", path)
 		}
+	}
+}
+
+func TestFinanceReadAuthorityFollowsBlockedHistory(t *testing.T) {
+	for _, path := range []string{"/v1/orders/" + financeTestID + "/refunds", "/v1/refunds/" + financeTestID, "/v1/staff/refunds"} {
+		t.Run(path, func(t *testing.T) {
+			f := newFinanceHTTPFixture()
+			entered, resume := make(chan struct{}), make(chan struct{})
+			f.repo.onHistory = func() { close(entered); <-resume }
+			finished := make(chan *httptest.ResponseRecorder, 1)
+			go func() { finished <- f.request("GET", path, "") }()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				close(resume)
+				t.Fatal("history check did not start")
+			}
+			f.repo.readErr = identity.ErrForbidden
+			close(resume)
+			select {
+			case w := <-finished:
+				out := financeResponse(t, w, 403)
+				if out["data"] != nil {
+					t.Fatal("authority changed during history wait but metadata escaped")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("read did not finish")
+			}
+		})
 	}
 }
