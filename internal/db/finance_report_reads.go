@@ -144,7 +144,7 @@ func (s *PaymentStore) Settlements(ctx context.Context, session identity.Session
 			v.ProviderSettlementID = p.ID
 			v.Status = p.Status
 			v.BankReference = p.UTR
-			v.ReconciliationStatus = "held"
+			v.ReconciliationStatus = "pending"
 			fees, tax := strconv.FormatInt(p.FeesPaise, 10), strconv.FormatInt(p.FeeTaxPaise, 10)
 			v.FeesPaise = &fees
 			v.FeeTaxPaise = &tax
@@ -183,6 +183,9 @@ func loadDispute(ctx context.Context, tx pgx.Tx, id, merchant string, lock bool)
 	if !sourceConfirmed {
 		return finance.Dispute{}, false, checkout.ErrPending
 	}
+	if d.ReviewStatus == "unreviewed" {
+		d.ReviewStatus = "open"
+	}
 	var p payments.ProviderDispute
 	if json.Unmarshal(data, &p) != nil {
 		return d, false, checkout.ErrRecovery
@@ -202,7 +205,7 @@ func loadDispute(ctx context.Context, tx pgx.Tx, id, merchant string, lock bool)
 	if ready {
 		d.OperationStatus = "confirmed"
 	} else if !changeConfirmed {
-		d.ReviewStatus = "unreviewed"
+		d.ReviewStatus = "open"
 		d.ReviewReason = nil
 		var reason string
 		err = tx.QueryRow(ctx, `SELECT r.reason FROM app.finance_dispute_reviews r JOIN app.financial_operations f ON f.id=r.id WHERE r.dispute_id=$1 AND f.state='confirmed' ORDER BY r.revision DESC LIMIT 1`, id).Scan(&reason)
