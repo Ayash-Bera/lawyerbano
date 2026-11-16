@@ -21,6 +21,7 @@ type Config struct {
 	MigrationDatabaseURL string
 	AllowedOrigins       []string
 	RateLimitKey         []byte
+	Identity             Identity
 }
 
 func Load() (Config, error) {
@@ -81,6 +82,10 @@ func Parse(get func(string) string) (Config, error) {
 			return Config{}, errors.New("HTTP origins must be loopback")
 		}
 		c.AllowedOrigins = append(c.AllowedOrigins, s)
+	}
+	c.Identity, err = parseIdentity(get, c.Environment, c.AllowedOrigins)
+	if err != nil {
+		return Config{}, err
 	}
 	return c, nil
 }

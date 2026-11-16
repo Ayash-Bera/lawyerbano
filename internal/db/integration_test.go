@@ -53,8 +53,13 @@ func TestDisposableDatabase(t *testing.T) {
 	if _, err := pool.Exec(ctx, "CREATE TABLE app.forbidden(id int)"); err == nil {
 		t.Fatal("runtime can create tables")
 	}
-	if _, err := pool.Exec(ctx, "SELECT * FROM app.accounts"); err == nil {
-		t.Fatal("runtime can read private accounts")
+	var publicAccounts bool
+	if err := pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a WHERE n.nspname='app' AND a.grantee=0 AND a.privilege_type='USAGE')").Scan(&publicAccounts); err != nil || publicAccounts {
+		t.Fatal("private backend schema exposed to PUBLIC", err)
+	}
+	var backendAccounts int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM app.accounts").Scan(&backendAccounts); err != nil {
+		t.Fatal("trusted identity repository cannot read accounts", err)
 	}
 	if _, err := pool.Exec(ctx, "SELECT * FROM app.courses"); err == nil {
 		t.Fatal("runtime can read draft courses")

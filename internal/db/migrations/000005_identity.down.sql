@@ -1,0 +1,15 @@
+DROP FUNCTION app.lock_recovery_epoch();
+DROP POLICY callback_staff_read ON app.callback_requests;
+REVOKE SELECT ON app.callback_requests FROM lawyerbano_runtime;
+DROP TABLE app.security_operations,app.retired_session_tokens,app.login_transactions,app.identity_sessions,app.identity_security,app.security_guard;
+DROP POLICY account_backend ON app.accounts;
+DROP POLICY anchor_backend ON app.authorization_anchors;
+DROP POLICY grant_backend ON app.permission_grants;
+DROP POLICY audit_backend ON app.audit_events;
+REVOKE SELECT,INSERT,UPDATE ON app.accounts,app.authorization_anchors,app.permission_grants FROM lawyerbano_runtime;
+REVOKE SELECT,INSERT ON app.audit_events FROM lawyerbano_runtime;
+ALTER TABLE app.audit_events DROP COLUMN operation_id,DROP COLUMN reason;
+ALTER TABLE app.permission_grants DROP COLUMN starts_at,DROP COLUMN revoked_at;
+DROP INDEX app.account_identity,app.account_email,app.account_role_page;
+ALTER TABLE app.accounts DROP COLUMN provider_issuer,DROP COLUMN email,DROP COLUMN email_verified,DROP COLUMN name,DROP COLUMN phone,DROP COLUMN security_pending;
+ALTER TABLE app.accounts ADD UNIQUE(provider_subject);
