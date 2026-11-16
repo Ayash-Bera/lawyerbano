@@ -1,0 +1,300 @@
+{
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "document_id": {
+      "type": "string",
+      "minLength": 36,
+      "maxLength": 36,
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    },
+    "kind": {
+      "enum": [
+        "invoice",
+        "credit_note"
+      ]
+    },
+    "number": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80,
+      "pattern": "^[^\u0000\ud800-\udfff]*$"
+    },
+    "financial_period": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40,
+      "pattern": "^[^\u0000\ud800-\udfff]*$"
+    },
+    "issued_at": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 262144,
+      "pattern": "^[^\u0000\ud800-\udfff]*$"
+    },
+    "template_id": {
+      "const": "lawyerbano-finance-v1"
+    },
+    "template_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "locale": {
+      "const": "en-IN"
+    },
+    "seller": {
+      "$ref": "#/$defs/party"
+    },
+    "buyer": {
+      "$ref": "#/$defs/party"
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/line"
+      },
+      "minItems": 1,
+      "maxItems": 100
+    },
+    "subtotal_paise": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9000000000000000
+    },
+    "tax_lines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/tax"
+      },
+      "minItems": 0,
+      "maxItems": 10
+    },
+    "total_paise": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9000000000000000
+    },
+    "currency": {
+      "const": "INR"
+    },
+    "original_document": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/original"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 0,
+        "maxLength": 1000,
+        "pattern": "^[^\u0000\ud800-\udfff]*$"
+      },
+      "minItems": 0,
+      "maxItems": 10
+    }
+  },
+  "required": [
+    "schema_version",
+    "document_id",
+    "kind",
+    "number",
+    "financial_period",
+    "issued_at",
+    "template_id",
+    "template_version",
+    "locale",
+    "seller",
+    "buyer",
+    "lines",
+    "subtotal_paise",
+    "tax_lines",
+    "total_paise",
+    "currency",
+    "original_document",
+    "notes"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "party": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        },
+        "address_lines": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 300,
+            "pattern": "^[^\u0000\ud800-\udfff]*$"
+          },
+          "minItems": 0,
+          "maxItems": 8
+        },
+        "tax_identifier": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        }
+      },
+      "required": [
+        "name",
+        "address_lines",
+        "tax_identifier"
+      ],
+      "additionalProperties": false
+    },
+    "tax": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        },
+        "rate_display": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        },
+        "amount_paise": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9000000000000000
+        }
+      },
+      "required": [
+        "label",
+        "rate_display",
+        "amount_paise"
+      ],
+      "additionalProperties": false
+    },
+    "line": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        },
+        "quantity_display": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        },
+        "unit_price_paise": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9000000000000000
+        },
+        "net_paise": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9000000000000000
+        },
+        "tax_lines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tax"
+          },
+          "minItems": 0,
+          "maxItems": 10
+        },
+        "total_paise": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9000000000000000
+        }
+      },
+      "required": [
+        "description",
+        "quantity_display",
+        "unit_price_paise",
+        "net_paise",
+        "tax_lines",
+        "total_paise"
+      ],
+      "additionalProperties": false
+    },
+    "original": {
+      "type": "object",
+      "properties": {
+        "document_id": {
+          "type": "string",
+          "minLength": 36,
+          "maxLength": 36,
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "not": {
+            "const": "00000000-0000-0000-0000-000000000000"
+          }
+        },
+        "number": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        },
+        "issued_at": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 262144,
+          "pattern": "^[^\u0000\ud800-\udfff]*$"
+        }
+      },
+      "required": [
+        "document_id",
+        "number",
+        "issued_at"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "invoice"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "original_document": {
+            "type": "null"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "original_document": {
+            "$ref": "#/$defs/original"
+          }
+        }
+      }
+    }
+  ]
+}

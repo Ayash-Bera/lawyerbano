@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "document_id": "11111111-2222-4333-8444-555555555555",
+  "kind": "credit_note",
+  "number": "TEST-CN-0001",
+  "financial_period": "TEST-2026-27",
+  "issued_at": "2026-04-01T20:15:30Z",
+  "template_id": "lawyerbano-finance-v1",
+  "template_version": 1,
+  "locale": "en-IN",
+  "seller": {
+    "name": "TEST ONLY: Example Training Seller",
+    "address_lines": [
+      "Fixture address, not an operating business"
+    ],
+    "tax_identifier": "TEST-SELLER-ID"
+  },
+  "buyer": {
+    "name": "TEST ONLY: Example Buyer",
+    "address_lines": [],
+    "tax_identifier": ""
+  },
+  "lines": [
+    {
+      "description": "Test training snapshot",
+      "quantity_display": "1",
+      "unit_price_paise": 10000,
+      "net_paise": 10000,
+      "tax_lines": [
+        {
+          "label": "Fixture tax",
+          "rate_display": "10% (test only)",
+          "amount_paise": 1000
+        }
+      ],
+      "total_paise": 11000
+    }
+  ],
+  "subtotal_paise": 10000,
+  "tax_lines": [
+    {
+      "label": "Fixture tax",
+      "rate_display": "10% (test only)",
+      "amount_paise": 1000
+    }
+  ],
+  "total_paise": 11000,
+  "currency": "INR",
+  "original_document": {
+    "document_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    "number": "TEST-INV-PRIOR",
+    "issued_at": "2026-03-31T23:59:59+05:30"
+  },
+  "notes": [
+    "TEST FIXTURE ONLY. Not an approved financial document. Tax values are synthetic supplied snapshots."
+  ]
+}

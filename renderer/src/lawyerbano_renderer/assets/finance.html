@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }} {{ d.number }}</title>
+  <meta name="dcterms.created" content="{{ metadata_time }}">
+  <meta name="dcterms.modified" content="{{ metadata_time }}">
+</head>
+<body>
+{% macro plain(value, cls='') -%}
+<div class="plain {{ cls }}" dir="{{ value|direction }}">{{ value }}</div>
+{%- endmacro %}
+{% macro tax_rows(rows) -%}
+{% for tax in rows %}<div class="tax">
+  {{ plain(tax.label) }}
+  {% if tax.rate_display %}{{ plain(tax.rate_display) }}{% endif %}
+  <p class="amount">{{ tax.amount_paise|money }}</p>
+</div>{% endfor %}
+{%- endmacro %}
+<h1>{{ title }}</h1>
+{{ plain(d.number, 'number') }}
+<p class="label">Document ID</p>{{ plain(d.document_id, 'identity') }}
+<p class="label">Financial period</p>{{ plain(d.financial_period) }}
+<p class="label">Issued at</p><p>{{ d.issued_at|display_time }}</p>
+{% if d.original_document %}
+<section class="original">
+  <h2>Original invoice</h2>
+  {{ plain(d.original_document.number) }}
+  {{ plain(d.original_document.document_id, 'identity') }}
+  <p>{{ d.original_document.issued_at|display_time }}</p>
+</section>
+{% endif %}
+{% for label, party in [('Seller', d.seller), ('Buyer', d.buyer)] %}
+<section class="party">
+  <h2>{{ label }}</h2>
+  {{ plain(party.name) }}
+  {% for address in party.address_lines %}{{ plain(address) }}{% endfor %}
+  {% if party.tax_identifier %}<p class="label">Tax identifier</p>{{ plain(party.tax_identifier) }}{% endif %}
+</section>
+{% endfor %}
+<h2>Line items</h2>
+{% for line in d.lines %}
+<section class="item">
+  <h3>Item {{ loop.index }}</h3>
+  {{ plain(line.description) }}
+  <p class="label">Quantity</p>{{ plain(line.quantity_display) }}
+  <div class="row"><span class="label">Unit price</span><span class="amount">{{ line.unit_price_paise|money }}</span></div>
+  <div class="row"><span class="label">Net amount</span><span class="amount">{{ line.net_paise|money }}</span></div>
+  {% if line.tax_lines %}<h3>Line taxes</h3>{{ tax_rows(line.tax_lines) }}{% endif %}
+  <div class="row"><span class="label">Line total</span><span class="amount">{{ line.total_paise|money }}</span></div>
+</section>
+{% endfor %}
+<section class="summary">
+  <h2>Document totals</h2>
+  <div class="row"><span class="label">Subtotal</span><span class="amount">{{ d.subtotal_paise|money }}</span></div>
+  {% if d.tax_lines %}<h3>Document taxes</h3>{{ tax_rows(d.tax_lines) }}{% endif %}
+  <div class="row total"><span class="label">Total (INR)</span><span class="amount">{{ d.total_paise|money }}</span></div>
+</section>
+{% if d.notes %}
+<section><h2>Notes</h2>{% for note in d.notes %}{{ plain(note, 'note') }}{% endfor %}</section>
+{% endif %}
+</body>
+</html>
