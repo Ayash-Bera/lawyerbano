@@ -102,6 +102,8 @@ Staff lists are current database views of students, callback leads and account p
 
 ## Dependency inventory
 
+`fish scripts/test-db.fish` runs the repository and concurrency checks with the race detector on a disposable labelled Postgres container. `fish scripts/test-db.fish api` creates another disposable database for the protected HTTP journey: real router, Auth0 SDK against a loopback HTTPS signed-token fixture, persisted profile/authorization/rotation and local logout during a simulated provider lookup outage. The journal in that journey is a test-only filesystem implementation; production R2 encryption/conditional-write behavior has separate adapter tests. Neither check proves a hosted tenant, R2 bucket, browser cookie topology or production restoration.
+
 Direct dependencies are pinned in go.mod/go.sum; the runtime image is pinned in the local scripts. The project selects Go 1.27.4 while retaining a Go 1.26 language baseline. The system compiler is unchanged.
 
 | Library | License | Purpose |

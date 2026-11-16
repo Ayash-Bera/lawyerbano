@@ -540,6 +540,11 @@ func TestDisposableIdentity(t *testing.T) {
 			if _, e := conn.Exec(ctx, "UPDATE app.recovery_barrier SET epoch=$1 WHERE singleton", epoch); e != nil {
 				t.Fatal(e)
 			}
+			if stage == "applied" {
+				if e := repo.ReconcileApplied(ctx); e != nil {
+					t.Fatal("fixture receipt recovery", e)
+				}
+			}
 			if _, e := repo.Change(ctx, v, change); e != nil {
 				t.Fatal("fixture recovery failed", e)
 			}
@@ -642,4 +647,53 @@ func TestDisposableIdentity(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unknown target does not leave a recovery operation", func(t *testing.T) {
+		actor := remaining
+		if actor.ID == session.ID {
+			actor = updated
+		}
+		// The first account was deliberately revoked by the password-reset test.
+		if actor.Account.ID == session.Account.ID {
+			actor = second
+		}
+		change := models.SecurityChange{OperationID: uuid.NewString(), TargetID: uuid.NewString(), Kind: "status", Blocked: true, ExpectedRevision: 1, Reason: "unknown target"}
+		if _, e := repo.Change(ctx, actor, change); !errors.Is(e, db.ErrNotFound) {
+			t.Fatal("unknown target not terminal", e)
+		}
+		conn, e := pgx.Connect(ctx, ownerURL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer conn.Close(ctx)
+		var count int
+		if e := conn.QueryRow(ctx, "SELECT count(*) FROM app.security_operations WHERE id=$1", change.OperationID).Scan(&count); e != nil || count != 0 {
+			t.Fatal("unknown target left prepared residue", e)
+		}
+		if e := repo.CheckHistory(ctx); e != nil {
+			t.Fatal("unknown target blocked history", e)
+		}
+		target := createUser()
+		change.OperationID = uuid.NewString()
+		change.TargetID = target.Account.ID
+		change.ExpectedRevision = 2
+		journal.mu.Lock()
+		journal.hook = func(e recovery.Evidence) {
+			if e.OperationID == change.OperationID && e.Stage == "intent" {
+				if _, err := conn.Exec(ctx, "DELETE FROM app.authorization_anchors WHERE account_id=$1", target.Account.ID); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		journal.mu.Unlock()
+		_, e = repo.Change(ctx, actor, change)
+		journal.mu.Lock()
+		journal.hook = nil
+		journal.mu.Unlock()
+		if !errors.Is(e, db.ErrNotFound) {
+			t.Fatal("locked missing target not canonical", e)
+		}
+		if e := repo.CheckHistory(ctx); e != nil {
+			t.Fatal("missing target race left history held", e)
+		}
+	})
 }

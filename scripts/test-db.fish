@@ -1,6 +1,11 @@
 #!/usr/bin/env fish
 set -l root (path resolve (path dirname (status filename))/..)
 cd $root; or exit 1
+set -l package ./internal/db
+if test (count $argv) -gt 0
+ if test "$argv[1]" != api; echo 'supported optional target: api' >&2; exit 1; end
+ set package ./internal/api
+end
 set -l container lawyerbano-test-(random)
 set -l label local-lawyerbano
 if set -q AO_SESSION_ID; set label $AO_SESSION_ID; end
@@ -18,6 +23,6 @@ for attempt in (seq 1 60)
 end
 if test $ready != true; docker logs $container; exit 1; end
 set -l port (docker port $container 5432/tcp | string split :)[-1]
-env GOMODCACHE=$root/.local/gomod GOCACHE=$root/.local/gocache TEST_MIGRATION_DATABASE_URL="postgres://lawyerbano_owner:local-owner-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" TEST_DATABASE_URL="postgres://lawyerbano_app:local-runtime-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" go test -count=1 -race ./internal/db
+env GOMODCACHE=$root/.local/gomod GOCACHE=$root/.local/gocache TEST_MIGRATION_DATABASE_URL="postgres://lawyerbano_owner:local-owner-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" TEST_DATABASE_URL="postgres://lawyerbano_app:local-runtime-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" go test -count=1 -race $package
 or exit 1
 echo 'database integration passed'

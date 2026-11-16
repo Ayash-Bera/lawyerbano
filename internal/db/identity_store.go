@@ -69,6 +69,9 @@ func lockAnchors(ctx context.Context, tx pgx.Tx, exclusive bool, ids ...string) 
 		previous = id
 		var revision uint64
 		if err := tx.QueryRow(ctx, "SELECT revision FROM app.authorization_anchors WHERE account_id=$1"+suffix, id).Scan(&revision); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
 			return fmt.Errorf("lock account authority: %w", err)
 		}
 	}
@@ -92,6 +95,8 @@ func businessCode(err error) string {
 		return "last_super_admin"
 	case errors.Is(err, ErrOperation):
 		return "operation_conflict"
+	case errors.Is(err, ErrNotFound):
+		return "not_found"
 	default:
 		return ""
 	}
@@ -114,6 +119,8 @@ func codeError(code string) error {
 		return ErrRevision
 	case "last_super_admin":
 		return ErrLastAdmin
+	case "not_found":
+		return ErrNotFound
 	default:
 		return ErrOperation
 	}
@@ -199,14 +206,15 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 			if state != "prepared" {
 				return result, nil
 			}
-			if err := lockAnchors(ctx, tx, true, actor, target); err != nil {
-				return nil, err
-			}
 			domain, err := tx.Begin(ctx)
 			if err != nil {
 				return nil, err
 			}
-			r, applyErr := apply(ctx, domain)
+			var r operationResult
+			applyErr := lockAnchors(ctx, domain, true, actor, target)
+			if applyErr == nil {
+				r, applyErr = apply(ctx, domain)
+			}
 			if applyErr != nil {
 				if err := domain.Rollback(ctx); err != nil {
 					return nil, errors.Join(applyErr, err)
@@ -295,3 +303,4 @@ func (s *IdentityStore) TakeTransaction(ctx context.Context, state, browser iden
 var ErrRevision = errors.New("account revision conflict")
 var ErrLastAdmin = errors.New("last super admin is protected")
 var ErrOperation = errors.New("security operation conflict")
+var ErrNotFound = errors.New("account not found")

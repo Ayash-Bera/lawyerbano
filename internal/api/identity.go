@@ -94,6 +94,8 @@ func identityError(w http.ResponseWriter, r *http.Request, err error) {
 		failure(w, r, 409, "last_super_admin", "At least one active super admin is required.", nil)
 	case errors.Is(err, db.ErrOperation):
 		failure(w, r, 409, "operation_conflict", "This operation cannot be applied.", nil)
+	case errors.Is(err, db.ErrNotFound):
+		failure(w, r, 404, "not_found", "Account not found.", nil)
 	default:
 		failure(w, r, 503, "identity_unavailable", "Account access is temporarily unavailable.", nil)
 	}
@@ -290,13 +292,16 @@ func (o *IdentityOptions) mount(router chi.Router) {
 		}
 		account, permissions, err := o.Accounts.AccountView(r.Context(), result.Session)
 		if err != nil {
+			if result.AccessToken != "" {
+				err = errors.Join(identity.ErrReauthenticationRequired, err)
+			}
 			identityError(w, r, err)
 			return
 		}
 		if result.AccessToken != "" {
 			cookie, err := o.Cookies.Session(result.AccessToken, result.Session, time.Now())
 			if err != nil {
-				identityError(w, r, err)
+				identityError(w, r, errors.Join(identity.ErrReauthenticationRequired, err))
 				return
 			}
 			http.SetCookie(w, cookie)
@@ -391,6 +396,8 @@ func (o *IdentityOptions) mount(router chi.Router) {
 				err = identity.ErrSecurityUnavailable
 			case "authentication_required":
 				err = identity.ErrUnauthenticated
+			case "not_found":
+				err = db.ErrNotFound
 			}
 			identityError(w, r, err)
 			return
@@ -464,13 +471,33 @@ func (o *IdentityOptions) mount(router chi.Router) {
 func (o *IdentityOptions) change(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var c models.SecurityChange
-		if !decodeIdentityBody(w, r, &c) {
-			return
+		if kind == "status" {
+			var body struct {
+				ExpectedRevision uint64 `json:"expected_revision"`
+				Reason           string `json:"reason"`
+				Blocked          *bool  `json:"blocked"`
+			}
+			if !decodeIdentityBody(w, r, &body) {
+				return
+			}
+			if body.Blocked == nil {
+				failure(w, r, 422, "validation", "Provide an explicit blocked value.", map[string]string{"blocked": "Choose true or false."})
+				return
+			}
+			c.ExpectedRevision, c.Reason, c.Blocked = body.ExpectedRevision, body.Reason, *body.Blocked
+		} else {
+			if !decodeIdentityBody(w, r, &c) {
+				return
+			}
 		}
 		c.Kind = kind
 		c.TargetID = chi.URLParam(r, "id")
 		c.GrantID = chi.URLParam(r, "grant_id")
 		c.OperationID = r.Header.Get("Idempotency-Key")
+		if _, err := uuid.Parse(c.TargetID); err != nil {
+			failure(w, r, 422, "validation", "Invalid account.", nil)
+			return
+		}
 		if _, err := uuid.Parse(c.OperationID); err != nil {
 			failure(w, r, 422, "validation", "Use a UUID Idempotency-Key.", nil)
 			return

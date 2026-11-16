@@ -31,7 +31,10 @@ func (s *IdentityStore) currentActor(ctx context.Context, tx pgx.Tx, session ide
 	if err != nil {
 		return models.Account{}, identity.ErrSessionStale
 	}
-	if p || v.Rotating || !liveSession(v, time.Now()) || v.Account.ID != session.Account.ID || v.Generation != session.Generation || v.AccessHash != session.AccessHash {
+	if p {
+		return models.Account{}, identity.ErrRecoveryUnavailable
+	}
+	if v.Rotating || !liveSession(v, time.Now()) || v.Account.ID != session.Account.ID || v.Generation != session.Generation || v.AccessHash != session.AccessHash {
 		return models.Account{}, identity.ErrSessionStale
 	}
 	if err := currentSecurity(ctx, tx, v); err != nil {
@@ -198,6 +201,25 @@ func (s *IdentityStore) Change(ctx context.Context, session identity.Session, c 
 	}
 	if c.Kind != "profile" && (len(strings.TrimSpace(c.Reason)) < 3 || len(c.Reason) > 500) {
 		return models.OperationStatus{}, ErrOperation
+	}
+	if err := withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
+			return err
+		}
+		actor, err := s.currentActor(ctx, tx, session, c.Kind != "profile")
+		if err != nil {
+			return err
+		}
+		if (c.Kind == "profile" && actor.ID != c.TargetID) || (c.Kind != "profile" && actor.Role != "super_admin") {
+			return identity.ErrForbidden
+		}
+		_, err = currentAccount(ctx, tx, c.TargetID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}); err != nil {
+		return models.OperationStatus{}, err
 	}
 	payload := struct {
 		Change        models.SecurityChange `json:"change"`
