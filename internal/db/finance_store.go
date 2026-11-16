@@ -101,6 +101,13 @@ func (s *PaymentStore) lock(ctx context.Context, tx pgx.Tx) (int64, int64, error
 	if err := tx.QueryRow(ctx, "SELECT revision FROM app.financial_guard WHERE singleton FOR UPDATE").Scan(&revision); err != nil {
 		return 0, 0, err
 	}
+	var conflict bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.payment_events WHERE conflict)").Scan(&conflict); err != nil {
+		return 0, 0, err
+	}
+	if conflict {
+		return 0, 0, checkout.ErrRecovery
+	}
 	return epoch, revision, nil
 }
 func bumpFinance(ctx context.Context, tx pgx.Tx) error {
@@ -127,6 +134,13 @@ func (s *PaymentStore) history(ctx context.Context) (financialHistory, error) {
 			return h, err
 		}
 		if held {
+			return h, checkout.ErrRecovery
+		}
+		var eventConflict bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.payment_events WHERE conflict)").Scan(&eventConflict); err != nil {
+			return h, err
+		}
+		if eventConflict {
 			return h, checkout.ErrRecovery
 		}
 		rows, err := tx.Query(ctx, "SELECT "+financialColumns+" FROM app.financial_operations ORDER BY id LIMIT 501")

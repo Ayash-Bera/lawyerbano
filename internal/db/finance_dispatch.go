@@ -146,7 +146,7 @@ func (s *PaymentStore) Associate(ctx context.Context, id string, provider paymen
 		if err != nil {
 			return nil, err
 		}
-		_, err = tx.Exec(ctx, `UPDATE app.checkout_orders SET provider_order_id=$2,dispatch_state='associated',purchase_state=$3,change_operation_id=$4,revision=revision+1,updated_at=clock_timestamp(),reconciliation_state='idle' WHERE id=$1`, id, provider.ID, state, op)
+		_, err = tx.Exec(ctx, `UPDATE app.checkout_orders SET provider_order_id=$2,dispatch_state='associated',purchase_state=$3,change_operation_id=$4,revision=revision+1,updated_at=clock_timestamp(),reconciliation_state='complete' WHERE id=$1`, id, provider.ID, state, op)
 		return map[string]any{"provider_order": provider, "state": v.State, "snapshot_hash": v.SnapshotHash}, err
 	})
 	return err
@@ -172,8 +172,38 @@ func (s *PaymentStore) RecordDispatchFailure(ctx context.Context, id string, uns
 		if v.DispatchState != "unknown" || v.Order.ProviderOrderID != nil {
 			return nil, checkout.ErrConflict
 		}
-		_, err = tx.Exec(ctx, `UPDATE app.checkout_orders SET dispatch_state='rejected',change_operation_id=$2,revision=revision+1,updated_at=clock_timestamp(),reconciliation_state='idle' WHERE id=$1`, id, op)
+		_, err = tx.Exec(ctx, `UPDATE app.checkout_orders SET dispatch_state='rejected',change_operation_id=$2,revision=revision+1,updated_at=clock_timestamp(),reconciliation_state='complete' WHERE id=$1`, id, op)
 		return map[string]any{"order_id": id, "unsent": true, "receipt": v.Receipt}, err
 	})
 	return err
+}
+
+func (s *PaymentStore) AuthorizeCheckout(ctx context.Context, session identity.Session, id string) (checkout.CheckoutParameters, error) {
+	if err := s.accounts.CheckHistory(ctx); err != nil {
+		return checkout.CheckoutParameters{}, checkout.ErrRecovery
+	}
+	h, err := s.verifiedHistory(ctx)
+	if err != nil {
+		return checkout.CheckoutParameters{}, err
+	}
+	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (checkout.CheckoutParameters, error) {
+		epoch, revision, err := s.lock(ctx, tx)
+		if err != nil {
+			return checkout.CheckoutParameters{}, err
+		}
+		if epoch != h.Epoch || revision != h.Revision {
+			return checkout.CheckoutParameters{}, checkout.ErrRecovery
+		}
+		if err = lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
+			return checkout.CheckoutParameters{}, err
+		}
+		v, err := s.dispatchAuthority(ctx, tx, session, id)
+		if err != nil {
+			return checkout.CheckoutParameters{}, err
+		}
+		if v.Epoch != epoch || v.DispatchState != "associated" || v.Order.ProviderOrderID == nil || v.State.Financial.Captured || v.State.Access.AdmissionHeld || v.State.Access.AuditedSuspension {
+			return checkout.CheckoutParameters{}, checkout.ErrConflict
+		}
+		return checkout.CheckoutParameters{KeyID: s.options.KeyID, ProviderOrderID: *v.Order.ProviderOrderID, AmountPaise: v.Order.Quote.TotalPaise, Currency: v.Order.Quote.Currency, ExpiresAt: v.Order.Quote.ExpiresAt}, nil
+	})
 }

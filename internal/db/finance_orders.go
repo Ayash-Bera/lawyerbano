@@ -226,6 +226,12 @@ func (s *PaymentStore) PrepareOrder(ctx context.Context, session identity.Sessio
 		return map[string]any{"order_id": id, "quote": snap, "snapshot_hash": hex.EncodeToString(hash), "receipt": receipt, "accepted_terms": true, "state": state}, err
 	})
 	if err != nil {
+		if errors.Is(err, checkout.ErrPending) {
+			pending, readErr := s.Order(ctx, session, id)
+			if readErr == nil {
+				return pending, false, err
+			}
+		}
 		return checkout.StoredOrder{}, false, err
 	}
 	order, err := s.Order(ctx, session, id)
@@ -273,6 +279,9 @@ func loadOrder(ctx context.Context, tx pgx.Tx, id string, lock bool) (checkout.S
 	if v.DispatchState == "associated" {
 		v.Order.Status = "awaiting_payment"
 	}
+	if v.DispatchState == "unknown" && !v.State.Financial.Captured {
+		v.Order.PaymentStatus = "unknown"
+	}
 	if v.DispatchState == "rejected" {
 		v.Order.Status = "canceled"
 	}
@@ -316,6 +325,9 @@ func (s *PaymentStore) Order(ctx context.Context, session identity.Session, id s
 			return checkout.StoredOrder{}, err
 		}
 		v, err := loadOrder(ctx, tx, id, false)
+		if errors.Is(err, checkout.ErrNotFound) {
+			v, err = loadReservedOrder(ctx, tx, id, session.Account.ID)
+		}
 		if err != nil {
 			return v, err
 		}
@@ -324,6 +336,36 @@ func (s *PaymentStore) Order(ctx context.Context, session identity.Session, id s
 		}
 		return v, nil
 	})
+}
+
+func loadReservedOrder(ctx context.Context, tx pgx.Tx, id, owner string) (checkout.StoredOrder, error) {
+	var v checkout.StoredOrder
+	var quote string
+	err := tx.QueryRow(ctx, `SELECT a.quote_id,o.created_at,o.epoch FROM app.checkout_attempts a JOIN app.financial_operations o ON o.id=a.operation_id WHERE o.id=$1 AND a.student_id=$2 AND o.kind='order_create' AND o.state<>'confirmed'`, id, owner).Scan(&quote, &v.Order.CreatedAt, &v.Epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, checkout.ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	snapshot, hash, err := loadQuote(ctx, tx, quote)
+	if err != nil {
+		return v, err
+	}
+	v.Snapshot = snapshot
+	v.SnapshotHash = hex.EncodeToString(hash)
+	v.Order.ID = id
+	v.Order.Quote = snapshot.Quote
+	v.Order.Quote.ServerNow = time.Now().UTC()
+	v.Order.Status = "created"
+	v.Order.PaymentStatus = "created"
+	v.Order.ReconciliationState = "pending"
+	v.Order.ReviewReasons = []string{}
+	v.Order.Revision = 1
+	v.Order.UpdatedAt = v.Order.CreatedAt
+	v.DispatchState = "pending"
+	v.Receipt = "lb_" + strings.ReplaceAll(id, "-", "")
+	return v, nil
 }
 func (s *PaymentStore) Orders(ctx context.Context, session identity.Session, limit int, after string) (checkout.OrderPage, error) {
 	if limit < 1 || limit > 100 || (after != "" && !canonicalID(after)) {

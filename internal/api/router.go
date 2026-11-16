@@ -26,6 +26,7 @@ type Options struct {
 	Origins  []string
 	Logger   *slog.Logger
 	Identity *IdentityOptions
+	Payments *PaymentOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -58,7 +59,9 @@ func New(o Options) http.Handler {
 			available = o.Identity.ready.Load()
 		}
 		catalogueAvailable := available && o.Identity.Catalogue != nil
-		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": false, "instructor_roster": false, "checkout": false, "callbacks": o.Leads != nil})
+		purchases := available && o.Payments != nil
+		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
+		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -196,7 +199,13 @@ func New(o Options) http.Handler {
 		o.Identity.mount(r)
 		o.Identity.mountInstructorCatalogue(r)
 	}
-	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+	if o.Payments != nil {
+		o.Payments.mount(r, o.Identity)
+	}
+	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+		if o.Identity != nil && o.Payments != nil && o.Payments.Repository != nil && o.Payments.Service != nil && (prefix == "/v1/checkout-quotes" || prefix == "/v1/checkouts" || prefix == "/v1/orders") {
+			continue
+		}
 		if o.Identity != nil && (prefix == "/auth" || prefix == "/v1/me" || prefix == "/v1/staff" || prefix == "/v1/operations") {
 			continue
 		}

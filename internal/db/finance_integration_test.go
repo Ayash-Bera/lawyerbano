@@ -42,7 +42,7 @@ func TestDisposableFinanceSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close(ctx)
-	for _, table := range []string{"payment_quotes", "checkout_orders", "payment_observations", "financial_operations", "purchase_enrollments", "purchase_outbox", "payment_events", "tax_profile_versions"} {
+	for _, table := range []string{"payment_quotes", "checkout_orders", "payment_observations", "financial_operations", "purchase_enrollments", "purchase_outbox", "payment_events", "tax_profile_versions", "payment_review_cases", "payment_reconcile_requests"} {
 		var n int
 		if err := runtime.QueryRow(ctx, "SELECT count(*) FROM app."+table).Scan(&n); err != nil {
 			t.Fatal("required backend read", table, err)
@@ -55,7 +55,7 @@ func TestDisposableFinanceSchema(t *testing.T) {
 			t.Fatal("runtime hard-delete allowed", table)
 		}
 	}
-	for _, table := range []string{"payment_quotes", "tax_profile_versions", "payment_observations"} {
+	for _, table := range []string{"payment_quotes", "tax_profile_versions", "payment_observations", "payment_review_cases", "payment_reconcile_requests"} {
 		if _, err := runtime.Exec(ctx, "UPDATE app."+table+" SET id=id"); err == nil {
 			t.Fatal("runtime immutable update allowed", table)
 		}

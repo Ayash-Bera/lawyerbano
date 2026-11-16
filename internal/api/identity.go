@@ -265,7 +265,7 @@ func (o *IdentityOptions) mount(router chi.Router) {
 		http.SetCookie(w, cookie)
 		target := result.ReturnPath
 		if !result.Session.Account.ProfileComplete {
-			target = "/account/complete-profile"
+			target = identity.ProfileContinuation(target)
 		}
 		http.Redirect(w, r, o.FrontendOrigin+target, http.StatusSeeOther)
 	})

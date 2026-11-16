@@ -118,3 +118,17 @@ func TestDecodeCannotReplaceTrustedQueueID(t *testing.T) {
 		t.Fatalf("malformed message lost trusted ID: %+v %v", msg, err)
 	}
 }
+
+func TestPaymentJobsRequireCanonicalOperationIdentity(t *testing.T) {
+	for _, kind := range []string{"payment_event", "payment_reconcile"} {
+		for _, tc := range []struct {
+			key   string
+			valid bool
+		}{{"00000000-0000-4000-8000-000000000001", true}, {"urn:uuid:00000000-0000-4000-8000-000000000001", false}, {"00000000-0000-0000-0000-000000000000", false}, {"", false}} {
+			v, err := Decode(42, []byte(`{"kind":"`+kind+`","operation_key":"`+tc.key+`"}`))
+			if (err == nil) != tc.valid || v.ID != 42 {
+				t.Fatal("payment message boundary", kind, tc.key, err)
+			}
+		}
+	}
+}

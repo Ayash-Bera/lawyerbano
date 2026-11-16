@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
+	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/observability"
+	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 )
 
@@ -47,6 +49,8 @@ func run() error {
 	defer pool.Close()
 	store := db.NewStore(pool, cfg.RateLimitKey)
 	var accounts *api.IdentityOptions
+	var paymentAPI *api.PaymentOptions
+	var financial *db.PaymentStore
 	if cfg.Identity.Enabled {
 		journal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -67,6 +71,19 @@ func run() error {
 		}
 		accounts = &api.IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, Cookies: identity.CookieConfig{Secure: cfg.Environment == "production"}, FrontendOrigin: cfg.Identity.FrontendOrigin}
 		accounts.SetReady(repository.CheckHistory(ctx) == nil)
+		if cfg.Payments.Configured {
+			financialJournal, err := recovery.NewFinancialR2Journal(cfg.Identity.Journal)
+			if err != nil {
+				return fmt.Errorf("initialize financial journal: %w", err)
+			}
+			paymentProvider, err := payments.NewRazorpay(cfg.Payments.Provider, nil)
+			if err != nil {
+				return fmt.Errorf("initialize payment provider: %w", err)
+			}
+			financial = db.NewPaymentStore(pool, repository, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
+			paymentAPI = &api.PaymentOptions{Enabled: cfg.Payments.Enabled, Repository: financial, Provider: paymentProvider, Service: checkout.NewService(financial, paymentProvider)}
+			paymentAPI.SetReady(financial.CheckHistory(ctx) == nil)
+		}
 		receiptCtx, cancelReceipts := context.WithCancel(ctx)
 		var receipts sync.WaitGroup
 		receipts.Add(1)
@@ -83,6 +100,12 @@ func run() error {
 						log.Warn("security receipts remain pending", "error_class", "recovery_unavailable")
 					}
 					accounts.SetReady(repository.CheckHistory(receiptCtx) == nil)
+					if financial != nil {
+						if err := financial.ReconcileFinancial(receiptCtx); err != nil && receiptCtx.Err() == nil {
+							log.Warn("financial receipts remain pending", "error_class", "recovery_unavailable")
+						}
+						paymentAPI.SetReady(financial.CheckHistory(receiptCtx) == nil)
+					}
 				}
 			}
 		}()
@@ -92,10 +115,10 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
-	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "checkout", false)
+	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil)
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {

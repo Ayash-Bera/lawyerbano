@@ -22,6 +22,7 @@ type Config struct {
 	AllowedOrigins       []string
 	RateLimitKey         []byte
 	Identity             Identity
+	Payments             Payments
 }
 
 func Load() (Config, error) {
@@ -84,6 +85,10 @@ func Parse(get func(string) string) (Config, error) {
 		c.AllowedOrigins = append(c.AllowedOrigins, s)
 	}
 	c.Identity, err = parseIdentity(get, c.Environment, c.AllowedOrigins)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Payments, err = parsePayments(get, c.Identity)
 	if err != nil {
 		return Config{}, err
 	}

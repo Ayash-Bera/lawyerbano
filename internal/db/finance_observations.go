@@ -128,14 +128,8 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 		status := observation.Payment.Status
 		if state.Financial.Captured {
 			status = "captured"
-			if state.Financial.ProcessedRefundPaise > 0 {
-				status = "partially_refunded"
-			}
-			if state.Financial.ProcessedRefundPaise == state.Financial.CapturedTotal.AmountPaise {
-				status = "refunded"
-			}
 		}
-		reconcile := "idle"
+		reconcile := "complete"
 		if len(reasons) > 0 {
 			reconcile = "review_required"
 		}

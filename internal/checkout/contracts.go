@@ -147,6 +147,7 @@ type Repository interface {
 	CurrentAttempt(context.Context, identity.Session, string) (Attempt, error)
 	ClaimDispatch(context.Context, identity.Session, string) (bool, error)
 	AuthorizeDispatch(context.Context, identity.Session, string) (StoredOrder, error)
+	AuthorizeCheckout(context.Context, identity.Session, string) (CheckoutParameters, error)
 	Associate(context.Context, string, payments.ProviderOrder) error
 	RecordDispatchFailure(context.Context, string, bool) error
 	Observe(context.Context, string, payments.VerifiedObservation) error

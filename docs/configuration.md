@@ -54,7 +54,7 @@ The global recovery row stays held for financial and media dispatch. Identity ha
 - `fish scripts/test-db.fish`: fresh labelled disposable database; concurrent migrations, restricted privileges, published/current offers, concurrent callback cap, PGMQ delivery/attempt fencing, recovery hold and dirty migration rejection. The script removes only its own test container.
 - `go test -race ./...`: race checks, with database integration skipped unless explicit test variables are supplied.
 
-The API's `/health/live` reports a running process. `/health/ready` checks the runtime database and identifies its scope as public_api. It does not claim provider readiness. `/v1/capabilities` reports identity's last observed journal readiness without triggering cloud reads from a public request. Protected requests independently recheck authority; capability flags are not authorization. Checkout remains disabled. Logs omit bodies, headers, query strings, provider errors, authorization codes, state and credentials.
+The API's `/health/live` reports a running process. `/health/ready` checks the runtime database and identifies its scope as public_api. It does not claim provider readiness. `/v1/capabilities` reports identity and financial history's last observed readiness without triggering cloud reads from a public request. Protected requests independently recheck authority; capability flags are not authorization. Checkout remains disabled by default. Logs omit bodies, headers, query strings, provider errors, authorization codes, state and credentials.
 
 ## Optional managed identity
 
@@ -98,7 +98,7 @@ R2 bucket-lock retention is separate operator configuration. This adapter does n
 
 Only an operator can run `go run ./cmd/bootstrap-admin --account-id <existing-account-uuid> --operation-id <stable-uuid>`. It requires complete identity configuration, current independent history and a verified, profile-complete account. There is no public bootstrap route. The shared guard records bootstrap once and protects the last active super admin across concurrent self-demotions. Reuse the same operation UUID when investigating a lost response. This command has not been run against a real account.
 
-Staff lists are current database views of students, callback leads and account permissions. Admin/moderator is one canonical admin role. Only super admins mutate roles, blocks and individual grants; reserved actions remain nondelegable. Instructor roster, purchases, assignments and course administration are outside this slice. Grants currently resolve published catalogue resources; broader draft/scheduled resource administration remains future work.
+Staff lists are current database views of students, callback leads and account permissions. Admin/moderator is one canonical admin role. Only super admins mutate roles, blocks, individual grants and catalogue resources; reserved actions remain nondelegable. Catalogue reads distinguish platform staff from current assigned instructor ancestry. Owned purchase history is separate from learning access. Full finance administration, teaching schedules and media controls remain later work.
 
 ## Dependency inventory
 
@@ -117,6 +117,32 @@ Direct dependencies are pinned in go.mod/go.sum; the runtime image is pinned in 
 | PGMQ | PostgreSQL License | Durable queue extension |
 | go-auth0/v3 / go-jwt-middleware/v3 | MIT | Managed OAuth exchange, identity lookup and access JWT validation |
 | AWS SDK v2 | Apache-2.0 | R2 S3 requests and signing |
+| razorpay-go v1.4.1 | MIT | Official payment resource and signature helpers, wrapped with bounded context transport and exact integer decoding |
 | golang.org/x/net / x/oauth2 | BSD-3-Clause | Registrable-domain validation and OAuth utilities |
 
 Primary references: [Go releases](https://go.dev/doc/devel/release), [Supabase connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres), [migrate pgx driver](https://github.com/golang-migrate/migrate/tree/master/database/pgx/v5), [PGMQ](https://github.com/pgmq/pgmq), [chi](https://github.com/go-chi/chi), [phone parsing](https://github.com/nyaruka/phonenumbers).
+
+## Optional payments and remaining gates
+
+Leave the complete payment group empty and PAYMENTS_RELEASE_APPROVED=false for public development. Configured payments require enabled managed identity and the independently retained journal. Keys are server-only; only the public key ID may enter eligible checkout data. Partial or invalid settings fail startup without echoing values.
+
+| Variable | Meaning |
+| --- | --- |
+| RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET | Merchant API credentials; mode prefix must match |
+| RAZORPAY_ACCOUNT_ID | Explicit merchant account used for webhook binding |
+| RAZORPAY_MODE | test or live; included in the trusted merchant namespace |
+| RAZORPAY_WEBHOOK_SECRETS | Comma-separated current/overlap secrets, never response fields |
+| RAZORPAY_MAX_ORDER_PAISE | Explicit approved account maximum, integer100..9000000000000000; storage capacity is not provider acceptance proof |
+| PAYMENTS_RELEASE_APPROVED | Default false; does not clear recovery barriers, approve tax or prove provider behaviour |
+
+Financial receipts use a separate namespace/AAD from security receipts with the same independently configured journal adapter. The global financial barrier, current epoch, complete confirmed local history and exact independent records must agree before new dispatch or fulfilment. No startup path clears the barrier. Operator approval alone is insufficient. The bounded500-operation/1000-receipt limitation still applies separately to financial history; scalable checkpoints, compaction, restoration and measured request costs remain required before production activation.
+
+Migration7 adds immutable tax/quote/provider observations, guarded owned attempts/orders, enrolments and invoice/notification outbox intents. Migration8 adds immutable duplicate-payment review facts. Migration9 adds narrow payment-job enqueue and durable explicit reconciliation requests. Backend roles have required reads/inserts but no direct PGMQ schema access or hard-delete permission. Tax profile rows require explicit operator-approved applicability/breakdown/version evidence; migration and ordinary development seed create no approved tax profile.
+
+The worker schedules at most100 due orders and100 pending events per cycle, ordered by last enqueue time, with a five-minute minimum spacing and finite per-message retries. It performs provider reads and original-receipt association only. It never dispatches create/capture/refund requests in the background. A webhook collision locks the financial guard, bumps its revision and prevents an already prepared operation from applying across the hold. Durable intake remains possible while recovery is held; acknowledgement is only database intake proof, not zero-data-loss disaster recovery.
+
+Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Invoice/notification outbox rows are intents only: no PDF, number allocation, email or push dispatch is implemented.
+
+The local HTTP integration uses actual managed-identity and payment SDKs against loopback HTTPS fixtures, the real router, disposable PostgreSQL and separate filesystem test journals. It exercises quote/order recovery, late captured-response timing, webhook HMAC/intake, event collisions and current session boundaries. Repository tests cover independently retained receipts, lock waits, distinct current accounts, immutable privileges and bounded scheduling. These do not establish real merchant credentials, capture configuration, hosted pagination/deduplication, tax treatment, R2 retention, Supavisor behaviour or device/browser checkout.
+
+Production checkout remains incomplete until those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval are completed. Refund dispatch, dispute/settlement workflows, invoice/credit issuance, media and learning access delivery remain later slices. No provider account or deployment was configured by this implementation.

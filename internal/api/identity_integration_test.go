@@ -213,7 +213,8 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := db.NewStore(pool, []byte(strings.Repeat("y", 32)))
-	router := New(Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: []string{"http://127.0.0.1:3104"}, Identity: &IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, FrontendOrigin: "http://127.0.0.1:3104"}})
+	identityOptions := &IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, FrontendOrigin: "http://127.0.0.1:3104"}
+	router := New(Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: []string{"http://127.0.0.1:3104"}, Identity: identityOptions})
 	var cookie *http.Cookie
 	csrf := ""
 	request := func(method, path, body string) *httptest.ResponseRecorder {
@@ -278,6 +279,7 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	if !a.ProfileComplete {
 		t.Fatal("profile not persisted")
 	}
+	runPurchaseHTTPJourney(t, ctx, ownerURL, pool, repository, journal, identityOptions, cookie, csrf, a.ID)
 	if _, err := repository.Bootstrap(ctx, a.ID, uuid.NewString()); err != nil {
 		t.Fatal("operator bootstrap", err)
 	}

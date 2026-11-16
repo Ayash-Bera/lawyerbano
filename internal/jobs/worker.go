@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/google/uuid"
 	"log/slog"
 	"time"
 )
@@ -78,6 +79,13 @@ func Decode(id int64, raw []byte) (Message, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&msg); err != nil {
 		return msg, ErrInvalidContract
+	}
+	if msg.Kind == "payment_reconcile" || msg.Kind == "payment_event" {
+		id, err := uuid.Parse(msg.OperationKey)
+		if err != nil || id == uuid.Nil || id.String() != msg.OperationKey {
+			return msg, ErrInvalidContract
+		}
+		return msg, nil
 	}
 	if msg.Kind != "prune_rate_windows" || msg.OperationKey == "" || len(msg.OperationKey) > 200 {
 		return msg, ErrInvalidContract
