@@ -134,7 +134,30 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 			providerID = event.Order.ID
 		}
 		if event.Payment != nil {
+			if providerID != "" && providerID != event.Payment.OrderID {
+				return "", checkout.ErrConflict
+			}
 			providerID = event.Payment.OrderID
+		}
+		if event.Refund != nil {
+			if event.Payment != nil && event.Refund.PaymentID != event.Payment.ID {
+				return "", checkout.ErrConflict
+			}
+			rows, err := tx.Query(ctx, `SELECT DISTINCT o.provider_order_id FROM app.payment_observations p JOIN app.financial_operations evidence ON evidence.id=p.id AND evidence.state='confirmed' JOIN app.checkout_orders o ON o.id=p.order_id AND o.merchant_context=p.merchant_context JOIN app.financial_operations current ON current.id=o.change_operation_id AND current.state='confirmed' WHERE p.merchant_context=$1 AND p.payment_id=$2 AND o.provider_order_id IS NOT NULL LIMIT 2`, s.options.MerchantContext, event.Refund.PaymentID)
+			if err != nil {
+				return "", err
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				return "", err
+			}
+			if len(ids) == 0 {
+				return "", checkout.ErrPending
+			}
+			if len(ids) != 1 || (providerID != "" && providerID != ids[0]) {
+				return "", checkout.ErrConflict
+			}
+			providerID = ids[0]
 		}
 		if providerID == "" {
 			return "", checkout.ErrPending

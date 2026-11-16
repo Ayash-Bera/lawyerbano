@@ -8,11 +8,108 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
+	"github.com/Ayash-Bera/lawyerbano/internal/entitlements"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 )
+
+type refundReadProvider struct {
+	checkout.Provider
+	observation payments.VerifiedObservation
+	refund      payments.ProviderRefund
+	reads       int
+}
+
+func (p *refundReadProvider) FetchOrder(context.Context, string) (payments.ProviderOrder, error) {
+	p.reads++
+	return p.observation.Order, nil
+}
+func (p *refundReadProvider) ListOrderPayments(context.Context, string, payments.PageQuery) (payments.PaymentPage, error) {
+	return payments.PaymentPage{Items: []payments.ProviderPayment{p.observation.Payment}, Complete: true}, nil
+}
+func (p *refundReadProvider) ListPaymentRefunds(context.Context, string, payments.PageQuery) (payments.RefundPage, error) {
+	return payments.RefundPage{Items: []payments.ProviderRefund{p.refund}, Complete: true}, nil
+}
+
+func TestDisposableRefundOnlyEventUsesConfirmedPaymentBinding(t *testing.T) {
+	for _, name := range []string{"processed", "unknown payment", "unconfirmed payment", "wrong order", "wrong merchant"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFinanceFixture(t)
+			o := f.order(t)
+			f.associate(t, o)
+			observation := capturedObservation(o)
+			if name == "unconfirmed payment" {
+				f.journal.failStage = "applied"
+			}
+			err := f.store.Observe(f.ctx, o.Order.ID, observation)
+			if err != nil && !(name == "unconfirmed payment" && errors.Is(err, checkout.ErrPending)) {
+				t.Fatal(err)
+			}
+			refund := payments.ProviderRefund{ID: "rfnd_local", PaymentID: observation.Payment.ID, Status: "processed", Total: observation.Payment.Total}
+			v := payments.VerifiedWebhook{AccountID: "acc_test", Type: "refund.processed", Refund: &refund, BodySHA256: sha256.Sum256([]byte(name))}
+			if name == "unknown payment" {
+				refund.PaymentID = "pay_unknown"
+			}
+			if name == "wrong order" {
+				v.Order = &payments.ProviderOrder{ID: "order_other"}
+			}
+			if name == "wrong merchant" {
+				v.AccountID = "acc_other"
+			}
+			key := uuid.NewString()
+			_, err = f.store.Intake(f.ctx, key, v)
+			if name == "wrong merchant" {
+				if !errors.Is(err, checkout.ErrValidation) {
+					t.Fatal("cross-merchant intake", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var eventID string
+			if err = f.pool.QueryRow(f.ctx, "SELECT id FROM app.payment_events WHERE event_id=$1", key).Scan(&eventID); err != nil {
+				t.Fatal(err)
+			}
+			id, err := f.store.EventOrder(f.ctx, eventID)
+			if name != "processed" {
+				want := checkout.ErrPending
+				if name == "wrong order" {
+					want = checkout.ErrConflict
+				}
+				if !errors.Is(err, want) || id != "" {
+					t.Fatal("untrusted refund association", id, err)
+				}
+				return
+			}
+			if err != nil || id != o.Order.ID {
+				t.Fatal("refund event not routed", id, err)
+			}
+			before, err := f.store.Order(f.ctx, f.session, id)
+			if err != nil || before.State.Access.EnrollmentState != entitlements.Active {
+				t.Fatal("event directly changed access", err)
+			}
+			observation.Payment.AmountRefundedPaise = refund.Total.AmountPaise
+			provider := &refundReadProvider{observation: observation, refund: refund}
+			if err = checkout.NewService(f.store, provider).Reconcile(f.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.store.CompleteEvent(f.ctx, eventID); err != nil {
+				t.Fatal(err)
+			}
+			after, err := f.store.Order(f.ctx, f.session, id)
+			if err != nil || provider.reads != 1 || after.State.Access.EnrollmentState != entitlements.Revoked || after.State.Financial.ProcessedRefundPaise != refund.Total.AmountPaise {
+				t.Fatal("authoritative refund reconciliation missing", after.State, provider.reads, err)
+			}
+			var complete bool
+			if err = f.pool.QueryRow(f.ctx, "SELECT processed_at IS NOT NULL FROM app.payment_events WHERE id=$1", eventID).Scan(&complete); err != nil || !complete {
+				t.Fatal("refund event remained pending", err)
+			}
+		})
+	}
+}
 
 func TestDisposableWebhookDurableIntakeAndConflict(t *testing.T) {
 	f := newFinanceFixture(t)
