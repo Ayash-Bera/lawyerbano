@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -526,11 +527,64 @@ func (b *financeWireBundle) grants(t *testing.T, f financeFixture, router http.H
 	}
 }
 
+func TestFinanceWireCaptureRequiresDatabase(t *testing.T) {
+	for _, present := range []string{"neither", "TEST_DATABASE_URL", "TEST_MIGRATION_DATABASE_URL"} {
+		t.Run(present, func(t *testing.T) {
+			binary, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "capture.json")
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, "fish", "--no-config", "-c", `exec "$argv[1]" -test.run '^TestDisposableFinanceWireCapture$' -test.count=1`, "--", binary)
+			for _, value := range os.Environ() {
+				if !strings.HasPrefix(value, "TEST_DATABASE_URL=") && !strings.HasPrefix(value, "TEST_MIGRATION_DATABASE_URL=") && !strings.HasPrefix(value, "FINANCE_WIRE_CAPTURE=") && !strings.HasPrefix(value, "FINANCE_WIRE_CAPTURE_COMMAND=") {
+					command.Env = append(command.Env, value)
+				}
+			}
+			command.Env = append(command.Env, "FINANCE_WIRE_CAPTURE="+path)
+			if present != "neither" {
+				command.Env = append(command.Env, present+"=postgres://unused@127.0.0.1:1/lawyerbano_test?sslmode=disable")
+			}
+			out, runErr := command.CombinedOutput()
+			if runErr == nil || ctx.Err() != nil || !bytes.Contains(out, []byte("capture missing required case")) {
+				t.Fatalf("skipped setup did not fail capture completeness: err=%v output=%s", runErr, out)
+			}
+			if _, err = os.Stat(path); !os.IsNotExist(err) {
+				t.Fatal("skipped setup produced capture output", err)
+			}
+		})
+	}
+}
+
 func (b *financeWireBundle) write(t *testing.T) {
 	t.Helper()
 	path := os.Getenv("FINANCE_WIRE_CAPTURE")
 	if path == "" {
 		return
+	}
+	required := []string{
+		"refund_execute_confirmed_202", "refund_execute_same_key_202", "refund_request_pending_202", "refund_request_recovered_201", "refund_request_payload_conflict_409",
+		"report_request", "reconciliation_held", "settlement_exact_unknowns",
+		"disputes_initial", "dispute_initial", "dispute_review_pending_applied", "disputes_pending_applied", "dispute_pending_applied", "dispute_review_confirmed", "disputes_confirmed", "dispute_confirmed",
+		"documents_awaiting_approval", "invoice_render_operation", "invoice_ready_detail", "document_grant_create", "document_grant_same_key", "credit_render_operation", "credit_linked_detail", "documents_linked_list", "staff_documents_linked_list",
+		"export_owned_scopes", "export_attempt_empty", "export_create_confirmed", "export_attempt_current", "exports_ready_list", "export_ready_detail", "export_grant_create", "export_grant_same_key",
+	}
+	observed := make(map[string]bool, len(b.Cases))
+	for _, item := range b.Cases {
+		if observed[item.ID] || !json.Valid([]byte(item.Body)) {
+			t.Fatal("capture requires unique observed cases with raw JSON bodies")
+		}
+		observed[item.ID] = true
+	}
+	for _, id := range required {
+		if !observed[id] {
+			t.Fatal("capture missing required case", id)
+		}
+	}
+	if len(observed) != len(required) {
+		t.Fatal("capture contains an unrecognized case")
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil || !filepath.IsAbs(path) || !strings.HasPrefix(parent+"/", "/tmp/") {
