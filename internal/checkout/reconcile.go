@@ -52,12 +52,27 @@ func (s *Service) observePayment(ctx context.Context, stored StoredOrder, order 
 		v.CaptureTiming = payments.CaptureEvidence{Kind: payments.ServerObserved, CapturedBy: observedAt, Reference: "provider payment response:" + payment.ID}
 	}
 	var readErr error
+	var details []payments.RefundDetails
+	observer, supportsDetails := s.repository.(refundObserver)
 	if payment.Captured {
-		v.Refunds, v.ProcessedRefundPaise, v.RefundsComplete, readErr = s.refunds(ctx, payment)
+		if provider, ok := s.provider.(payments.RefundProvider); ok && supportsDetails {
+			details, v.ProcessedRefundPaise, v.RefundsComplete, readErr = refundDetails(ctx, provider, payment)
+			for _, detail := range details {
+				v.Refunds = append(v.Refunds, detail.Refund)
+			}
+		} else {
+			v.Refunds, v.ProcessedRefundPaise, v.RefundsComplete, readErr = s.refunds(ctx, payment)
+		}
 		v.RefundsObservedAt = s.now().UTC()
 	}
-	if err := s.repository.Observe(ctx, stored.Order.ID, v); err != nil {
-		return err
+	var observeErr error
+	if details != nil && v.RefundsComplete {
+		observeErr = observer.ObserveRefunds(ctx, stored.Order.ID, v, details)
+	} else {
+		observeErr = s.repository.Observe(ctx, stored.Order.ID, v)
+	}
+	if observeErr != nil {
+		return observeErr
 	}
 	if readErr != nil {
 		return errors.Join(ErrPaymentUnavailable, readErr)

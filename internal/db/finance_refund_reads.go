@@ -145,6 +145,10 @@ func (s *PaymentStore) OrderRefunds(ctx context.Context, session identity.Sessio
 			if err != nil {
 				return page, err
 			}
+			r, err = s.refundActions(ctx, tx, session, r, v, h, historyErr == nil)
+			if err != nil {
+				return page, err
+			}
 			page.Refunds = append(page.Refunds, r)
 		}
 		// Reads remain useful during recovery, but stale evidence never grants a new action.
@@ -171,6 +175,7 @@ func (s *PaymentStore) Refund(ctx context.Context, session identity.Session, id 
 	if !canonicalID(id) {
 		return finance.Refund{}, checkout.ErrValidation
 	}
+	h, historyErr := s.verifiedHistory(ctx)
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (finance.Refund, error) {
 		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
 			return finance.Refund{}, err
@@ -179,10 +184,11 @@ func (s *PaymentStore) Refund(ctx context.Context, session identity.Session, id 
 		if err != nil {
 			return finance.Refund{}, err
 		}
-		if _, _, err := s.refundOrder(ctx, tx, session, r.OrderID, false); err != nil {
+		o, _, err := s.refundOrder(ctx, tx, session, r.OrderID, false)
+		if err != nil {
 			return finance.Refund{}, err
 		}
-		return r, nil
+		return s.refundActions(ctx, tx, session, r, o, h, historyErr == nil)
 	})
 }
 
