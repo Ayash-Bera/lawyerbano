@@ -191,6 +191,13 @@ func (s *Service) Refresh(ctx context.Context, rawJWT string, proof Proof) (resu
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("open rotation credential: %w", err)
 	}
+	if err = s.checkClaims(auth.Claims); err != nil {
+		return LoginResult{}, err
+	}
+	now := s.now()
+	if !now.Before(claim.Session.AccessExpiresAt) || !now.Before(claim.Session.IdleExpiresAt) || !now.Before(claim.Session.AbsoluteExpiresAt) {
+		return LoginResult{}, ErrUnauthenticated
+	}
 	tokens, err := s.provider.Refresh(ctx, credential)
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("exchange rotation credential: %w", err)

@@ -600,3 +600,43 @@ func TestRefreshErrorRecoveryDependsOnDurableClaim(t *testing.T) {
 		})
 	}
 }
+
+func TestDelayedRotationClaimCannotDispatchAfterExpiry(t *testing.T) {
+	for _, deadline := range []string{"access", "idle", "absolute", "still-live"} {
+		t.Run(deadline, func(t *testing.T) {
+			s, r, p, now := serviceFixture(t)
+			current := now
+			s.now = func() time.Time { return current }
+			expires := now.Add(time.Second)
+			switch deadline {
+			case "access":
+				p.claims.ExpiresAt = expires
+				r.session.AccessExpiresAt = expires
+			case "idle":
+				r.session.IdleExpiresAt = expires
+			case "absolute":
+				r.session.AbsoluteExpiresAt = expires
+			}
+			s.repository = delayedRepository{Repository: r, begin: func() { current = expires }}
+			exchanges := 0
+			original := p.refresh
+			p.refresh = func(ctx context.Context, credential string) (Tokens, error) {
+				exchanges++
+				return original(ctx, credential)
+			}
+			result, err := s.Refresh(context.Background(), "old-access", Proof{Origin: "https://app.example", CSRF: "csrf"})
+			if deadline == "still-live" {
+				if err != nil || exchanges != 1 || result.AccessToken != "new-access" {
+					t.Fatalf("live claimed session rejected: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrReauthenticationRequired) || result.AccessToken != "" || exchanges != 0 {
+				t.Fatalf("expired %s claim dispatched=%d, err=%v", deadline, exchanges, err)
+			}
+			if !r.session.Revoked {
+				t.Fatal("expired claim remained reusable")
+			}
+		})
+	}
+}
