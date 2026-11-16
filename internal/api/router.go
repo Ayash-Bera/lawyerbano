@@ -1,0 +1,268 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
+	"github.com/Ayash-Bera/lawyerbano/internal/leads"
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+)
+
+type Options struct {
+	Catalog catalog.Repository
+	Leads   leads.Repository
+	Ready   func(context.Context) error
+	Origins []string
+	Logger  *slog.Logger
+}
+type requestKey struct{}
+type envelope struct {
+	RequestID string    `json:"request_id"`
+	Data      any       `json:"data,omitempty"`
+	Error     *apiError `json:"error,omitempty"`
+}
+type apiError struct {
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Fields  map[string]string `json:"fields,omitempty"`
+}
+
+func New(o Options) http.Handler {
+	r := chi.NewRouter()
+	r.Use(requestID, recoverJSON(o.Logger), requestLog(o.Logger), cors(o.Origins))
+	r.Get("/health/live", func(w http.ResponseWriter, r *http.Request) { respond(w, r, 200, map[string]string{"status": "live"}) })
+	r.Get("/health/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if o.Ready == nil || o.Ready(ctx) != nil {
+			failure(w, r, 503, "unavailable", "Database is not ready.", nil)
+			return
+		}
+		respond(w, r, 200, map[string]string{"status": "ready", "scope": "public_api"})
+	})
+	r.Get("/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, r, 200, map[string]bool{"authentication": false, "checkout": false, "callbacks": o.Leads != nil})
+	})
+	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
+		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
+		var err error
+		if s := r.URL.Query().Get("limit"); s != "" {
+			q.Limit, err = strconv.Atoi(s)
+		}
+		if err != nil || q.Limit < 1 || q.Limit > 100 || len(q.Search) > 200 {
+			failure(w, r, 422, "validation", "Invalid catalogue filters.", nil)
+			return
+		}
+		q.After, err = catalog.DecodeCursor(r.URL.Query().Get("cursor"))
+		if err != nil {
+			failure(w, r, 422, "validation", "Invalid cursor.", nil)
+			return
+		}
+		if o.Catalog == nil {
+			failure(w, r, 503, "unavailable", "Catalogue is unavailable.", nil)
+			return
+		}
+		page, err := o.Catalog.List(r.Context(), q)
+		if err != nil {
+			failure(w, r, 503, "unavailable", "Catalogue is unavailable.", nil)
+			return
+		}
+		respond(w, r, 200, page)
+	})
+	r.Get("/v1/courses/{slug}", func(w http.ResponseWriter, r *http.Request) {
+		slug := chi.URLParam(r, "slug")
+		if len(slug) > 120 || !catalog.SlugPattern.MatchString(slug) {
+			failure(w, r, 404, "not_found", "Course not found.", nil)
+			return
+		}
+		if o.Catalog == nil {
+			failure(w, r, 503, "unavailable", "Catalogue is unavailable.", nil)
+			return
+		}
+		course, err := o.Catalog.Find(r.Context(), slug)
+		if errors.Is(err, catalog.ErrNotFound) {
+			failure(w, r, 404, "not_found", "Course not found.", nil)
+			return
+		}
+		if err != nil {
+			failure(w, r, 503, "unavailable", "Catalogue is unavailable.", nil)
+			return
+		}
+		respond(w, r, 200, map[string]any{"course": course})
+	})
+	r.Post("/v1/callback-requests", func(w http.ResponseWriter, r *http.Request) {
+		if !contains(o.Origins, r.Header.Get("Origin")) {
+			failure(w, r, 403, "origin_forbidden", "This origin is not allowed.", nil)
+			return
+		}
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || media != "application/json" {
+			failure(w, r, 415, "unsupported_media_type", "Use application/json.", nil)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		var in leads.Input
+		err = decoder.Decode(&in)
+		if err == nil {
+			var extra any
+			if next := decoder.Decode(&extra); next != io.EOF {
+				if next == nil {
+					err = errors.New("trailing JSON")
+				} else {
+					err = next
+				}
+			}
+		}
+		if err != nil {
+			var limit *http.MaxBytesError
+			if errors.As(err, &limit) {
+				failure(w, r, 413, "body_too_large", "Request exceeds 16 KiB.", nil)
+			} else {
+				failure(w, r, 422, "validation", "Use one valid JSON object with supported fields.", nil)
+			}
+			return
+		}
+		in, fields := leads.Validate(in)
+		if len(fields) > 0 {
+			failure(w, r, 422, "validation", "Check the highlighted fields.", fields)
+			return
+		}
+		if o.Leads == nil {
+			failure(w, r, 503, "unavailable", "Callback requests are unavailable.", nil)
+			return
+		}
+		// Forwarded headers are untrusted until a deployment-specific proxy boundary exists.
+		ip, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil || net.ParseIP(ip) == nil {
+			failure(w, r, 503, "unavailable", "Request origin cannot be established.", nil)
+			return
+		}
+		receipt, err := o.Leads.Create(r.Context(), in, net.ParseIP(ip).String())
+		switch {
+		case errors.Is(err, leads.ErrRateLimited):
+			w.Header().Set("Retry-After", "3600")
+			failure(w, r, 429, "rate_limited", "Try again later.", nil)
+		case errors.Is(err, leads.ErrCourseUnavailable):
+			failure(w, r, 422, "validation", "Select a published course.", map[string]string{"course_slug": "Course is unavailable."})
+		case err != nil:
+			failure(w, r, 503, "unavailable", "Callback requests are unavailable.", nil)
+		default:
+			respond(w, r, 201, receipt)
+		}
+	})
+	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+		r.Group(func(private chi.Router) {
+			private.Use(identityUnavailable)
+			private.Handle(prefix, http.NotFoundHandler())
+			private.Handle(prefix+"/*", http.NotFoundHandler())
+		})
+	}
+	r.NotFound(func(w http.ResponseWriter, r *http.Request) { failure(w, r, 404, "not_found", "Route not found.", nil) })
+	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+		failure(w, r, 405, "method_not_allowed", "Method not allowed.", nil)
+	})
+	return r
+}
+
+func identityUnavailable(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failure(w, r, 503, "authentication_unavailable", "Account access is not configured.", nil)
+	})
+}
+func requestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := uuid.NewString()
+		w.Header().Set("X-Request-ID", id)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), requestKey{}, id)))
+	})
+}
+func recoverJSON(log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if recover() != nil {
+					if log != nil {
+						log.ErrorContext(r.Context(), "request panic", "request_id", r.Context().Value(requestKey{}))
+					}
+					failure(w, r, 500, "internal_error", "Request could not be completed.", nil)
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+func requestLog(log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			start := time.Now()
+			next.ServeHTTP(w, r)
+			if log != nil {
+				log.InfoContext(r.Context(), "request", "request_id", r.Context().Value(requestKey{}), "method", r.Method, "route", chi.RouteContext(r.Context()).RoutePattern(), "duration_ms", time.Since(start).Milliseconds())
+			}
+		})
+	}
+}
+func cors(origins []string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			origin := r.Header.Get("Origin")
+			w.Header().Add("Vary", "Origin")
+			if origin != "" && !contains(origins, origin) {
+				failure(w, r, 403, "origin_forbidden", "This origin is not allowed.", nil)
+				return
+			}
+			if origin != "" {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
+			if r.Method == http.MethodOptions {
+				if origin == "" {
+					failure(w, r, 403, "origin_forbidden", "Origin is required.", nil)
+					return
+				}
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key")
+				w.WriteHeader(204)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+func contains(values []string, s string) bool {
+	for _, v := range values {
+		if s != "" && s == v {
+			return true
+		}
+	}
+	return false
+}
+func respond(w http.ResponseWriter, r *http.Request, status int, data any) {
+	write(w, r, status, envelope{Data: data})
+}
+func failure(w http.ResponseWriter, r *http.Request, status int, code, message string, fields map[string]string) {
+	write(w, r, status, envelope{Error: &apiError{Code: code, Message: message, Fields: fields}})
+}
+func write(w http.ResponseWriter, r *http.Request, status int, e envelope) {
+	e.RequestID, _ = r.Context().Value(requestKey{}).(string)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(e); err != nil {
+		slog.ErrorContext(r.Context(), "response write failed", "request_id", e.RequestID)
+	}
+}

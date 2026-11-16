@@ -1,0 +1,174 @@
+package db_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
+	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/leads"
+	"github.com/jackc/pgx/v5"
+)
+
+func TestDisposableDatabase(t *testing.T) {
+	ownerURL := os.Getenv("TEST_MIGRATION_DATABASE_URL")
+	runtimeURL := os.Getenv("TEST_DATABASE_URL")
+	if ownerURL == "" || runtimeURL == "" {
+		t.Skip("disposable database variables are not set")
+	}
+	if !strings.Contains(ownerURL, "127.0.0.1:") || !strings.Contains(ownerURL, "/lawyerbano_test?") {
+		t.Fatal("integration requires the disposable loopback test database")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); errs <- db.Migrate(ctx, ownerURL) }()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, err := db.Open(ctx, runtimeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if pool.Config().ConnConfig.DefaultQueryExecMode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatal("runtime must use simple protocol")
+	}
+	if _, err := pool.Exec(ctx, "CREATE TABLE app.forbidden(id int)"); err == nil {
+		t.Fatal("runtime can create tables")
+	}
+	if _, err := pool.Exec(ctx, "SELECT * FROM app.accounts"); err == nil {
+		t.Fatal("runtime can read private accounts")
+	}
+	if _, err := pool.Exec(ctx, "SELECT * FROM app.courses"); err == nil {
+		t.Fatal("runtime can read draft courses")
+	}
+	owner, err := pgx.Connect(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close(context.Background())
+	elevated, err := db.Open(ctx, ownerURL)
+	if err == nil {
+		elevated.Close()
+		t.Fatal("schema owner accepted as runtime")
+	}
+	_, err = owner.Exec(ctx, `INSERT INTO app.courses(id,slug,title,summary,description,published) VALUES
+ ('00000000-0000-0000-0000-000000000001','course-a','Course A','Summary','Description',true),
+ ('00000000-0000-0000-0000-000000000002','course-b','Course B','Summary','Description',true),
+ ('00000000-0000-0000-0000-000000000003','draft-course','Draft','Private','Private',false);
+ INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,price_paise,published) VALUES
+ ('10000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000001','Future',now()+interval '2 days',now()-interval '1 day',now()+interval '1 day',123400,true),
+ ('10000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001','Closed',now()+interval '2 days',now()-interval '2 days',now()-interval '1 day',123400,true),
+ ('10000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001','Started',now()-interval '1 hour',now()-interval '2 days',now()+interval '1 day',123400,true)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := db.NewStore(pool, []byte(strings.Repeat("x", 32)))
+	page, err := store.List(ctx, catalog.Query{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Courses) != 1 || page.Courses[0].Slug != "course-a" || page.NextCursor == nil || len(page.Courses[0].Batches) != 1 || page.Courses[0].Batches[0].Title != "Future" {
+		t.Fatalf("unexpected page: %+v", page)
+	}
+	after, err := catalog.DecodeCursor(*page.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err = store.List(ctx, catalog.Query{Limit: 1, After: after})
+	if err != nil || len(page.Courses) != 1 || page.Courses[0].Slug != "course-b" || page.NextCursor != nil {
+		t.Fatalf("second page: %+v %v", page, err)
+	}
+	if _, err := store.Find(ctx, "draft-course"); !errors.Is(err, catalog.ErrNotFound) {
+		t.Fatal("draft leaked")
+	}
+	var accepted int
+	var lock sync.Mutex
+	errs = make(chan error, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := store.Create(ctx, leads.Input{Name: "Local Test", Phone: "+919476261576"}, "127.0.0.1")
+			if err == nil {
+				lock.Lock()
+				accepted++
+				lock.Unlock()
+			} else if !errors.Is(err, leads.ErrRateLimited) {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if accepted != 3 {
+		t.Fatalf("concurrent contact cap: got %d", accepted)
+	}
+	var count int
+	if err := owner.QueryRow(ctx, "SELECT count(*) FROM app.callback_requests").Scan(&count); err != nil || count != 3 {
+		t.Fatalf("persisted callbacks: %d %v", count, err)
+	}
+	if _, err := store.Create(ctx, leads.Input{Name: "Local Test", Phone: "+919476261577", CourseSlug: "draft-course"}, "127.0.0.2"); !errors.Is(err, leads.ErrCourseUnavailable) {
+		t.Fatal("draft callback reference allowed")
+	}
+	if err := store.EnqueueCleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	message, err := store.Next(ctx)
+	if err != nil || message == nil || message.Kind != "prune_rate_windows" {
+		t.Fatalf("PGMQ read: %v %v", message, err)
+	}
+	revision, done, err := store.ClaimAttempt(ctx, message.OperationKey)
+	if err != nil || done {
+		t.Fatalf("claim: %d %v %v", revision, done, err)
+	}
+	if _, _, err := store.ClaimAttempt(ctx, message.OperationKey); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("live lease stolen")
+	}
+	if _, err := owner.Exec(ctx, "UPDATE app.job_attempts SET lease_until=now()-interval '1 second' WHERE operation_key=$1", message.OperationKey); err != nil {
+		t.Fatal(err)
+	}
+	newer, _, err := store.ClaimAttempt(ctx, message.OperationKey)
+	if err != nil || newer <= revision {
+		t.Fatal("expired lease not replaced")
+	}
+	if err := store.CompleteCleanup(ctx, message.OperationKey, revision); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("stale attempt committed")
+	}
+	if err := store.CompleteCleanup(ctx, message.OperationKey, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.HandleJob(ctx, *message); err != nil {
+		t.Fatalf("duplicate job: %v", err)
+	}
+	if err := store.Archive(ctx, message.ID); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.State(ctx)
+	if err != nil || !state.Held {
+		t.Fatal("recovery barrier opened without journal")
+	}
+	if _, err := owner.Exec(ctx, "UPDATE public.schema_migrations SET dirty=true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrate(ctx, ownerURL); err == nil {
+		t.Fatal("dirty migration accepted")
+	}
+}

@@ -1,0 +1,95 @@
+package config
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+
+	"github.com/joho/godotenv"
+)
+
+type Config struct {
+	Environment          string
+	Port                 int
+	DatabaseURL          string
+	MigrationDatabaseURL string
+	AllowedOrigins       []string
+	RateLimitKey         []byte
+}
+
+func Load() (Config, error) {
+	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Config{}, fmt.Errorf("load environment file: %w", err)
+	}
+	return Parse(os.Getenv)
+}
+
+func Parse(get func(string) string) (Config, error) {
+	c := Config{Environment: get("APP_ENV"), Port: 8080, DatabaseURL: get("DATABASE_URL"), MigrationDatabaseURL: get("MIGRATION_DATABASE_URL")}
+	if c.Environment != "development" && c.Environment != "test" && c.Environment != "production" {
+		return Config{}, errors.New("APP_ENV must be development, test or production")
+	}
+	if p := get("PORT"); p != "" {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > 65535 {
+			return Config{}, errors.New("PORT must be a valid TCP port")
+		}
+		c.Port = n
+	}
+	var err error
+	c.RateLimitKey, err = hex.DecodeString(get("RATE_LIMIT_HMAC_KEY"))
+	if err != nil || len(c.RateLimitKey) != 32 {
+		return Config{}, errors.New("RATE_LIMIT_HMAC_KEY requires 32 hex-encoded bytes")
+	}
+	runtime, err := databaseURL(c.DatabaseURL, c.Environment, "DATABASE_URL", 6543)
+	if err != nil {
+		return Config{}, err
+	}
+	migration, err := databaseURL(c.MigrationDatabaseURL, c.Environment, "MIGRATION_DATABASE_URL", 5432)
+	if err != nil {
+		return Config{}, err
+	}
+	if runtime.Hostname() != migration.Hostname() || runtime.Path != migration.Path {
+		return Config{}, errors.New("database connections must target the same host and database")
+	}
+	if runtime.User.Username() == migration.User.Username() {
+		return Config{}, errors.New("database runtime and migration identities must differ")
+	}
+	for _, s := range strings.Split(get("ALLOWED_ORIGINS"), ",") {
+		s = strings.TrimSpace(s)
+		u, e := url.Parse(s)
+		if e != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || strings.Contains(s, "*") || (u.Scheme != "https" && u.Scheme != "http") {
+			return Config{}, errors.New("ALLOWED_ORIGINS must contain exact HTTP origins")
+		}
+		if c.Environment == "production" && u.Scheme != "https" {
+			return Config{}, errors.New("production origins require HTTPS")
+		}
+		if u.Scheme == "http" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+			return Config{}, errors.New("HTTP origins must be loopback")
+		}
+		c.AllowedOrigins = append(c.AllowedOrigins, s)
+	}
+	return c, nil
+}
+
+func databaseURL(raw, environment, key string, port int) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.Hostname() == "" || u.User == nil || u.User.Username() == "" || u.Path == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		return nil, fmt.Errorf("%s must be a Postgres URL with an explicit identity and database", key)
+	}
+	if _, ok := u.User.Password(); !ok {
+		return nil, fmt.Errorf("%s requires a password", key)
+	}
+	if environment == "production" {
+		if !strings.HasSuffix(u.Hostname(), ".pooler.supabase.com") || u.Port() != strconv.Itoa(port) || u.Query().Get("sslmode") != "verify-full" {
+			return nil, fmt.Errorf("%s requires the designated Supabase pooler port and verify-full TLS", key)
+		}
+	} else if u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		return nil, fmt.Errorf("%s must target loopback outside production", key)
+	}
+	return u, nil
+}
