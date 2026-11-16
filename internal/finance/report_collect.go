@@ -176,7 +176,7 @@ func appendReport(c *ReportCollection, appendItem, undo func()) bool {
 	return true
 }
 func reportText(s string, max int) bool {
-	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && len(s) <= max
+	return utf8.ValidString(s) && !strings.ContainsRune(s, 0) && utf8.RuneCountInString(s) <= max
 }
 func reportID(s, prefix string) bool {
 	return strings.HasPrefix(s, prefix) && reportIdentifier.MatchString(s)
@@ -186,11 +186,11 @@ func validReportDispute(d payments.ProviderDispute, merchant string) bool {
 		return false
 	}
 	if e := d.Evidence; e != nil {
-		if (e.AmountPaise != nil && (*e.AmountPaise < 0 || *e.AmountPaise > d.Total.AmountPaise)) || (e.Summary != nil && !reportText(*e.Summary, 1000)) || len(e.Documents) > 32 {
+		if (e.AmountPaise != nil && (*e.AmountPaise < 0 || *e.AmountPaise > d.Total.AmountPaise)) || (e.Summary != nil && !reportText(*e.Summary, 1000)) || len(e.Documents) > 110 {
 			return false
 		}
 		for _, group := range e.Documents {
-			if !reportText(group.Kind, 100) || len(group.DocumentIDs) > 100 {
+			if !reportText(group.Kind, 200) || len(group.DocumentIDs) > 100 {
 				return false
 			}
 			for _, id := range group.DocumentIDs {

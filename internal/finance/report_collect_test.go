@@ -124,6 +124,77 @@ func TestCollectReportContiguousRowsPreserveRepeatedSource(t *testing.T) {
 	}
 }
 
+func TestCollectReportPreservesSDKUnicodeAndEvidenceLimits(t *testing.T) {
+	for _, mode := range []string{"unicode", "groups"} {
+		t.Run(mode, func(t *testing.T) {
+			d := reportDispute()
+			if mode == "unicode" {
+				value := strings.Repeat("ব", 4000)
+				d.ReasonDescription = &value
+			} else {
+				d.Evidence = &payments.DisputeEvidence{}
+				for range 110 {
+					d.Evidence.Documents = append(d.Evidence.Documents, payments.DisputeDocumentGroup{Kind: strings.Repeat("ব", 200), DocumentIDs: []string{}})
+				}
+			}
+			p := reportProvider{disputes: func(context.Context, payments.ReportWindow) (payments.DisputePage, error) {
+				return payments.DisputePage{Items: []payments.ProviderDispute{d}, Complete: true, NextSkip: 1}, nil
+			}, detail: func(context.Context, string) (payments.ProviderDispute, error) { return d, nil }}
+			c, err := CollectReport(context.Background(), p, "merchant:test", "2027-01-01")
+			if err != nil || !c.Complete || len(c.Disputes) != 1 || ValidateReportCollection(c) != nil {
+				t.Fatal("SDK-valid evidence rejected", err, c.Exceptions)
+			}
+		})
+	}
+}
+
+func TestCollectReportAggregateBytesFromValidItems(t *testing.T) {
+	d := reportDispute()
+	description := strings.Repeat("ব", 4000)
+	d.ReasonDescription = &description
+	p := reportProvider{disputes: func(context.Context, payments.ReportWindow) (payments.DisputePage, error) {
+		items := make([]payments.ProviderDispute, 20)
+		for i := range items {
+			items[i] = d
+			items[i].ID = fmt.Sprintf("disp_%d", i)
+		}
+		return payments.DisputePage{Items: items, Complete: true, NextSkip: 20}, nil
+	}, detail: func(_ context.Context, id string) (payments.ProviderDispute, error) { v := d; v.ID = id; return v, nil }}
+	c, err := CollectReport(context.Background(), p, "merchant:test", "2027-01-01")
+	raw, _ := json.Marshal(c)
+	if err == nil || c.Complete || len(c.Disputes) == 0 || len(c.Disputes) >= 20 || len(raw) > 96*1024 || c.Exceptions[len(c.Exceptions)-1].Code != "collection_budget_exceeded" || ValidateReportCollection(c) != nil {
+		t.Fatal("aggregate byte guard", err, len(c.Disputes), len(raw), c.Exceptions)
+	}
+}
+
+func TestCollectReportRejectsBeyondSDKFieldLimits(t *testing.T) {
+	for _, mode := range []string{"description", "groups", "kind"} {
+		t.Run(mode, func(t *testing.T) {
+			d := reportDispute()
+			switch mode {
+			case "description":
+				v := strings.Repeat("ব", 4001)
+				d.ReasonDescription = &v
+			case "groups":
+				d.Evidence = &payments.DisputeEvidence{Documents: make([]payments.DisputeDocumentGroup, 111)}
+			case "kind":
+				d.Evidence = &payments.DisputeEvidence{Documents: []payments.DisputeDocumentGroup{{Kind: strings.Repeat("ব", 201)}}}
+			}
+			p := reportProvider{disputes: func(context.Context, payments.ReportWindow) (payments.DisputePage, error) {
+				return payments.DisputePage{Items: []payments.ProviderDispute{d}, Complete: true, NextSkip: 1}, nil
+			}}
+			c, err := CollectReport(context.Background(), p, "merchant:test", "2027-01-01")
+			if err == nil || len(c.Disputes) != 0 || c.Exceptions[len(c.Exceptions)-1].Code != "provider_evidence_invalid" {
+				t.Fatal("exceeded field limit", mode, err)
+			}
+			c.Disputes = []payments.ProviderDispute{d}
+			if ValidateReportCollection(c) == nil {
+				t.Fatal("validation accepted exceeded field limit", mode)
+			}
+		})
+	}
+}
+
 func TestCollectReportHoldsIncompleteEvidence(t *testing.T) {
 	for _, mode := range []string{"gap", "empty_nonterminal", "flags", "read_error", "duplicate", "merchant", "detail_conflict", "budget", "size"} {
 		t.Run(mode, func(t *testing.T) {
