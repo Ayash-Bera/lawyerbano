@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -22,6 +23,7 @@ type testEvidence struct {
 	mu        sync.Mutex
 	records   map[string]string
 	failStage string
+	hook      func(recovery.Evidence)
 }
 
 func (j *testEvidence) Verify(_ context.Context, _ int64, records []recovery.Evidence) error {
@@ -38,7 +40,16 @@ func (j *testEvidence) Verify(_ context.Context, _ int64, records []recovery.Evi
 	return nil
 }
 
-func (j *testEvidence) Record(_ context.Context, e recovery.Evidence) error {
+func (j *testEvidence) Record(ctx context.Context, e recovery.Evidence) error {
+	j.mu.Lock()
+	hook := j.hook
+	j.mu.Unlock()
+	if hook != nil {
+		hook(e)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if e.Stage == j.failStage {
@@ -187,6 +198,115 @@ func TestDisposableIdentity(t *testing.T) {
 	if one.Role != "super_admin" {
 		remaining = second
 	}
+	t.Run("grant receipt retains committed reconstruction facts", func(t *testing.T) {
+		target := second
+		if remaining.ID == second.ID {
+			target = session
+		}
+		a, _, e := repo.AccountView(ctx, target)
+		if e != nil {
+			t.Fatal(e)
+		}
+		opID := uuid.NewString()
+		change := models.SecurityChange{OperationID: opID, TargetID: a.ID, Kind: "grant", Action: "announcement.publish", Scope: models.Scope{Kind: "platform"}, ExpectedRevision: a.Revision, Reason: "receipt reconstruction"}
+		out, e := repo.Change(ctx, remaining, change)
+		if e != nil {
+			t.Fatal(e)
+		}
+		journal.mu.Lock()
+		body := journal.records[opID+"applied"]
+		journal.mu.Unlock()
+		var receiptRevision uint64
+		var raw struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if e := json.Unmarshal([]byte(body), &raw); e != nil {
+			t.Fatal(e)
+		}
+		var fields map[string]json.RawMessage
+		if e := json.Unmarshal(raw.Result, &fields); e != nil {
+			t.Fatal(e)
+		}
+		var grant struct {
+			ID        string     `json:"id"`
+			GrantorID string     `json:"grantor_id"`
+			GranteeID string     `json:"grantee_id"`
+			Action    string     `json:"action"`
+			ScopeKind string     `json:"scope_kind"`
+			ScopeID   string     `json:"scope_id"`
+			StartsAt  time.Time  `json:"starts_at"`
+			ExpiresAt *time.Time `json:"expires_at"`
+		}
+		if e := json.Unmarshal(fields["grant"], &grant); e != nil {
+			t.Fatal(e)
+		}
+		if e := json.Unmarshal(fields["revision"], &receiptRevision); e != nil {
+			t.Fatal(e)
+		}
+		permissions, e := repo.Permissions(ctx, remaining, target.Account.ID)
+		if e != nil || len(permissions.Grants) != 1 {
+			t.Fatal("stored grant", e)
+		}
+		stored := permissions.Grants[0]
+		if grant.ID != stored.ID || grant.ID != opID || grant.GrantorID != remaining.Account.ID || grant.GranteeID != target.Account.ID || grant.Action != stored.Action || grant.ScopeKind != stored.Scope.Kind || grant.ScopeID != stored.Scope.ID || !grant.StartsAt.Equal(stored.StartsAt) || grant.ExpiresAt != nil || receiptRevision != out.Revision {
+			t.Fatal("grant receipt cannot reconstruct exact stored grant")
+		}
+	})
+	t.Run("rejected outcome stays canonical after authority changes", func(t *testing.T) {
+		target := second
+		if remaining.ID == second.ID {
+			target = session
+		}
+		a, _, e := repo.AccountView(ctx, remaining)
+		if e != nil {
+			t.Fatal(e)
+		}
+		other, _, e := repo.AccountView(ctx, target)
+		if e != nil {
+			t.Fatal(e)
+		}
+		change := models.SecurityChange{OperationID: uuid.NewString(), TargetID: a.ID, Kind: "role", Role: "admin", ExpectedRevision: a.Revision, Reason: "stable rejected operation"}
+		arrived, resume := make(chan struct{}), make(chan struct{})
+		var blocked bool
+		journal.mu.Lock()
+		journal.hook = func(e recovery.Evidence) {
+			if e.OperationID == change.OperationID && e.Stage == "applied" {
+				journal.mu.Lock()
+				first := !blocked
+				blocked = true
+				journal.mu.Unlock()
+				if first {
+					close(arrived)
+					<-resume
+				}
+			}
+		}
+		journal.mu.Unlock()
+		result := make(chan error, 1)
+		go func() { _, e := repo.Change(ctx, remaining, change); result <- e }()
+		select {
+		case <-arrived:
+		case <-ctx.Done():
+			t.Fatal("rejection did not reach receipt")
+		}
+		if _, e := repo.Change(ctx, remaining, models.SecurityChange{OperationID: uuid.NewString(), TargetID: other.ID, Kind: "role", Role: "super_admin", ExpectedRevision: other.Revision, Reason: "new admin after rejection"}); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := repo.Change(ctx, remaining, change); !errors.Is(e, db.ErrLastAdmin) {
+			t.Fatal("same operation changed rejected outcome", e)
+		}
+		close(resume)
+		if e := <-result; !errors.Is(e, db.ErrLastAdmin) {
+			t.Fatal("original rejection changed", e)
+		}
+		journal.mu.Lock()
+		journal.hook = nil
+		journal.mu.Unlock()
+		current, _, e := repo.AccountView(ctx, remaining)
+		if e != nil || current.Role != "super_admin" || current.Revision != a.Revision {
+			t.Fatal("rejected mutation became active", e)
+		}
+	})
 	victim := createUser()
 	victimAccount, _, e := repo.AccountView(ctx, victim)
 	if e != nil {
@@ -267,6 +387,30 @@ func TestDisposableIdentity(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	t.Run("authorization freshness after anchor wait", func(t *testing.T) {
+		guard, e := owner.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer guard.Rollback(ctx)
+		if _, e = guard.Exec(ctx, "SELECT revision FROM app.authorization_anchors WHERE account_id=$1 FOR UPDATE", second.Account.ID); e != nil {
+			t.Fatal(e)
+		}
+		result := make(chan error, 1)
+		go func() { _, _, e := repo.AccountView(ctx, second); result <- e }()
+		if _, e = guard.Exec(ctx, "UPDATE app.identity_security SET checked_at=$3 WHERE issuer=$1 AND subject=$2", second.Key.Issuer, second.Key.Subject, time.Now().Add(-6*time.Minute)); e != nil {
+			t.Fatal(e)
+		}
+		if e = guard.Commit(ctx); e != nil {
+			t.Fatal(e)
+		}
+		if e = <-result; !errors.Is(e, identity.ErrSecurityUnavailable) {
+			t.Fatal("stale snapshot authorized after lock wait", e)
+		}
+		if _, e = owner.Exec(ctx, "UPDATE app.identity_security SET checked_at=$3 WHERE issuer=$1 AND subject=$2", second.Key.Issuer, second.Key.Subject, now); e != nil {
+			t.Fatal(e)
+		}
+	})
 	var removed []byte
 	if e := owner.QueryRow(ctx, "DELETE FROM app.security_operations WHERE id=$1 RETURNING row_to_json(security_operations)", login.Session.ID).Scan(&removed); e != nil {
 		t.Fatal(e)
@@ -340,4 +484,162 @@ func TestDisposableIdentity(t *testing.T) {
 			t.Fatal("confirmed session not released", e)
 		}
 	})
+	for _, stage := range []string{"intent", "applied"} {
+		t.Run("epoch change while "+stage+" receipt waits", func(t *testing.T) {
+			v := createUser()
+			a, _, e := repo.AccountView(ctx, v)
+			if e != nil {
+				t.Fatal(e)
+			}
+			conn, e := pgx.Connect(ctx, ownerURL)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer conn.Close(ctx)
+			var epoch int64
+			if e := conn.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton").Scan(&epoch); e != nil {
+				t.Fatal(e)
+			}
+			arrived, resume := make(chan struct{}), make(chan struct{})
+			change := models.SecurityChange{OperationID: uuid.NewString(), TargetID: a.ID, Kind: "profile", ExpectedRevision: a.Revision, Name: "Epoch Candidate", Phone: "+919876543212"}
+			journal.mu.Lock()
+			journal.hook = func(e recovery.Evidence) {
+				if e.OperationID == change.OperationID && e.Stage == stage {
+					close(arrived)
+					<-resume
+				}
+			}
+			journal.mu.Unlock()
+			result := make(chan error, 1)
+			go func() { _, e := repo.Change(ctx, v, change); result <- e }()
+			select {
+			case <-arrived:
+			case <-ctx.Done():
+				t.Fatal("receipt did not reach barrier")
+			}
+			if _, e := conn.Exec(ctx, "UPDATE app.recovery_barrier SET epoch=epoch+1 WHERE singleton"); e != nil {
+				t.Fatal(e)
+			}
+			close(resume)
+			if e := <-result; !errors.Is(e, identity.ErrRecoveryUnavailable) {
+				t.Fatal("changed epoch acknowledged", e)
+			}
+			journal.mu.Lock()
+			journal.hook = nil
+			journal.mu.Unlock()
+			if _, e := repo.Change(ctx, v, change); !errors.Is(e, identity.ErrRecoveryUnavailable) {
+				t.Fatal("retry relabelled old intent", e)
+			}
+			var pending bool
+			if e := conn.QueryRow(ctx, "SELECT security_pending IS NOT NULL FROM app.accounts WHERE id=$1", a.ID).Scan(&pending); e != nil {
+				t.Fatal(e)
+			}
+			if pending != (stage == "applied") {
+				t.Fatal("epoch barrier lost pending state")
+			}
+			if _, e := conn.Exec(ctx, "UPDATE app.recovery_barrier SET epoch=$1 WHERE singleton", epoch); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := repo.Change(ctx, v, change); e != nil {
+				t.Fatal("fixture recovery failed", e)
+			}
+		})
+	}
+	t.Run("idle expiry during authorization lock wait", func(t *testing.T) {
+		v := createUser()
+		conn, e := pgx.Connect(ctx, ownerURL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer conn.Close(ctx)
+		tx, e := conn.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer tx.Rollback(ctx)
+		if _, e := tx.Exec(ctx, "SELECT revision FROM app.authorization_anchors WHERE account_id=$1 FOR UPDATE", v.Account.ID); e != nil {
+			t.Fatal(e)
+		}
+		deadline := time.Now().UTC().Add(60 * time.Millisecond).Truncate(time.Microsecond)
+		if _, e := tx.Exec(ctx, "UPDATE app.identity_sessions SET idle_expires_at=$2 WHERE id=$1", v.ID, deadline); e != nil {
+			t.Fatal(e)
+		}
+		result := make(chan error, 1)
+		go func() { _, e := repo.TouchSession(ctx, v.ID, v.Generation, time.Now()); result <- e }()
+		<-time.After(100 * time.Millisecond)
+		if e := tx.Commit(ctx); e != nil {
+			t.Fatal(e)
+		}
+		if e := <-result; !errors.Is(e, identity.ErrSessionStale) {
+			t.Fatal("expired idle extended", e)
+		}
+		var stored time.Time
+		if e := conn.QueryRow(ctx, "SELECT idle_expires_at FROM app.identity_sessions WHERE id=$1", v.ID).Scan(&stored); e != nil || !stored.Equal(deadline) {
+			t.Fatal("idle deadline changed", e)
+		}
+	})
+	for _, failure := range []string{"intent unavailable", "cancel after prepare"} {
+		t.Run(failure+" settles without replay", func(t *testing.T) {
+			fresh := login
+			fresh.Profile.Key.Subject = "auth0|" + uuid.NewString()
+			fresh.Profile.Email = uuid.NewString() + "@example.test"
+			fresh.Session.Key = fresh.Profile.Key
+			fresh.Session.ID = uuid.NewString()
+			fresh.Session.AccessHash = sha256.Sum256([]byte(uuid.NewString()))
+			ss, e := repo.EnsureSecurity(ctx, fresh.Profile.Key, time.Now(), identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
+				return identity.SecurityState{Exists: true}, nil
+			})
+			if e != nil {
+				t.Fatal(e)
+			}
+			fresh.SecurityRevision = ss.Revision
+			request, cancel := context.WithCancel(ctx)
+			journal.mu.Lock()
+			if failure == "intent unavailable" {
+				journal.failStage = "intent"
+			} else {
+				journal.hook = func(e recovery.Evidence) {
+					if e.OperationID == fresh.Session.ID && e.Stage == "intent" {
+						cancel()
+					}
+				}
+			}
+			journal.mu.Unlock()
+			_, e = repo.CreateSession(request, fresh)
+			cancel()
+			if !errors.Is(e, identity.ErrRecoveryUnavailable) {
+				t.Fatal("failed intent activated", e)
+			}
+			journal.mu.Lock()
+			journal.failStage = ""
+			journal.hook = nil
+			journal.mu.Unlock()
+			conn, e := pgx.Connect(ctx, ownerURL)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer conn.Close(ctx)
+			if _, e := conn.Exec(ctx, "UPDATE app.security_operations SET created_at=clock_timestamp()-interval '3 minutes' WHERE id=$1", fresh.Session.ID); e != nil {
+				t.Fatal(e)
+			}
+			if e := repo.ReconcileApplied(ctx); e != nil {
+				t.Fatal("abandoned intent not settled", e)
+			}
+			if e := repo.CheckHistory(ctx); e != nil {
+				t.Fatal("settled history still held", e)
+			}
+			var count int
+			if e := conn.QueryRow(ctx, "SELECT count(*) FROM app.identity_sessions WHERE id=$1", fresh.Session.ID).Scan(&count); e != nil || count != 0 {
+				t.Fatal("aborted login was replayed", e)
+			}
+			if _, e := repo.CreateSession(ctx, fresh); !errors.Is(e, db.ErrOperation) {
+				t.Fatal("aborted operation became reusable", e)
+			}
+			fresh.Session.ID = uuid.NewString()
+			fresh.Session.AccessHash = sha256.Sum256([]byte(uuid.NewString()))
+			if _, e := repo.CreateSession(ctx, fresh); e != nil {
+				t.Fatal("fresh login after settlement", e)
+			}
+		})
+	}
 }

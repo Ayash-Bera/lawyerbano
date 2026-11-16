@@ -1,6 +1,6 @@
 # Local configuration
 
-This slice implements the backend part of the T01 foundation and the public catalogue/callback part of T04. The complete launch plan is not finished. Auth0, Razorpay, Zoom, Stream, uploads, notifications and the independently durable recovery journal are not configured or tested.
+This slice includes the T01 foundation, public catalogue/callback portion of T04, and local T02/T03 identity and authorization adapters. The complete launch plan is not finished. Auth0 and R2 have local fixture and repository checks, with no real tenant or cloud integration proof. Razorpay, Zoom, Stream, uploads and notifications remain unimplemented.
 
 ## Start locally
 
@@ -32,7 +32,7 @@ Database URL query options are limited to sslmode, sslrootcert, connect_timeout 
 
 ## Database boundary
 
-The app schema is private and must never be added to exposed Data API schemas. The runtime login inherits the no-login lawyerbano_runtime group. It cannot create objects or read account, grant, audit, provider-receipt or critical-operation rows. Public course queries use owner-defined security-barrier views. Draft tables have RLS enabled and no runtime SELECT grant. Callback insert and hashed rate-window permissions are narrow and covered by policies.
+The app schema is private and must never be added to exposed Data API schemas. The runtime login inherits the no-login lawyerbano_runtime group. It has narrowly listed table privileges and backend-only RLS policies for identity sessions, accounts, grants, audit and security operations. It cannot create objects, read provider-receipt/financial-operation rows or update the global recovery barrier. Browser roles receive no app-schema privileges. A fixed-search-path function allows only a shared epoch lock, with PUBLIC execution revoked. Public course queries use owner-defined security-barrier views; draft tables retain no runtime SELECT grant. HTTP authorization is enforced from current trusted snapshots, not client-supplied role claims.
 
 The migration owner needs CREATE in its application/public schemas and PGMQ queue creation privileges, including metadata-table DML. The local init script grants these to that owner only. Hosted setup needs operator-reviewed equivalent privileges on an isolated application database. The runtime has no pgmq schema grant. Fixed-queue functions use SECURITY DEFINER with a fixed search_path, revoke PUBLIC execution and expose only enqueue/read/archive and bounded failure recording for the maintenance queue.
 
@@ -46,7 +46,7 @@ Forwarded-IP headers are deliberately ignored until an explicit trusted ingress 
 
 The worker polls PGMQ with cancellable contexts. A persisted operation key, lease and monotonically increasing attempt revision fence local maintenance commits. Duplicate delivery after completion is harmless. The actual cleanup and completion receipt commit in one transaction. Unknown or malformed contracts retain trusted queue IDs and delivery counts, save an enumerated failure code and archive atomically. Handler failures retry for at most five deliveries; exhausted work leaves the live queue. Failure updates fence the current delivery count. No payload or error text enters the failure receipt or logs. Archive review and retention remain operator work before production. This does not establish exactly-once external payment/media effects.
 
-The recovery row defaults held. The current Gate is only a preflight interface and denies when the independent journal is absent. It does not implement the external journal, encrypted receipts, snapshots, restore replay, holds/tombstones or transactional financial dispatch. Those remain required before protected decisions or external effects are enabled. Do not clear the hold to bypass unfinished recovery work.
+The global recovery row stays held for financial and media dispatch. Identity has a separate bounded receipt-history gate described below. It does not clear that row. Full independent snapshots, restore replay, deletion/hold reconciliation and financial/media dispatch remain future work. Do not clear the hold to bypass them.
 
 ## Verification
 
@@ -54,7 +54,51 @@ The recovery row defaults held. The current Gate is only a preflight interface a
 - `fish scripts/test-db.fish`: fresh labelled disposable database; concurrent migrations, restricted privileges, published/current offers, concurrent callback cap, PGMQ delivery/attempt fencing, recovery hold and dirty migration rejection. The script removes only its own test container.
 - `go test -race ./...`: race checks, with database integration skipped unless explicit test variables are supplied.
 
-The API's `/health/live` reports a running process. `/health/ready` checks the runtime database and identifies its scope as public_api. It does not claim provider readiness. `/v1/capabilities` exposes disabled auth/checkout and actual callback wiring. Logs omit request bodies, headers, query strings and provider errors.
+The API's `/health/live` reports a running process. `/health/ready` checks the runtime database and identifies its scope as public_api. It does not claim provider readiness. `/v1/capabilities` reports identity's last observed journal readiness without triggering cloud reads from a public request. Protected requests independently recheck authority; capability flags are not authorization. Checkout remains disabled. Logs omit bodies, headers, query strings, provider errors, authorization codes, state and credentials.
+
+## Optional managed identity
+
+Leave the entire identity variable group empty and AUTH_IDENTITY_RELEASE_APPROVED=false for normal public-only development. Partial credentials fail configuration safely. No local account, password or static-token substitute exists.
+
+| Variable | Meaning |
+| --- | --- |
+| AUTH0_ISSUER | Exact HTTPS issuer with trailing slash |
+| AUTH0_CLIENT_ID / AUTH0_CLIENT_SECRET | Confidential web application credentials, server only |
+| AUTH0_AUDIENCE | Custom API audience for 15-minute access JWTs |
+| AUTH0_CALLBACK_URL | Exact API /auth/callback URL, without query or fragment |
+| AUTH0_MANAGEMENT_CLIENT_ID / AUTH0_MANAGEMENT_CLIENT_SECRET | Server-only Management API identity limited to required user lookup permissions |
+| AUTH0_MANAGEMENT_AUDIENCE | Explicit canonical tenant HTTPS identifier ending /api/v2/, independent of a custom login issuer |
+| AUTH_FRONTEND_ORIGIN | One canonical frontend origin from ALLOWED_ORIGINS |
+| AUTH_TOKEN_KEY | Separate 32-byte hexadecimal AES-GCM key for encrypted refresh credentials |
+| AUTH_IDENTITY_RELEASE_APPROVED | Explicit operator gate, default false; does not replace history comparison or provider proof |
+| RECOVERY_R2_ACCOUNT_ID / RECOVERY_R2_ACCESS_KEY_ID / RECOVERY_R2_SECRET_ACCESS_KEY | Dedicated R2 account and server-only bucket credentials |
+| RECOVERY_R2_BUCKET / RECOVERY_KEY_ID / RECOVERY_ENCRYPTION_KEY | Independent private bucket, key identifier and separate 32-byte hexadecimal encryption key |
+
+Development uses http://127.0.0.1:3104 with http://127.0.0.1:8080/auth/callback. A matching localhost pair is also valid. Mixing the hostnames is rejected because SameSite=Lax cookies may not cross that site boundary. Production requires HTTPS URLs on the same registrable custom domain, exact credentialed CORS and production Secure/SameSite=None cookies. A vercel.app frontend with railway.app API is not accepted as an authenticated deployment topology. Actual domain, callback, cookie and browser behavior remains an external proof gate.
+
+Auth0 owns credentials and verification/reset lifecycles. Configure email/password plus Google, email verification, RS256 custom-API tokens, offline_access, refresh rotation and separate identity handling. Same-email identities conflict locally; there is no automatic linking. Phone is required for profile completion and remains unverified. Email sender/recovery delivery setup is deferred operating work, not a tested integration.
+
+Sessions enforce eight-hour absolute and 30-minute idle deadlines. Only explicit activity extends idle. Me polling and no-op refresh do not. Refresh requires a current unexpired access binding, exact Origin and memory-held CSRF. Claims are serialized before the external exchange. An unknown rotation fails closed and requires managed sign-in. A no-op refresh or any error emits no session Set-Cookie. The local foreground activity endpoint is not attendance evidence; future verified SDK/media signals and two-hour device behavior still require implementation proof.
+
+Provider snapshots are shared per issuer/subject for at most five minutes from request start. Lookup leases persist before network work and responses are revision-fenced against local changes. Freshness and session deadlines are rechecked after authorization lock waits. A stale lookup outage denies access. Local blocks revoke sessions in the same transaction and fence older lookups. The optional password-change Action acceleration is not wired in this slice; bounded lookups are the implemented convergence mechanism. Google upstream password changes do not expose the database-password epoch. The Management API audience is explicitly configured independently of a custom issuer, as required by [Auth0 custom-domain documentation](https://auth0.com/docs/customize/custom-domains/configure-features-to-use-custom-domains#apis).
+
+## Security receipts and bounded recovery
+
+AWS SDK v2 writes encrypted AES-GCM envelopes to deterministic intent/applied object keys using If-None-Match:*. A timeout,412 or bucket-lock409 is followed by reading and authenticating the exact existing object. A generic error or missing read never proves failure or permits a new operation key. SDK retries are disabled for these writes; the same semantic operation is reconciled. Credentials, JWTs and authorization codes never enter receipts. Minimal identity, profile and authorization facts are encrypted; key backups, finite retention and region controls need operator approval.
+
+The database records prepared operations, applies changes under the shared security guard and ordered account anchors, and holds affected authority until the independent applied receipt is confirmed. The persisted intent epoch must match the shared-locked current epoch during application and confirmation. Business rejection rolls back domain changes to a savepoint while retaining the operation lock; concurrent retries read one canonical outcome. Confirmation compares the exact stored and journaled result. Grant receipts retain the original ID, action, scope, parties, effective timestamps and revision for reconstruction.
+
+Unknown writes remain pending. A 30-second cancellable task finishes receipts for applied decisions. It can settle at most20 prepared operations older than two minutes by recording a terminal aborted result under the guard, operation and epoch locks. It proves the critical domain transaction was not applied, preserves any earlier restrictive local revocation, and writes the original intent plus terminal receipt at the same keys. It never repeats an external exchange or deletes evidence. An epoch mismatch remains held for operator investigation. A pending response is not permission to treat a change as active.
+
+Every protected decision compares current epoch and confirmed local operation history with retained independent encrypted receipts. Missing, unmatched, tampered or pending history denies access. A second local read detects concurrent changes during comparison. Local tests remove a committed operation while retaining its receipt and prove denial. Restore procedures must first stop identity traffic and workers, invalidate restored sessions, reconcile independent history and obtain operator sign-off. Arbitrary live database restoration is not supported.
+
+This first adapter deliberately stops at 1000 receipt objects, equivalent to at most500 critical operations, and denies truncated listings. It performs bounded list/read verification, so storage Class B requests and latency grow with retained history. It is a local correctness milestone, not a scalable production recovery system. Production activation requires measured request cost/latency, independently retained checkpoints, a reviewed compaction/retention design, restore drills and tenant proof. Never delete receipts or reset the database merely to evade this bound. The proposed90-day recovery retention window is not configured or proved here.
+
+R2 bucket-lock retention is separate operator configuration. This adapter does not use unsupported S3 ObjectLock or KMS retention headers. Verify lock protection, key backup, private bucket access, credential permissions and region/subprocessor requirements before activation. Sources: [conditional writes](https://developers.cloudflare.com/r2/api/s3/conditional-operations/), [bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/), [S3 compatibility](https://developers.cloudflare.com/r2/api/s3/api/).
+
+Only an operator can run `go run ./cmd/bootstrap-admin --account-id <existing-account-uuid> --operation-id <stable-uuid>`. It requires complete identity configuration, current independent history and a verified, profile-complete account. There is no public bootstrap route. The shared guard records bootstrap once and protects the last active super admin across concurrent self-demotions. Reuse the same operation UUID when investigating a lost response. This command has not been run against a real account.
+
+Staff lists are current database views of students, callback leads and account permissions. Admin/moderator is one canonical admin role. Only super admins mutate roles, blocks and individual grants; reserved actions remain nondelegable. Instructor roster, purchases, assignments and course administration are outside this slice. Grants currently resolve published catalogue resources; broader draft/scheduled resource administration remains future work.
 
 ## Dependency inventory
 
@@ -69,5 +113,8 @@ Direct dependencies are pinned in go.mod/go.sum; the runtime image is pinned in 
 | google/uuid | BSD-3-Clause | Request and resource identifiers |
 | nyaruka/phonenumbers | MIT | Phone parsing, validation and E.164 formatting |
 | PGMQ | PostgreSQL License | Durable queue extension |
+| go-auth0/v3 / go-jwt-middleware/v3 | MIT | Managed OAuth exchange, identity lookup and access JWT validation |
+| AWS SDK v2 | Apache-2.0 | R2 S3 requests and signing |
+| golang.org/x/net / x/oauth2 | BSD-3-Clause | Registrable-domain validation and OAuth utilities |
 
 Primary references: [Go releases](https://go.dev/doc/devel/release), [Supabase connection modes](https://supabase.com/docs/guides/database/connecting-to-postgres), [migrate pgx driver](https://github.com/golang-migrate/migrate/tree/master/database/pgx/v5), [PGMQ](https://github.com/pgmq/pgmq), [chi](https://github.com/go-chi/chi), [phone parsing](https://github.com/nyaruka/phonenumbers).

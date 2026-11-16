@@ -34,6 +34,9 @@ func (s *IdentityStore) currentActor(ctx context.Context, tx pgx.Tx, session ide
 	if p || v.Rotating || !liveSession(v, time.Now()) || v.Account.ID != session.Account.ID || v.Generation != session.Generation || v.AccessHash != session.AccessHash {
 		return models.Account{}, identity.ErrSessionStale
 	}
+	if err := currentSecurity(ctx, tx, v); err != nil {
+		return models.Account{}, err
+	}
 	a, err := currentAccount(ctx, tx, v.Account.ID)
 	if err != nil {
 		return a, err
@@ -235,6 +238,7 @@ func (s *IdentityStore) Change(ctx context.Context, session identity.Session, c 
 				return operationResult{}, ErrLastAdmin
 			}
 		}
+		var grantReceipt *grantEvidence
 		switch c.Kind {
 		case "profile":
 			in, fields := leads.Validate(leads.Input{Name: c.Name, Phone: c.Phone})
@@ -255,9 +259,12 @@ func (s *IdentityStore) Change(ctx context.Context, session identity.Session, c 
 			if c.StartsAt != nil {
 				start = *c.StartsAt
 			}
+			start = start.UTC().Truncate(time.Microsecond)
 			var end time.Time
+			var expires *time.Time
 			if c.ExpiresAt != nil {
-				end = *c.ExpiresAt
+				end = c.ExpiresAt.UTC().Truncate(time.Microsecond)
+				expires = &end
 			}
 			grant := authorization.Grant{Action: authorization.Action(c.Action), Scope: authorization.Scope{Kind: authorization.ScopeKind(c.Scope.Kind), ID: c.Scope.ID}, GrantorID: actor.ID, GranteeID: target.ID, StartsAt: start, EndsAt: end}
 			if err := authorization.ValidateGrant(authorization.Principal{ID: actor.ID, Role: authorization.Role(actor.Role), Active: !actor.Blocked}, authorization.Principal{ID: target.ID, Role: authorization.Role(target.Role), Active: !target.Blocked}, grant, now); err != nil {
@@ -286,7 +293,8 @@ func (s *IdentityStore) Change(ctx context.Context, session identity.Session, c 
 					return operationResult{}, ErrOperation
 				}
 			}
-			_, err = tx.Exec(ctx, `INSERT INTO app.permission_grants(id,account_id,granted_by,action,resource_type,resource_id,starts_at,expires_at) VALUES($1,$2,$3,$4,$5,nullif($6,'')::uuid,$7,$8)`, uuid.NewString(), target.ID, actor.ID, c.Action, c.Scope.Kind, c.Scope.ID, start, c.ExpiresAt)
+			_, err = tx.Exec(ctx, `INSERT INTO app.permission_grants(id,account_id,granted_by,action,resource_type,resource_id,starts_at,expires_at) VALUES($1,$2,$3,$4,$5,nullif($6,'')::uuid,$7,$8)`, c.OperationID, target.ID, actor.ID, c.Action, c.Scope.Kind, c.Scope.ID, start, expires)
+			grantReceipt = &grantEvidence{ID: c.OperationID, GrantorID: actor.ID, GranteeID: target.ID, Action: c.Action, ScopeKind: c.Scope.Kind, ScopeID: c.Scope.ID, StartsAt: start, ExpiresAt: expires}
 		case "revoke":
 			if _, err := uuid.Parse(c.GrantID); err != nil {
 				return operationResult{}, ErrOperation
@@ -320,7 +328,7 @@ func (s *IdentityStore) Change(ctx context.Context, session identity.Session, c 
 			}
 		}
 		_, err = tx.Exec(ctx, "INSERT INTO app.audit_events(id,actor_id,action,resource_id,revision,operation_id,reason) VALUES($1,$2,$3,$4,$5,$6,$7)", uuid.NewString(), actor.ID, c.Kind, target.ID, revision, c.OperationID, c.Reason)
-		return operationResult{AccountID: target.ID, Revision: revision}, err
+		return operationResult{AccountID: target.ID, Revision: revision, Grant: grantReceipt}, err
 	})
 	status := models.OperationStatus{OperationID: c.OperationID, Status: "confirmed", AccountID: result.AccountID, Revision: result.Revision}
 	if errors.Is(err, identity.ErrRecoveryUnavailable) {
@@ -363,6 +371,7 @@ func (s *IdentityStore) Bootstrap(ctx context.Context, id, opID string) (models.
 	return models.OperationStatus{OperationID: opID, Status: "confirmed", AccountID: result.AccountID, Revision: result.Revision}, err
 }
 func (s *IdentityStore) Operation(ctx context.Context, session identity.Session, id string) (models.OperationStatus, error) {
+	historyCurrent := s.CheckHistory(ctx) == nil
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (models.OperationStatus, error) {
 		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
 			return models.OperationStatus{}, err
@@ -371,12 +380,16 @@ func (s *IdentityStore) Operation(ctx context.Context, session identity.Session,
 		if err != nil || a.Blocked {
 			return models.OperationStatus{}, identity.ErrForbidden
 		}
+		v, _, err := scanSession(tx.QueryRow(ctx, sessionSelect+" WHERE s.id=$1", session.ID))
+		if err != nil || !liveSession(v, time.Now()) || v.Rotating || v.Generation != session.Generation || v.AccessHash != session.AccessHash {
+			return models.OperationStatus{}, identity.ErrSessionStale
+		}
 		var state, actor, target string
 		var body []byte
 		if err := tx.QueryRow(ctx, "SELECT state,coalesce(actor_id::text,''),coalesce(target_id::text,''),result_body FROM app.security_operations WHERE id=$1", id).Scan(&state, &actor, &target, &body); err != nil {
 			return models.OperationStatus{}, err
 		}
-		if a.Role != "super_admin" && a.ID != actor && a.ID != target {
+		if a.ID != actor && a.ID != target && !(historyCurrent && a.Role == "super_admin") {
 			return models.OperationStatus{}, identity.ErrForbidden
 		}
 		out := models.OperationStatus{OperationID: id, Status: "pending"}

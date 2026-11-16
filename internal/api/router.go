@@ -20,11 +20,12 @@ import (
 )
 
 type Options struct {
-	Catalog catalog.Repository
-	Leads   leads.Repository
-	Ready   func(context.Context) error
-	Origins []string
-	Logger  *slog.Logger
+	Catalog  catalog.Repository
+	Leads    leads.Repository
+	Ready    func(context.Context) error
+	Origins  []string
+	Logger   *slog.Logger
+	Identity *IdentityOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -52,7 +53,11 @@ func New(o Options) http.Handler {
 		respond(w, r, 200, map[string]string{"status": "ready", "scope": "public_api"})
 	})
 	r.Get("/v1/capabilities", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, r, 200, map[string]bool{"authentication": false, "checkout": false, "callbacks": o.Leads != nil})
+		available := o.Identity != nil
+		if available {
+			available = o.Identity.ready.Load()
+		}
+		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "purchases": false, "instructor_roster": false, "checkout": false, "callbacks": o.Leads != nil})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -163,7 +168,13 @@ func New(o Options) http.Handler {
 			respond(w, r, 201, receipt)
 		}
 	})
-	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+	if o.Identity != nil {
+		o.Identity.mount(r)
+	}
+	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+		if o.Identity != nil && (prefix == "/auth" || prefix == "/v1/me" || prefix == "/v1/staff" || prefix == "/v1/operations") {
+			continue
+		}
 		r.Group(func(private chi.Router) {
 			private.Use(identityUnavailable)
 			private.Handle(prefix, http.NotFoundHandler())
@@ -235,8 +246,8 @@ func cors(origins []string) func(http.Handler) http.Handler {
 					failure(w, r, 403, "origin_forbidden", "Origin is required.", nil)
 					return
 				}
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key, Authorization")
 				w.WriteHeader(204)
 				return
 			}

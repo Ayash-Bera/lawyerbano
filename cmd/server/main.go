@@ -9,13 +9,16 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/observability"
+	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 )
 
 func main() {
@@ -43,14 +46,56 @@ func run() error {
 	}
 	defer pool.Close()
 	store := db.NewStore(pool, cfg.RateLimitKey)
+	var accounts *api.IdentityOptions
+	if cfg.Identity.Enabled {
+		journal, err := recovery.NewR2Journal(cfg.Identity.Journal)
+		if err != nil {
+			return fmt.Errorf("initialize independent journal: %w", err)
+		}
+		repository := db.NewIdentityStore(pool, journal)
+		provider, err := identity.NewAuth0(ctx, identity.ProviderConfig{Issuer: cfg.Identity.Issuer, ClientID: cfg.Identity.ClientID, ClientSecret: cfg.Identity.ClientSecret, Audience: cfg.Identity.Audience, RedirectURL: cfg.Identity.CallbackURL, ManagementClientID: cfg.Identity.ManagementClientID, ManagementClientSecret: cfg.Identity.ManagementClientSecret, ManagementAudience: cfg.Identity.ManagementAudience}, nil)
+		if err != nil {
+			return fmt.Errorf("initialize managed provider: %w", err)
+		}
+		cipher, err := identity.NewTokenCipher(cfg.Identity.TokenKey)
+		if err != nil {
+			return fmt.Errorf("initialize credential protection: %w", err)
+		}
+		service, err := identity.NewService(identity.Config{Issuer: cfg.Identity.Issuer, AllowedOrigin: cfg.Identity.FrontendOrigin}, provider, repository, cipher)
+		if err != nil {
+			return fmt.Errorf("initialize identity service: %w", err)
+		}
+		accounts = &api.IdentityOptions{Service: service, Accounts: repository, Cookies: identity.CookieConfig{Secure: cfg.Environment == "production"}, FrontendOrigin: cfg.Identity.FrontendOrigin}
+		accounts.SetReady(repository.CheckHistory(ctx) == nil)
+		receiptCtx, cancelReceipts := context.WithCancel(ctx)
+		var receipts sync.WaitGroup
+		receipts.Add(1)
+		go func() {
+			defer receipts.Done()
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-receiptCtx.Done():
+					return
+				case <-ticker.C:
+					if err := repository.ReconcileApplied(receiptCtx); err != nil && receiptCtx.Err() == nil {
+						log.Warn("security receipts remain pending", "error_class", "recovery_unavailable")
+					}
+					accounts.SetReady(repository.CheckHistory(receiptCtx) == nil)
+				}
+			}
+		}()
+		defer func() { cancelReceipts(); receipts.Wait() }()
+	}
 	host := "127.0.0.1"
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
-	log.Info("public API starting", "port", cfg.Port, "authentication", false, "checkout", false)
+	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "checkout", false)
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {

@@ -14,6 +14,7 @@ type Identity struct {
 	Enabled                                                               bool
 	Issuer, ClientID, ClientSecret, Audience, CallbackURL, FrontendOrigin string
 	ManagementClientID, ManagementClientSecret                            string
+	ManagementAudience                                                    string
 	TokenKey                                                              []byte
 	Journal                                                               recovery.R2Config
 }
@@ -21,9 +22,10 @@ type Identity struct {
 func parseIdentity(get func(string) string, environment string, origins []string) (Identity, error) {
 	c := Identity{Issuer: get("AUTH0_ISSUER"), ClientID: get("AUTH0_CLIENT_ID"), ClientSecret: get("AUTH0_CLIENT_SECRET"), Audience: get("AUTH0_AUDIENCE"), CallbackURL: get("AUTH0_CALLBACK_URL"), FrontendOrigin: get("AUTH_FRONTEND_ORIGIN")}
 	c.ManagementClientID, c.ManagementClientSecret = get("AUTH0_MANAGEMENT_CLIENT_ID"), get("AUTH0_MANAGEMENT_CLIENT_SECRET")
+	c.ManagementAudience = get("AUTH0_MANAGEMENT_AUDIENCE")
 	c.Journal = recovery.R2Config{AccountID: get("RECOVERY_R2_ACCOUNT_ID"), AccessKeyID: get("RECOVERY_R2_ACCESS_KEY_ID"), SecretAccessKey: get("RECOVERY_R2_SECRET_ACCESS_KEY"), Bucket: get("RECOVERY_R2_BUCKET"), KeyID: get("RECOVERY_KEY_ID")}
 	tokenKey, journalKey, approved := get("AUTH_TOKEN_KEY"), get("RECOVERY_ENCRYPTION_KEY"), get("AUTH_IDENTITY_RELEASE_APPROVED")
-	configured := []string{c.Issuer, c.ClientID, c.ClientSecret, c.Audience, c.CallbackURL, c.FrontendOrigin, c.ManagementClientID, c.ManagementClientSecret, tokenKey, c.Journal.AccountID, c.Journal.AccessKeyID, c.Journal.SecretAccessKey, c.Journal.Bucket, c.Journal.KeyID, journalKey}
+	configured := []string{c.Issuer, c.ClientID, c.ClientSecret, c.Audience, c.CallbackURL, c.FrontendOrigin, c.ManagementClientID, c.ManagementClientSecret, c.ManagementAudience, tokenKey, c.Journal.AccountID, c.Journal.AccessKeyID, c.Journal.SecretAccessKey, c.Journal.Bucket, c.Journal.KeyID, journalKey}
 	any := false
 	for _, v := range configured {
 		any = any || v != ""
@@ -42,6 +44,10 @@ func parseIdentity(get func(string) string, environment string, origins []string
 	}
 	issuer, err := url.Parse(c.Issuer)
 	if err != nil || issuer.Scheme != "https" || issuer.Hostname() == "" || issuer.User != nil || issuer.Path != "/" || issuer.RawQuery != "" || issuer.Fragment != "" {
+		return Identity{}, invalid
+	}
+	management, err := url.Parse(c.ManagementAudience)
+	if err != nil || management.Scheme != "https" || management.Hostname() == "" || management.User != nil || management.Port() != "" || management.Path != "/api/v2/" || management.RawPath != "" || management.RawQuery != "" || management.ForceQuery || management.Fragment != "" {
 		return Identity{}, invalid
 	}
 	callback, err := url.Parse(c.CallbackURL)

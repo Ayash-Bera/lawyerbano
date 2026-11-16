@@ -27,6 +27,22 @@ func scanSession(row pgx.Row) (identity.Session, bool, error) {
 func liveSession(s identity.Session, now time.Time) bool {
 	return !s.Revoked && !s.Account.Disabled && now.Before(s.AccessExpiresAt) && now.Before(s.AbsoluteExpiresAt) && now.Before(s.IdleExpiresAt)
 }
+func currentSecurity(ctx context.Context, tx pgx.Tx, session identity.Session) error {
+	var exists, blocked bool
+	var reset string
+	var checked *time.Time
+	if err := tx.QueryRow(ctx, "SELECT exists_at_provider,blocked,password_reset,checked_at FROM app.identity_security WHERE issuer=$1 AND subject=$2", session.Key.Issuer, session.Key.Subject).Scan(&exists, &blocked, &reset, &checked); err != nil {
+		return errors.Join(identity.ErrSecurityUnavailable, err)
+	}
+	now := time.Now()
+	if checked == nil || checked.After(now) || now.Sub(*checked) >= identity.SecurityFreshness {
+		return identity.ErrSecurityUnavailable
+	}
+	if !exists || blocked || reset != session.PasswordResetBaseline {
+		return identity.ErrUnauthenticated
+	}
+	return nil
+}
 func (s *IdentityStore) session(ctx context.Context, id string) (identity.Session, error) {
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (identity.Session, error) {
 		v, p, err := scanSession(tx.QueryRow(ctx, sessionSelect+" WHERE s.id=$1", id))
@@ -41,7 +57,8 @@ func (s *IdentityStore) session(ctx context.Context, id string) (identity.Sessio
 }
 func (s *IdentityStore) SessionByToken(ctx context.Context, hash identity.Digest) (identity.Session, error) {
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (identity.Session, error) {
-		v, p, err := scanSession(tx.QueryRow(ctx, sessionSelect+" WHERE s.access_hash=$1", hash[:]))
+		localSelect := strings.Replace(sessionSelect, "(s.security_pending IS NOT NULL OR a.security_pending IS NOT NULL)", "(s.security_pending IS NOT NULL)", 1)
+		v, p, err := scanSession(tx.QueryRow(ctx, localSelect+" WHERE s.access_hash=$1", hash[:]))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return v, identity.ErrSessionStale
 		}
@@ -71,7 +88,7 @@ func (s *IdentityStore) CreateSession(ctx context.Context, in identity.LoginSess
 		if err := tx.QueryRow(ctx, `SELECT exists_at_provider,blocked,password_reset,revision,checked_at FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE`, in.Profile.Key.Issuer, in.Profile.Key.Subject).Scan(&exists, &blocked, &epoch, &revision, &checked); err != nil {
 			return operationResult{}, err
 		}
-		if !exists || blocked || revision != in.SecurityRevision || epoch != in.Session.PasswordResetBaseline || checked == nil || time.Since(*checked) > identity.SecurityFreshness {
+		if !exists || blocked || revision != in.SecurityRevision || epoch != in.Session.PasswordResetBaseline || checked == nil || checked.After(time.Now()) || time.Since(*checked) >= identity.SecurityFreshness {
 			return operationResult{}, identity.ErrForbidden
 		}
 		var accountID string
@@ -114,6 +131,9 @@ func (s *IdentityStore) CreateSession(ctx context.Context, in identity.LoginSess
 			}
 		}
 		v := in.Session
+		if err := currentSecurity(ctx, tx, v); err != nil {
+			return operationResult{}, err
+		}
 		if !v.AccessExpiresAt.After(time.Now()) || v.AccessExpiresAt.After(v.AbsoluteExpiresAt) || !v.IdleExpiresAt.After(time.Now()) {
 			return operationResult{}, identity.ErrSessionStale
 		}
@@ -141,8 +161,11 @@ func (s *IdentityStore) TouchSession(ctx context.Context, id string, generation 
 		if err != nil {
 			return v, err
 		}
-		if p || v.Rotating || v.Generation != generation || !liveSession(v, now) {
+		if p || v.Rotating || v.Generation != generation || !liveSession(v, time.Now()) {
 			return v, identity.ErrSessionStale
+		}
+		if err := currentSecurity(ctx, tx, v); err != nil {
+			return v, err
 		}
 		v.IdleExpiresAt = now.Add(identity.IdleLifetime)
 		if v.AbsoluteExpiresAt.Before(v.IdleExpiresAt) {
@@ -181,8 +204,11 @@ func (s *IdentityStore) BeginRotation(ctx context.Context, id string, generation
 		if err != nil {
 			return operationResult{}, err
 		}
-		if p || !liveSession(v, now) || v.Generation != generation || v.AccessHash != hash || v.Rotating {
+		if p || !liveSession(v, time.Now()) || v.Generation != generation || v.AccessHash != hash || v.Rotating {
 			return operationResult{}, identity.ErrSessionStale
+		}
+		if err := currentSecurity(ctx, tx, v); err != nil {
+			return operationResult{}, err
 		}
 		_, err = tx.Exec(ctx, "UPDATE app.identity_sessions SET rotation_id=$2,security_pending=$2 WHERE id=$1", id, opID)
 		current = v
@@ -204,15 +230,11 @@ func (s *IdentityStore) FinishRotation(ctx context.Context, r identity.Rotation,
 		if err := tx.QueryRow(ctx, "SELECT rotation_id FROM app.identity_sessions WHERE id=$1", v.ID).Scan(&rotation); err != nil {
 			return operationResult{}, err
 		}
-		if p || !liveSession(v, t.Now) || !v.Rotating || rotation == nil || *rotation != r.ID || v.Generation != r.Session.Generation || !t.AccessExpiresAt.After(t.Now) || t.AccessExpiresAt.After(v.AbsoluteExpiresAt) {
+		if p || !liveSession(v, time.Now()) || !v.Rotating || rotation == nil || *rotation != r.ID || v.Generation != r.Session.Generation || !t.AccessExpiresAt.After(time.Now()) || t.AccessExpiresAt.After(v.AbsoluteExpiresAt) {
 			return operationResult{}, identity.ErrSessionStale
 		}
-		var valid bool
-		if err := tx.QueryRow(ctx, `SELECT exists_at_provider AND NOT blocked AND password_reset=$3 AND checked_at>$4 FROM app.identity_security WHERE issuer=$1 AND subject=$2`, v.Key.Issuer, v.Key.Subject, v.PasswordResetBaseline, t.Now.Add(-identity.SecurityFreshness)).Scan(&valid); err != nil {
+		if err := currentSecurity(ctx, tx, v); err != nil {
 			return operationResult{}, err
-		}
-		if !valid {
-			return operationResult{}, identity.ErrSessionStale
 		}
 		if _, err := tx.Exec(ctx, "INSERT INTO app.retired_session_tokens(token_hash,expires_at) VALUES($1,$2) ON CONFLICT DO NOTHING", v.AccessHash[:], v.AbsoluteExpiresAt); err != nil {
 			return operationResult{}, err

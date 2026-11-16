@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,11 +28,22 @@ func NewIdentityStore(pool *pgxpool.Pool, journal recovery.EvidenceJournal) *Ide
 }
 
 type operationResult struct {
-	AccountID  string `json:"account_id,omitempty"`
-	Revision   uint64 `json:"revision,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	Generation uint64 `json:"generation,omitempty"`
-	Error      string `json:"error,omitempty"`
+	AccountID  string         `json:"account_id,omitempty"`
+	Revision   uint64         `json:"revision,omitempty"`
+	SessionID  string         `json:"session_id,omitempty"`
+	Generation uint64         `json:"generation,omitempty"`
+	Error      string         `json:"error,omitempty"`
+	Grant      *grantEvidence `json:"grant,omitempty"`
+}
+type grantEvidence struct {
+	ID        string     `json:"id"`
+	GrantorID string     `json:"grantor_id"`
+	GranteeID string     `json:"grantee_id"`
+	Action    string     `json:"action"`
+	ScopeKind string     `json:"scope_kind"`
+	ScopeID   string     `json:"scope_id"`
+	StartsAt  time.Time  `json:"starts_at"`
+	ExpiresAt *time.Time `json:"expires_at"`
 }
 type operation struct {
 	ID, Kind, ActorID, TargetID, State string
@@ -68,6 +80,10 @@ func businessCode(err error) string {
 		return "session_stale"
 	case errors.Is(err, identity.ErrForbidden):
 		return "forbidden"
+	case errors.Is(err, identity.ErrSecurityUnavailable):
+		return "security_unavailable"
+	case errors.Is(err, identity.ErrUnauthenticated):
+		return "authentication_required"
 	case errors.Is(err, identity.ErrEmailConflict):
 		return "account_conflict"
 	case errors.Is(err, ErrRevision):
@@ -88,6 +104,10 @@ func codeError(code string) error {
 		return identity.ErrSessionStale
 	case "forbidden":
 		return identity.ErrForbidden
+	case "security_unavailable":
+		return identity.ErrSecurityUnavailable
+	case "authentication_required":
+		return identity.ErrUnauthenticated
 	case "account_conflict":
 		return identity.ErrEmailConflict
 	case "revision_conflict":
@@ -135,6 +155,12 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 		if hex.EncodeToString(stored) != hex.EncodeToString(digest[:]) {
 			return o, ErrOperation
 		}
+		var header struct {
+			Epoch int64 `json:"epoch"`
+		}
+		if json.Unmarshal(o.Intent, &header) != nil || header.Epoch != epoch {
+			return o, identity.ErrRecoveryUnavailable
+		}
 		return o, nil
 	})
 	if err != nil {
@@ -158,6 +184,13 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 			if err := s.lockGuard(ctx, tx); err != nil {
 				return nil, err
 			}
+			var epoch int64
+			if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
+				return nil, err
+			}
+			if epoch != op.Epoch {
+				return nil, identity.ErrRecoveryUnavailable
+			}
 			var state string
 			var result []byte
 			if err := tx.QueryRow(ctx, "SELECT state,result_body FROM app.security_operations WHERE id=$1 FOR UPDATE", id).Scan(&state, &result); err != nil {
@@ -169,8 +202,21 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 			if err := lockAnchors(ctx, tx, true, actor, target); err != nil {
 				return nil, err
 			}
-			r, err := apply(ctx, tx)
+			domain, err := tx.Begin(ctx)
 			if err != nil {
+				return nil, err
+			}
+			r, applyErr := apply(ctx, domain)
+			if applyErr != nil {
+				if err := domain.Rollback(ctx); err != nil {
+					return nil, errors.Join(applyErr, err)
+				}
+				code := businessCode(applyErr)
+				if code == "" {
+					return nil, applyErr
+				}
+				r = operationResult{Error: code}
+			} else if err := domain.Commit(ctx); err != nil {
 				return nil, err
 			}
 			result, err = json.Marshal(r)
@@ -181,17 +227,7 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 			return result, err
 		})
 		if applyErr != nil {
-			code := businessCode(applyErr)
-			if code == "" {
-				return operationResult{}, fmt.Errorf("apply security operation: %w", errors.Join(identity.ErrRecoveryUnavailable, applyErr))
-			}
-			result, _ = json.Marshal(operationResult{Error: code})
-			if err := withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, "UPDATE app.security_operations SET state='applied',result_body=$2 WHERE id=$1 AND state='prepared'", id, result)
-				return err
-			}); err != nil {
-				return operationResult{}, identity.ErrRecoveryUnavailable
-			}
+			return operationResult{}, fmt.Errorf("apply security operation: %w", errors.Join(identity.ErrRecoveryUnavailable, applyErr))
 		}
 		op.Result = result
 	}
@@ -202,6 +238,21 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 	if err := withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.lockGuard(ctx, tx); err != nil {
 			return err
+		}
+		var epoch int64
+		if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
+			return err
+		}
+		if epoch != op.Epoch {
+			return identity.ErrRecoveryUnavailable
+		}
+		var persisted []byte
+		var state string
+		if err := tx.QueryRow(ctx, "SELECT state,result_body FROM app.security_operations WHERE id=$1 FOR UPDATE", id).Scan(&state, &persisted); err != nil {
+			return err
+		}
+		if (state != "applied" && state != "confirmed") || !bytes.Equal(persisted, op.Result) {
+			return identity.ErrRecoveryUnavailable
 		}
 		if _, err := tx.Exec(ctx, "UPDATE app.security_operations SET state='confirmed',confirmed_at=now() WHERE id=$1 AND state='applied'", id); err != nil {
 			return err
