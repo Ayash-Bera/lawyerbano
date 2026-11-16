@@ -55,6 +55,7 @@ type Permit struct {
 	ClassID       string    `json:"class_id"`
 	ClassRevision uint64    `json:"class_revision"`
 	Purpose       string    `json:"purpose"`
+	Status        string    `json:"status"`
 	ExpiresAt     time.Time `json:"expires_at"`
 }
 
@@ -121,6 +122,16 @@ type RemovalEvidence struct {
 	ExpectedRevision uint64 `json:"expected_revision"`
 	ParticipantID    string `json:"participant_id"`
 	Outcome          string `json:"outcome"`
+}
+
+type RemovalAuthorization struct {
+	ClassID       string    `json:"class_id"`
+	ClassRevision uint64    `json:"class_revision"`
+	ParticipantID string    `json:"participant_id"`
+	OperationID   string    `json:"operation_id"`
+	OccurrenceID  string    `json:"occurrence_id"`
+	SDKUserID     int       `json:"sdk_user_id"`
+	ExpiresAt     time.Time `json:"expires_at"`
 }
 
 type ClassActivity struct {
