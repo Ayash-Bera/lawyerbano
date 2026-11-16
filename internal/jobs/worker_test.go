@@ -17,7 +17,9 @@ func (q blockingQueue) Next(ctx context.Context) (*Message, error) {
 func (q blockingQueue) Fail(context.Context, Message, string, bool) error {
 	return errors.New("unexpected failure receipt")
 }
-func (q blockingQueue) Archive(context.Context, int64) error { return errors.New("unexpected archive") }
+func (q blockingQueue) Archive(context.Context, Message) error {
+	return errors.New("unexpected archive")
+}
 
 func TestWorkerCancellationStopsBlockedRead(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -64,8 +66,8 @@ func (q *retryQueue) Next(ctx context.Context) (*Message, error) {
 	}
 	return &Message{ID: 1, ReadCount: q.reads, Kind: "prune_rate_windows", OperationKey: "transient"}, nil
 }
-func (q *retryQueue) Archive(ctx context.Context, id int64) error {
-	q.archived = append(q.archived, id)
+func (q *retryQueue) Archive(ctx context.Context, msg Message) error {
+	q.archived = append(q.archived, msg.ID)
 	return nil
 }
 func (q *retryQueue) Fail(ctx context.Context, msg Message, reason string, terminal bool) error {

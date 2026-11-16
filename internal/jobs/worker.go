@@ -22,7 +22,7 @@ type Message struct {
 }
 type Queue interface {
 	Next(context.Context) (*Message, error)
-	Archive(context.Context, int64) error
+	Archive(context.Context, Message) error
 	Fail(context.Context, Message, string, bool) error
 }
 type Worker struct {
@@ -50,7 +50,7 @@ func (w Worker) Run(ctx context.Context) error {
 				err = w.Handle(ctx, *msg)
 				if ctx.Err() == nil {
 					if err == nil {
-						err = w.Queue.Archive(ctx, msg.ID)
+						err = w.Queue.Archive(ctx, *msg)
 					} else {
 						err = w.Queue.Fail(ctx, *msg, "handler_failed", msg.ReadCount >= MaxDeliveries)
 					}

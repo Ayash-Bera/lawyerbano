@@ -172,7 +172,7 @@ func TestDisposableDatabase(t *testing.T) {
 	if err := store.HandleJob(ctx, *message); err != nil {
 		t.Fatalf("duplicate job: %v", err)
 	}
-	if err := store.Archive(ctx, message.ID); err != nil {
+	if err := store.Archive(ctx, *message); err != nil {
 		t.Fatal(err)
 	}
 
@@ -197,7 +197,7 @@ func TestDisposableDatabase(t *testing.T) {
 	if err := store.HandleJob(ctx, *valid); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Archive(ctx, valid.ID); err != nil {
+	if err := store.Archive(ctx, *valid); err != nil {
 		t.Fatal(err)
 	}
 	var retryID int64

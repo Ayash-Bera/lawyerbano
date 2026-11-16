@@ -8,12 +8,122 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
+	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/entitlements"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 )
+
+func TestDisposableStaleDeliveryCannotArchiveReplacement(t *testing.T) {
+	f := newFinanceFixture(t)
+	queue := db.NewStore(f.pool, nil)
+	if err := queue.EnqueueCleanup(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	old, err := queue.Next(f.ctx)
+	if err != nil || old == nil {
+		t.Fatal(old, err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET vt=clock_timestamp()-interval '1 second' WHERE msg_id=$1", old.ID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := queue.Next(f.ctx)
+	if err != nil || current == nil || current.ID != old.ID || current.ReadCount != old.ReadCount+1 {
+		t.Fatal("redelivery missing", current, err)
+	}
+	if err = queue.Archive(f.ctx, *old); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("old delivery archived new owner", err)
+	}
+}
+
+func TestDisposableDeliveryExpiryDuringResultLockWaitRollsBack(t *testing.T) {
+	f := newFinanceFixture(t)
+	v := payments.VerifiedWebhook{AccountID: "acc_test", Type: "payment.captured", BodySHA256: sha256.Sum256([]byte("lock wait"))}
+	if _, err := f.store.Intake(f.ctx, "evt_wait", v); err != nil {
+		t.Fatal(err)
+	}
+	queue := db.NewStore(f.pool, nil)
+	msg, err := queue.Next(f.ctx)
+	if err != nil || msg == nil {
+		t.Fatal(msg, err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET vt=clock_timestamp()+interval '2 seconds' WHERE msg_id=$1", msg.ID); err != nil {
+		t.Fatal(err)
+	}
+	deliveryCtx, err := f.store.BeginPaymentDelivery(f.ctx, *msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(f.ctx)
+	if _, err = lock.Exec(f.ctx, "SELECT id FROM app.payment_events WHERE id=$1 FOR UPDATE", msg.OperationKey); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	ctx, cancel := context.WithCancel(deliveryCtx)
+	defer cancel()
+	go func() { done <- f.store.CompleteEvent(ctx, msg.OperationKey) }()
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, err = lock.Exec(f.ctx, "SELECT pg_stat_clear_snapshot()"); err != nil {
+			t.Fatal(err)
+		}
+		var waiting bool
+		if err = lock.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))").Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("completion did not reach the result lock")
+		}
+		select {
+		case err := <-done:
+			t.Fatal("completion ended before lock release", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if _, err = lock.Exec(f.ctx, "SELECT pg_sleep(2.05)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = lock.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = <-done; !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("expired delivery committed after lock wait", err)
+	}
+	var processed bool
+	if err = f.pool.QueryRow(f.ctx, "SELECT processed_at IS NOT NULL FROM app.payment_events WHERE id=$1", msg.OperationKey).Scan(&processed); err != nil || processed {
+		t.Fatal("expired completion persisted", processed, err)
+	}
+	if err = queue.Archive(f.ctx, *msg); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("expired delivery archived", err)
+	}
+	current, err := queue.Next(f.ctx)
+	if err != nil || current == nil || current.ReadCount != msg.ReadCount+1 {
+		t.Fatal(current, err)
+	}
+	currentCtx, err := f.store.BeginPaymentDelivery(f.ctx, *current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.CompleteEvent(currentCtx, current.OperationKey); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.CompletePaymentDelivery(currentCtx); err != nil {
+		t.Fatal(err)
+	}
+	if err = queue.Archive(f.ctx, *current); err != nil {
+		t.Fatal(err)
+	}
+}
 
 type refundReadProvider struct {
 	checkout.Provider
@@ -30,7 +140,125 @@ func (p *refundReadProvider) ListOrderPayments(context.Context, string, payments
 	return payments.PaymentPage{Items: []payments.ProviderPayment{p.observation.Payment}, Complete: true}, nil
 }
 func (p *refundReadProvider) ListPaymentRefunds(context.Context, string, payments.PageQuery) (payments.RefundPage, error) {
-	return payments.RefundPage{Items: []payments.ProviderRefund{p.refund}, Complete: true}, nil
+	items := []payments.ProviderRefund{}
+	if p.refund.ID != "" {
+		items = append(items, p.refund)
+	}
+	return payments.RefundPage{Items: items, Complete: true}, nil
+}
+
+func TestDisposablePaymentDeliveryFencesResultsAndCompletion(t *testing.T) {
+	f := newFinanceFixture(t)
+	o := f.order(t)
+	f.associate(t, o)
+	observation := capturedObservation(o)
+	v := payments.VerifiedWebhook{AccountID: "acc_test", Type: "payment.captured", Payment: &observation.Payment, BodySHA256: sha256.Sum256([]byte("delivery fixture"))}
+	if _, err := f.store.Intake(f.ctx, "evt_delivery", v); err != nil {
+		t.Fatal(err)
+	}
+	queue := db.NewStore(f.pool, nil)
+	old, err := queue.Next(f.ctx)
+	if err != nil || old == nil {
+		t.Fatal(old, err)
+	}
+	oldCtx, err := f.store.BeginPaymentDelivery(f.ctx, *old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var currentCtx context.Context
+	var current *jobs.Message
+	f.journal.hook = func(e recovery.Evidence) {
+		if e.Stage != "intent" || e.Kind != "payment_observe" {
+			return
+		}
+		if _, err := f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET vt=clock_timestamp()-interval '1 second' WHERE msg_id=$1", old.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.store.BeginPaymentDelivery(f.ctx, *old); !errors.Is(err, db.ErrStaleAttempt) {
+			t.Fatal("expired delivery reclaimed before redelivery", err)
+		}
+		current, err = queue.Next(f.ctx)
+		if err != nil || current == nil || current.ID != old.ID || current.ReadCount != old.ReadCount+1 {
+			t.Fatal(current, err)
+		}
+		currentCtx, err = f.store.BeginPaymentDelivery(f.ctx, *current)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = f.store.Observe(oldCtx, o.Order.ID, observation); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("old delivery committed financial result", err)
+	}
+	f.journal.hook = nil
+	if currentCtx == nil {
+		t.Fatal("replacement delivery missing")
+	}
+	if _, err = f.store.BeginPaymentDelivery(f.ctx, *old); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("paused old worker claimed new lease", err)
+	}
+	if err = f.store.CompleteEvent(oldCtx, old.OperationKey); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("old delivery completed event", err)
+	}
+	if err = f.store.CompletePaymentDelivery(oldCtx); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("old delivery completed attempt", err)
+	}
+	if err = queue.Archive(f.ctx, *old); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("old delivery archived current job", err)
+	}
+	if err = queue.Fail(f.ctx, *old, "handler_failed", true); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("old delivery exhausted current job", err)
+	}
+	var observations, outbox int
+	var processed bool
+	if err = f.pool.QueryRow(f.ctx, "SELECT (SELECT count(*) FROM app.payment_observations),(SELECT count(*) FROM app.purchase_outbox),(SELECT processed_at IS NOT NULL FROM app.payment_events WHERE id=$1)", old.OperationKey).Scan(&observations, &outbox, &processed); err != nil || observations != 0 || outbox != 0 || processed {
+		t.Fatal("stale result persisted", observations, outbox, processed, err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE app.financial_operations SET created_at=clock_timestamp()-interval '3 minutes' WHERE state='prepared'"); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.ReconcileFinancial(currentCtx); err != nil {
+		t.Fatal("unapplied stale intent not settled", err)
+	}
+	id, err := f.store.EventOrder(currentCtx, current.OperationKey)
+	if err != nil || id != o.Order.ID {
+		t.Fatal(id, err)
+	}
+	provider := &refundReadProvider{observation: observation}
+	if err = checkout.NewService(f.store, provider).Reconcile(currentCtx, id); err != nil {
+		t.Fatal("current delivery denied", err)
+	}
+	if err = f.store.CompleteEvent(currentCtx, current.OperationKey); err != nil {
+		t.Fatal(err)
+	}
+	if err = queue.Archive(f.ctx, *current); !errors.Is(err, db.ErrStaleAttempt) {
+		t.Fatal("unfinished attempt archived", err)
+	}
+	if err = f.store.CompletePaymentDelivery(currentCtx); err != nil {
+		t.Fatal(err)
+	}
+	if err = queue.Archive(f.ctx, *current); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.QueueReconciliation(f.ctx, f.session, id, uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := queue.Next(f.ctx)
+	if err != nil || next == nil || next.ID == current.ID {
+		t.Fatal("later reconciliation missing", next, err)
+	}
+	nextCtx, err := f.store.BeginPaymentDelivery(f.ctx, *next)
+	if err != nil {
+		t.Fatal("completed old attempt blocked later reconciliation", err)
+	}
+	if err = checkout.NewService(f.store, provider).Reconcile(nextCtx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.CompletePaymentDelivery(nextCtx); err != nil {
+		t.Fatal(err)
+	}
+	if err = queue.Archive(f.ctx, *next); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDisposableRefundOnlyEventUsesConfirmedPaymentBinding(t *testing.T) {

@@ -70,6 +70,10 @@ func run() error {
 		}
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
+		ctx, err := financial.BeginPaymentDelivery(ctx, message)
+		if err != nil {
+			return err
+		}
 		id := message.OperationKey
 		if message.Kind == "payment_event" {
 			var err error
@@ -82,9 +86,11 @@ func run() error {
 			return err
 		}
 		if message.Kind == "payment_event" {
-			return financial.CompleteEvent(ctx, message.OperationKey)
+			if err := financial.CompleteEvent(ctx, message.OperationKey); err != nil {
+				return err
+			}
 		}
-		return nil
+		return financial.CompletePaymentDelivery(ctx)
 	}
 	if err := store.EnqueueCleanup(ctx); err != nil {
 		log.Error("maintenance enqueue failed")

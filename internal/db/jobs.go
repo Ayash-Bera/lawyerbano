@@ -41,11 +41,14 @@ func (s *Store) Next(ctx context.Context) (*jobs.Message, error) {
 	return &decoded, err
 }
 
-func (s *Store) Archive(ctx context.Context, id int64) error {
+func (s *Store) Archive(ctx context.Context, msg jobs.Message) error {
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var archived bool
-		if err := tx.QueryRow(ctx, "SELECT app.archive_job($1)", id).Scan(&archived); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT app.archive_job($1,$2)", msg.ID, msg.ReadCount).Scan(&archived); err != nil {
 			return fmt.Errorf("archive job: %w", err)
+		}
+		if !archived {
+			return ErrStaleAttempt
 		}
 		return nil
 	})
