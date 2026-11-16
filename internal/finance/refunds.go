@@ -1,6 +1,7 @@
 package finance
 
 import (
+	"errors"
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
@@ -8,6 +9,7 @@ import (
 )
 
 var ErrValidation = checkout.ErrValidation
+var ErrRefundState = errors.New("refund state conflict")
 
 type Operation struct {
 	OperationID  string  `json:"operation_id"`

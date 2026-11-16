@@ -10,6 +10,7 @@ import (
 	"fmt"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
+	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
@@ -51,6 +52,9 @@ func canonicalID(v string) bool {
 	return err == nil && id != uuid.Nil && id.String() == v
 }
 func financeCode(err error) string {
+	if errors.Is(err, finance.ErrRefundState) {
+		return "refund_state_conflict"
+	}
 	for _, v := range []struct {
 		err  error
 		code string
@@ -67,6 +71,8 @@ func financeError(code string) error {
 		return nil
 	case "not_found":
 		return checkout.ErrNotFound
+	case "refund_state_conflict":
+		return finance.ErrRefundState
 	case "quote_expired":
 		return checkout.ErrQuoteExpired
 	case "offer_changed":
