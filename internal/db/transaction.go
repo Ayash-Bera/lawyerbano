@@ -30,11 +30,17 @@ func withTx[T any](parent context.Context, pool *pgxpool.Pool, fn func(context.C
 	if err = checkPaymentDelivery(ctx, tx); err != nil {
 		return value, err
 	}
+	if err = checkRefundResultDeadline(ctx, tx); err != nil {
+		return value, err
+	}
 	value, err = fn(ctx, tx)
 	if err != nil {
 		return value, err
 	}
 	if err = checkPaymentDelivery(ctx, tx); err != nil {
+		return value, err
+	}
+	if err = checkRefundResultDeadline(ctx, tx); err != nil {
 		return value, err
 	}
 	if err := tx.Commit(ctx); err != nil {
