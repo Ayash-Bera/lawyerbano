@@ -59,6 +59,8 @@ func TestProductionProjectIdentityBeforeConnections(t *testing.T) {
 		valid                bool
 	}{
 		{"same project different roles", "app.abcdefghijklmnopqrst", "owner.abcdefghijklmnopqrst", true},
+		{"same role and project", "app.abcdefghijklmnopqrst", "app.abcdefghijklmnopqrst", false},
+		{"same decoded role", "%61pp.abcdefghijklmnopqrst", "app.abcdefghijklmnopqrst", false},
 		{"different projects", "app.abcdefghijklmnopqrst", "owner.zyxwvutsrqponmlkjihg", false},
 		{"runtime missing suffix", "app", "owner.abcdefghijklmnopqrst", false},
 		{"owner missing suffix", "app.abcdefghijklmnopqrst", "owner", false},
