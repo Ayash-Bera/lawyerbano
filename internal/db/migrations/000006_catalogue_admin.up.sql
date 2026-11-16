@@ -15,7 +15,7 @@ ALTER TABLE app.batches
  ADD UNIQUE(id,course_id);
 ALTER TABLE app.batches ALTER COLUMN price_paise SET DEFAULT 1;
 CREATE TABLE app.catalog_policy_versions (
- id uuid PRIMARY KEY,course_id uuid NOT NULL REFERENCES app.courses(id),
+ id uuid PRIMARY KEY REFERENCES app.security_operations(id),course_id uuid NOT NULL REFERENCES app.courses(id),
  terms text NOT NULL CHECK(length(terms) BETWEEN 1 AND 20000),
  approval_ref text NOT NULL CHECK(length(approval_ref)<=500),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -23,7 +23,7 @@ CREATE TABLE app.catalog_policy_versions (
 );
 CREATE INDEX policy_course ON app.catalog_policy_versions(course_id,id);
 CREATE TABLE app.catalog_price_versions (
- id uuid PRIMARY KEY,batch_id uuid NOT NULL REFERENCES app.batches(id),
+ id uuid PRIMARY KEY REFERENCES app.security_operations(id),batch_id uuid NOT NULL REFERENCES app.batches(id),
  total_paise bigint NOT NULL CHECK(total_paise BETWEEN 1 AND 9000000000000000),
  currency text NOT NULL CHECK(currency='INR'),tax_inclusive boolean NOT NULL CHECK(tax_inclusive),
  tax_approval_ref text NOT NULL CHECK(length(tax_approval_ref)<=500),
@@ -80,7 +80,9 @@ CREATE OR REPLACE VIEW app.public_batches WITH (security_barrier=true) AS
  b.price_version_id,b.policy_version_id,v.terms AS refund_terms,b.schedule_disclosure
  FROM app.batches b JOIN app.public_courses c ON c.id=b.course_id
  JOIN app.catalog_price_versions p ON p.id=b.price_version_id AND p.batch_id=b.id AND p.tax_approval_ref<>''
+ JOIN app.security_operations po ON po.id=p.id AND po.state='confirmed'
  JOIN app.catalog_policy_versions v ON v.id=b.policy_version_id AND v.course_id=b.course_id AND v.approval_ref<>''
+ JOIN app.security_operations vo ON vo.id=v.id AND vo.state='confirmed'
  WHERE b.published AND b.sales_open_at<=now() AND b.sales_close_at>now() AND b.sales_close_at<=b.starts_at AND b.starts_at>now()
  AND b.schedule_disclosure<>'' AND b.schedule_approval_ref<>'' AND NOT b.has_held_classes
  AND (b.change_operation_id IS NULL OR EXISTS(SELECT 1 FROM app.security_operations o WHERE o.id=b.change_operation_id AND o.state='confirmed'))

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/models"
+	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -126,6 +128,64 @@ func TestDisposableCatalogue(t *testing.T) {
 		}
 		return out
 	}
+	edit := catalog.Change{OperationID: uuid.NewString(), Kind: "course_edit", CourseID: c.ID, Course: course(), ExpectedRevision: course().Revision, Reason: "Pause before independent confirmation"}
+	edit.Course.Title = "Confirmed content required"
+	competing := catalog.Change{OperationID: uuid.NewString(), Kind: "course_publication", CourseID: c.ID, ExpectedRevision: edit.ExpectedRevision + 1, Published: true, Reason: "Consume pending course content"}
+	entered, release := make(chan struct{}), make(chan struct{})
+	preflighted, attempt := make(chan struct{}), make(chan struct{})
+	var releaseOnce, attemptOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	runAttempt := func() { attemptOnce.Do(func() { close(attempt) }) }
+	defer unblock()
+	defer runAttempt()
+	j.mu.Lock()
+	j.hook = func(e recovery.Evidence) {
+		if e.OperationID == competing.OperationID && e.Stage == "intent" {
+			close(preflighted)
+			select {
+			case <-attempt:
+			case <-ctx.Done():
+			}
+		}
+		if e.OperationID == edit.OperationID && e.Stage == "applied" {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		}
+	}
+	j.mu.Unlock()
+	competed := make(chan error, 1)
+	go func() { _, e := repo.CatalogueChange(ctx, sa, competing); competed <- e }()
+	select {
+	case <-preflighted:
+	case <-ctx.Done():
+		t.Fatal("competing request did not finish preflight")
+	}
+	edited := make(chan error, 1)
+	go func() { _, e := repo.CatalogueChange(ctx, sa, edit); edited <- e }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("edit did not reach receipt boundary")
+	}
+	runAttempt()
+	if e := <-competed; !errors.Is(e, db.ErrOperation) {
+		t.Fatal("publication consumed an unconfirmed edit", e)
+	}
+	if _, e := db.NewStore(pool, []byte(strings.Repeat("k", 32))).Find(ctx, c.Slug); !errors.Is(e, catalog.ErrNotFound) {
+		t.Fatal("pending content became public", e)
+	}
+	unblock()
+	if e := <-edited; e != nil {
+		t.Fatal(e)
+	}
+	j.mu.Lock()
+	j.hook = nil
+	j.mu.Unlock()
+	apply(catalog.Change{Kind: "course_publication", Published: true})
+	apply(catalog.Change{Kind: "course_publication", Published: false})
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	batch := catalog.StaffBatch{Title: "Local batch", StartsAt: now.Add(48 * time.Hour), SalesOpenAt: now.Add(-time.Hour), SalesCloseAt: now.Add(24 * time.Hour), ScheduleDisclosure: "Local test, 10:00 Asia/Kolkata", ScheduleApprovalRef: "local-schedule-evidence"}
 	batchID := apply(catalog.Change{Kind: "batch_create", Batch: batch}).ResourceID
@@ -155,6 +215,18 @@ func TestDisposableCatalogue(t *testing.T) {
 		t.Fatal("pending offer leaked", public, e)
 	}
 	j.failStage = ""
+	staged, stageErr := repo.CatalogueBatch(ctx, sa, batchID)
+	if stageErr != nil {
+		t.Fatal(stageErr)
+	}
+	overtake := catalog.Change{OperationID: uuid.NewString(), Kind: "batch_publication", BatchID: batchID, ExpectedRevision: staged.Revision, Published: true, Reason: "Attempt to overtake pending receipt"}
+	if _, err := repo.CatalogueChange(ctx, sa, overtake); !errors.Is(err, db.ErrOperation) {
+		t.Fatal("unconfirmed resource was overwritten", err)
+	}
+	public, e = store.Find(ctx, c.Slug)
+	if e != nil || len(public.Batches) != 0 {
+		t.Fatal("later receipt released earlier unconfirmed change", public, e)
+	}
 	if e := repo.ReconcileApplied(ctx); e != nil {
 		t.Fatal(e)
 	}

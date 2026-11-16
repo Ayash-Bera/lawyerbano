@@ -200,18 +200,25 @@ func (s *IdentityStore) applyCatalogue(ctx context.Context, tx pgx.Tx, session i
 	var b catalog.StaffBatch
 	if c.Kind != "course_create" {
 		var rev uint64
-		if err := tx.QueryRow(ctx, "SELECT revision FROM app.courses WHERE id=$1 FOR UPDATE", c.CourseID).Scan(&rev); err != nil {
+		var confirmed bool
+		if err := tx.QueryRow(ctx, `SELECT revision,change_operation_id IS NULL OR EXISTS(SELECT 1 FROM app.security_operations o WHERE o.id=c.change_operation_id AND o.state='confirmed') FROM app.courses c WHERE id=$1 FOR UPDATE`, c.CourseID).Scan(&rev, &confirmed); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				err = ErrNotFound
 			}
 			return operationResult{}, err
 		}
+		if !confirmed {
+			return operationResult{}, ErrOperation
+		}
 		if c.BatchID != "" {
-			if err := tx.QueryRow(ctx, "SELECT revision FROM app.batches WHERE id=$1 AND course_id=$2 FOR UPDATE", c.BatchID, c.CourseID).Scan(&rev); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT revision,change_operation_id IS NULL OR EXISTS(SELECT 1 FROM app.security_operations o WHERE o.id=b.change_operation_id AND o.state='confirmed') FROM app.batches b WHERE id=$1 AND course_id=$2 FOR UPDATE`, c.BatchID, c.CourseID).Scan(&rev, &confirmed); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					err = ErrNotFound
 				}
 				return operationResult{}, err
+			}
+			if !confirmed {
+				return operationResult{}, ErrOperation
 			}
 		}
 		if rev != c.ExpectedRevision {
@@ -224,6 +231,23 @@ func (s *IdentityStore) applyCatalogue(ctx context.Context, tx pgx.Tx, session i
 		for _, v := range f.course.Batches {
 			if v.ID == c.BatchID {
 				b = v
+			}
+		}
+		if c.Kind == "batch_edit" || c.Kind == "batch_publication" {
+			versions := b
+			if c.Kind == "batch_edit" {
+				versions = c.Batch
+			}
+			for _, version := range []*string{versions.PriceVersionID, versions.PolicyVersionID} {
+				if version == nil {
+					continue
+				}
+				if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.security_operations WHERE id=$1 AND state='confirmed')", *version).Scan(&confirmed); err != nil {
+					return operationResult{}, err
+				}
+				if !confirmed {
+					return operationResult{}, ErrOperation
+				}
 			}
 		}
 	}
