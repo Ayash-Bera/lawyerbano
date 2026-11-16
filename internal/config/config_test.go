@@ -13,6 +13,8 @@ func values() map[string]string {
 
 func TestConfigRejectsUnsafeValuesWithoutSecretDisclosure(t *testing.T) {
 	for _, tc := range []struct{ name, key, value string }{
+		{"query routing override", "DATABASE_URL", "postgres://runtime:local@127.0.0.1:55433/lawyerbano?sslmode=disable&host=remote.example"},
+		{"duplicate TLS option", "DATABASE_URL", "postgres://runtime:local@127.0.0.1:55433/lawyerbano?sslmode=disable&sslmode=require"},
 		{"missing database", "DATABASE_URL", ""}, {"missing key", "RATE_LIMIT_HMAC_KEY", ""}, {"bad key", "RATE_LIMIT_HMAC_KEY", "do-not-print-this-secret"}, {"wildcard origin", "ALLOWED_ORIGINS", "*"}, {"origin path", "ALLOWED_ORIGINS", "http://localhost:3104/private"}, {"unknown environment", "APP_ENV", "prodution"}, {"same database identity", "MIGRATION_DATABASE_URL", "postgres://runtime:local@127.0.0.1:55433/lawyerbano?sslmode=disable"}, {"unsafe port", "PORT", "70000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

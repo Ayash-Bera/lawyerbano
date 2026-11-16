@@ -84,6 +84,20 @@ func databaseURL(raw, environment, key string, port int) (*url.URL, error) {
 	if _, ok := u.User.Password(); !ok {
 		return nil, fmt.Errorf("%s requires a password", key)
 	}
+	options, err := url.ParseQuery(u.RawQuery)
+	if err != nil || u.Fragment != "" || strings.Contains(u.Hostname(), ",") {
+		return nil, fmt.Errorf("%s has invalid connection options", key)
+	}
+	for option, values := range options {
+		if len(values) != 1 {
+			return nil, fmt.Errorf("%s has duplicate connection options", key)
+		}
+		switch option {
+		case "sslmode", "sslrootcert", "connect_timeout", "application_name":
+		default:
+			return nil, fmt.Errorf("%s contains an unsupported connection option", key)
+		}
+	}
 	if environment == "production" {
 		if !strings.HasSuffix(u.Hostname(), ".pooler.supabase.com") || u.Port() != strconv.Itoa(port) || u.Query().Get("sslmode") != "verify-full" {
 			return nil, fmt.Errorf("%s requires the designated Supabase pooler port and verify-full TLS", key)
