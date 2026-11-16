@@ -88,7 +88,9 @@ export function SessionProvider({
       window.location.pathname !== "/login"
     ) {
       window.location.assign(
-        controller.client.loginUrl(safeReturnPath(window.location.pathname)),
+        controller.client.loginUrl(
+          safeReturnPath(window.location.pathname + window.location.search),
+        ),
       );
     }
   }, [state.status, controller]);

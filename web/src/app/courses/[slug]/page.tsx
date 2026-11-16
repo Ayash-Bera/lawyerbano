@@ -12,8 +12,14 @@ export default async function CoursePage({
 }) {
   const { slug } = await params;
   let course;
+  let checkoutAvailable = false;
   try {
-    course = (await api.course(slug)).course;
+    const [detail, capabilities] = await Promise.all([
+      api.course(slug),
+      api.capabilities().catch(() => undefined),
+    ]);
+    course = detail.course;
+    checkoutAvailable = capabilities?.checkout === true;
   } catch (error) {
     if (error instanceof ApiError && error.status === 404) notFound();
     return (
@@ -92,6 +98,7 @@ export default async function CoursePage({
             key={course.id}
             batches={course.batches}
             courseSlug={course.slug}
+            checkoutAvailable={checkoutAvailable}
           />
         </aside>
       </div>

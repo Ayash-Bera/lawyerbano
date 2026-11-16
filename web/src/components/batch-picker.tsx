@@ -3,15 +3,18 @@ import { useState } from "react";
 import Link from "next/link";
 import { CalendarDays, Check, ArrowUpRight } from "lucide-react";
 import type { Batch } from "@/lib/api";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { isCanonicalId } from "@/lib/identifiers";
 import { formatDate, formatMoney } from "@/lib/format";
 
 export function BatchPicker({
   batches,
   courseSlug,
+  checkoutAvailable = false,
 }: {
   batches: Batch[];
   courseSlug: string;
+  checkoutAvailable?: boolean;
 }) {
   const [selectedId, setSelectedId] = useState(batches[0]?.id);
   const selected =
@@ -110,11 +113,22 @@ export function BatchPicker({
         Sales close {formatDate(selected.sales_close_at, selected.timezone)}.
         All times shown in India Standard Time ({selected.timezone}).
       </p>
-      <Button disabled className="min-h-12 w-full">
-        Enrollment unavailable
-      </Button>
+      {checkoutAvailable && isCanonicalId(selected.id) ? (
+        <Link
+          className={buttonVariants({ className: "min-h-12 w-full" })}
+          href={`/checkout?batch=${selected.id}`}
+        >
+          Review this batch <ArrowUpRight />
+        </Link>
+      ) : (
+        <Button disabled className="min-h-12 w-full">
+          Enrollment unavailable
+        </Button>
+      )}
       <p className="mt-3 text-xs leading-5 text-muted-foreground">
-        Online enrollment is not available yet. No payment will be taken.
+        {checkoutAvailable
+          ? "Review the current quote and purchase terms before creating an order."
+          : "Online enrollment is not available yet. No payment will be taken."}
       </p>
       <Link
         href={`/contact?course=${encodeURIComponent(courseSlug)}#callback`}

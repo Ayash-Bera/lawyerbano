@@ -1,3 +1,12 @@
+import { isCanonicalId } from "./identifiers";
+
+function paymentDestination(value: string): boolean {
+  return (
+    (value.startsWith("/checkout?batch=") && isCanonicalId(value.slice(16))) ||
+    (value.startsWith("/orders/") && isCanonicalId(value.slice(8)))
+  );
+}
+
 export function safeReturnPath(value?: unknown): string {
   if (
     typeof value !== "string" ||
@@ -6,6 +15,19 @@ export function safeReturnPath(value?: unknown): string {
     /[\s\\]/.test(value)
   )
     return "/account";
+  if (paymentDestination(value)) return value;
+  if (value.startsWith("/account/complete-profile?")) {
+    const prefix = "/account/complete-profile?return_to=";
+    if (!value.startsWith(prefix)) return "/account";
+    try {
+      const destination = decodeURIComponent(value.slice(prefix.length));
+      return paymentDestination(destination)
+        ? `${prefix}${encodeURIComponent(destination)}`
+        : "/account";
+    } catch {
+      return "/account";
+    }
+  }
   const path = value.split(/[?#]/, 1)[0];
   if (
     !/^\/(account(?:\/complete-profile|\/security)?|(?:learn|teach|staff)(?:\/[a-zA-Z0-9_-]+)*)$/.test(
@@ -14,4 +36,19 @@ export function safeReturnPath(value?: unknown): string {
   )
     return "/account";
   return path;
+}
+
+export function completeProfilePath(returnTo?: unknown): string {
+  const destination = safeReturnPath(returnTo);
+  if (destination.startsWith("/account/complete-profile?return_to="))
+    return destination;
+  return paymentDestination(destination)
+    ? `/account/complete-profile?return_to=${encodeURIComponent(destination)}`
+    : "/account/complete-profile";
+}
+
+export function purchaseReturnPath(value?: unknown): string | undefined {
+  return typeof value === "string" && paymentDestination(value)
+    ? value
+    : undefined;
 }

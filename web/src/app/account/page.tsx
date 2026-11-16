@@ -1,4 +1,5 @@
 import { AccountOverview } from "@/components/account";
+import { AccountOrders } from "@/components/checkout";
 import { PageHeading } from "@/components/page-heading";
 export const metadata = {
   title: "Your account",
@@ -13,6 +14,7 @@ export default function Page() {
         description="Manage your details and find the workspace for your learning or teaching."
       />
       <AccountOverview />
+      <AccountOrders />
     </main>
   );
 }

@@ -49,6 +49,26 @@ it("does not invent a price or purchase action for a course without offers", () 
   expect(screen.getByText("No batch is open for enrollment.")).toBeVisible();
   expect(screen.queryByTestId("selected-price")).not.toBeInTheDocument();
 });
+it("links only the selected local batch when checkout capability is available", async () => {
+  const ids = [
+    "11111111-1111-1111-1111-111111111111",
+    "22222222-2222-2222-2222-222222222222",
+  ];
+  render(
+    <BatchPicker
+      batches={batches.map((batch, index) => ({ ...batch, id: ids[index] }))}
+      courseSlug="test-course"
+      checkoutAvailable
+    />,
+  );
+  expect(
+    screen.getByRole("link", { name: "Review this batch" }),
+  ).toHaveAttribute("href", `/checkout?batch=${ids[0]}`);
+  await userEvent.click(screen.getByRole("radio", { name: /Evening batch/ }));
+  expect(
+    screen.getByRole("link", { name: "Review this batch" }),
+  ).toHaveAttribute("href", `/checkout?batch=${ids[1]}`);
+});
 it("switches the selected batch schedule and refund terms together without enabling checkout", async () => {
   render(
     <BatchPicker

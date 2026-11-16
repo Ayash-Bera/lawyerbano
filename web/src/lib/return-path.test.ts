@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { safeReturnPath } from "./return-path";
+import { safeReturnPath, completeProfilePath } from "./return-path";
 
 it.each([
   "/account",
@@ -35,4 +35,39 @@ it("drops arbitrary query values and fragments from the return destination", () 
   expect(
     safeReturnPath("/learn/batch-1?token=secret#access_token=secret"),
   ).toBe("/learn/batch-1");
+});
+
+const batch = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+const order = "11111111-2222-3333-4444-555555555555";
+it("keeps an already wrapped one-level profile return during managed sign-in", () => {
+  const target = `/account/complete-profile?return_to=${encodeURIComponent(`/orders/${order}`)}`;
+  expect(completeProfilePath(target)).toBe(target);
+});
+it.each([
+  `/checkout?batch=${batch}`,
+  `/orders/${order}`,
+  `/account/complete-profile?return_to=${encodeURIComponent(`/checkout?batch=${batch}`)}`,
+  `/account/complete-profile?return_to=${encodeURIComponent(`/orders/${order}`)}`,
+])("preserves the narrow payment destination %s", (path) => {
+  expect(safeReturnPath(path)).toBe(path);
+});
+it.each([
+  "/checkout",
+  "/checkout?batch=00000000-0000-0000-0000-000000000000",
+  `/checkout?batch=${batch.toUpperCase()}`,
+  `/checkout?batch=${batch}&batch=${order}`,
+  `/checkout?batch=${batch}&amount=1`,
+  `/checkout?batch=${batch}#payment=secret`,
+  `/checkout?batch=%62${batch.slice(1)}`,
+  `/orders/${order}?payment_id=secret`,
+  `/orders/${order}#signature=secret`,
+  `/orders/${order}/unknown`,
+  "/account/complete-profile?return_to=https%3A%2F%2Foutside.example",
+  "/account/complete-profile?return_to=%252Forders%252F" + order,
+  "/account/complete-profile?return_to=" +
+    encodeURIComponent(
+      `/account/complete-profile?return_to=${encodeURIComponent(`/orders/${order}`)}`,
+    ),
+])("rejects noncanonical or expanded payment return %s", (path) => {
+  expect(safeReturnPath(path)).toBe("/account");
 });

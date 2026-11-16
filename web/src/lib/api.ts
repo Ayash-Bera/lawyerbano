@@ -11,6 +11,15 @@ import {
 import { safeReturnPath } from "./return-path";
 import { MAX_PAISE } from "./catalogue-money";
 import {
+  quoteSchema,
+  orderSchema,
+  checkoutOperationSchema,
+  currentAttemptSchema,
+  type QuoteInput,
+  type PaymentProof,
+} from "./checkout-contract";
+import { canonicalIdSchema } from "./identifiers";
+import {
   staffCourseSchema,
   staffBatchSchema,
   catalogueReceiptSchema,
@@ -132,11 +141,12 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     if (query.status) params.set("status", query.status);
     return params;
   }
-  async function request<T>(
+  async function requestWithStatus<T>(
     path: string,
     schema: z.ZodType<T>,
     init?: RequestInit,
-  ): Promise<T> {
+    pendingOrder = false,
+  ): Promise<{ data: T; status: number }> {
     if (!origin) throw new ApiError("not_configured");
     let response: Response;
     try {
@@ -173,6 +183,7 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     }
     if (
       response.status === 202 &&
+      !pendingOrder &&
       !z
         .object({
           data: z.object({
@@ -188,9 +199,117 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       .safeParse(body);
     if (!parsed.success)
       throw new ApiError("invalid_response", response.status);
-    return parsed.data.data;
+    return { data: parsed.data.data, status: response.status };
+  }
+  async function request<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    init?: RequestInit,
+  ): Promise<T> {
+    return (await requestWithStatus(path, schema, init)).data;
+  }
+  async function orderRequest(path: string, id: string, init?: RequestInit) {
+    const result = await requestWithStatus(
+      path,
+      z.object({ order: orderSchema }),
+      init,
+      true,
+    );
+    if (result.data.order.id !== id)
+      throw new ApiError("invalid_response", result.status);
+    return { ...result.data, pending: result.status === 202 };
   }
   return {
+    purchaseAttempt(batchId: string) {
+      return request(
+        `/v1/me/purchase-attempts/${encodeURIComponent(batchId)}`,
+        currentAttemptSchema,
+      );
+    },
+    async publicBatch(id: string) {
+      const result = await request(
+        `/v1/batches/${encodeURIComponent(id)}`,
+        z.object({
+          course: z.object({
+            id: canonicalIdSchema,
+            slug: z.string(),
+            title: z.string(),
+          }),
+          batch: batchSchema,
+        }),
+      );
+      if (result.batch.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    async createQuote(csrf: string, body: QuoteInput, key: string) {
+      const result = await request(
+        "/v1/checkout-quotes",
+        z.object({ quote: quoteSchema }),
+        mutation("POST", csrf, body, key),
+      );
+      if (
+        result.quote.id !== key ||
+        result.quote.batch_id !== body.batch_id ||
+        result.quote.price_version_id !== body.price_version_id ||
+        result.quote.policy_version_id !== body.policy_version_id
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async quote(id: string) {
+      const result = await request(
+        `/v1/checkout-quotes/${encodeURIComponent(id)}`,
+        z.object({ quote: quoteSchema }),
+      );
+      if (result.quote.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    async createCheckout(csrf: string, quoteId: string, key: string) {
+      const result = await orderRequest(
+        "/v1/checkouts",
+        key,
+        mutation("POST", csrf, { quote_id: quoteId, accept_terms: true }, key),
+      );
+      if (result.order.quote.id !== quoteId)
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async checkoutOperation(id: string) {
+      const result = await request(
+        `/v1/checkouts/${encodeURIComponent(id)}`,
+        checkoutOperationSchema,
+      );
+      if (result.operation_id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    order(id: string) {
+      return orderRequest(`/v1/orders/${encodeURIComponent(id)}`, id);
+    },
+    orders(cursor?: string) {
+      const params = new URLSearchParams({ limit: "20" });
+      if (cursor) params.set("cursor", cursor);
+      return request(
+        `/v1/me/orders?${params}`,
+        z.object({
+          orders: z.array(orderSchema),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    verifyOrder(csrf: string, id: string, proof: PaymentProof, key: string) {
+      return orderRequest(
+        `/v1/orders/${encodeURIComponent(id)}/verify`,
+        id,
+        mutation("POST", csrf, proof, key),
+      );
+    },
+    reconcileOrder(csrf: string, id: string, key: string) {
+      return orderRequest(
+        `/v1/orders/${encodeURIComponent(id)}/reconcile`,
+        id,
+        mutation("POST", csrf, {}, key),
+      );
+    },
     staffCourses(query: CatalogueFilters = {}) {
       return request(
         `/v1/staff/courses?${catalogueQuery(query)}`,

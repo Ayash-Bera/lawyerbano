@@ -86,12 +86,63 @@ it("requires phone completion before showing learning content", async () => {
   ).toHaveAttribute("href", "/account/complete-profile");
   expect(screen.queryByText("Learning resources")).not.toBeInTheDocument();
 });
+it("keeps the selected batch through profile completion", async () => {
+  const me = sessionFixture();
+  me.account.profile_complete = false;
+  const destination = "/checkout?batch=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  vi.stubGlobal("fetch", async () => jsonReply(me));
+  wrap(
+    <SessionGate returnTo={destination}>
+      <p>Checkout</p>
+    </SessionGate>,
+  );
+  expect(
+    await screen.findByRole("link", { name: "Complete your profile" }),
+  ).toHaveAttribute(
+    "href",
+    `/account/complete-profile?return_to=${encodeURIComponent(destination)}`,
+  );
+});
+it("offers the validated purchase destination only after the profile is complete", async () => {
+  let me = sessionFixture();
+  me.account.profile_complete = false;
+  const destination = "/orders/11111111-2222-3333-4444-555555555555";
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/v1/me/profile") {
+      me = {
+        ...me,
+        account: { ...me.account, profile_complete: true, revision: 4 },
+      };
+    }
+    return jsonReply(me);
+  });
+  wrap(<ProfileForm returnTo={destination} />);
+  await screen.findByLabelText("Your name");
+  expect(
+    screen.queryByRole("link", { name: "Continue to your purchase" }),
+  ).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Save profile" }));
+  expect(
+    await screen.findByRole("link", { name: "Continue to your purchase" }),
+  ).toHaveAttribute("href", destination);
+});
+it("rejects a nested profile continuation supplied to the profile form", async () => {
+  vi.stubGlobal("fetch", async () => jsonReply(sessionFixture()));
+  wrap(
+    <ProfileForm returnTo="/account/complete-profile?return_to=%2Forders%2F11111111-2222-3333-4444-555555555555" />,
+  );
+  await screen.findByLabelText("Your name");
+  expect(
+    screen.queryByRole("link", { name: "Continue to your purchase" }),
+  ).not.toBeInTheDocument();
+});
 it("submits a normalized phone with revision, CSRF and a UUID key, then uses the server's profile", async () => {
   const me = sessionFixture();
   me.account.profile_complete = false;
   me.account.phone = "";
   let sent:
-    { body: unknown; csrf: string | null; key: string | null } | undefined;
+    | { body: unknown; csrf: string | null; key: string | null }
+    | undefined;
   vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
     if (url.pathname === "/v1/me/profile") {
       sent = {

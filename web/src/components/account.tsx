@@ -8,7 +8,11 @@ import { z } from "zod";
 import { ArrowUpRight, LockKeyhole, ShieldCheck } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import type { Me, Operation, Role } from "@/lib/identity-contract";
-import { safeReturnPath } from "@/lib/return-path";
+import {
+  safeReturnPath,
+  completeProfilePath,
+  purchaseReturnPath,
+} from "@/lib/return-path";
 import { useSession, signOut } from "./session-provider";
 import { Button, buttonVariants } from "./ui/button";
 import { Input } from "./ui/input";
@@ -135,7 +139,7 @@ export function SessionGate({
           resources.
         </p>
         <Link
-          href="/account/complete-profile"
+          href={completeProfilePath(returnTo)}
           className={buttonVariants({ className: "mt-6" })}
         >
           Complete your profile
@@ -187,7 +191,7 @@ export function ManagedSignIn({
           href={
             state.me.account.profile_complete
               ? safeReturnPath(returnTo)
-              : "/account/complete-profile"
+              : completeProfilePath(returnTo)
           }
         >
           Continue to your account <ArrowUpRight />
@@ -292,17 +296,28 @@ const profileSchema = z.object({
       "Enter a valid phone number with country code, or an Indian mobile number.",
     ),
 });
-export function ProfileForm() {
+export function ProfileForm({ returnTo }: { returnTo?: string }) {
   const { state } = useSession();
+  const destination = purchaseReturnPath(returnTo);
   return (
-    <SessionGate allowIncomplete>
+    <SessionGate allowIncomplete returnTo={completeProfilePath(destination)}>
       {state.status === "authenticated" && (
-        <ProfileEditor key={state.me.account.id} account={state.me.account} />
+        <ProfileEditor
+          key={state.me.account.id}
+          account={state.me.account}
+          returnTo={destination}
+        />
       )}
     </SessionGate>
   );
 }
-function ProfileEditor({ account }: { account: Me["account"] }) {
+function ProfileEditor({
+  account,
+  returnTo,
+}: {
+  account: Me["account"];
+  returnTo?: string;
+}) {
   const { controller } = useSession();
   const revision = useRef(account.revision);
   const attempt = useRef({ body: "", key: "" });
@@ -432,6 +447,19 @@ function ProfileEditor({ account }: { account: Me["account"] }) {
       >
         {isSubmitting ? "Saving..." : "Save profile"}
       </Button>
+      {account.profile_complete &&
+        returnTo &&
+        safeReturnPath(returnTo) !== "/account" && (
+          <Link
+            href={safeReturnPath(returnTo)}
+            className={buttonVariants({
+              variant: "outline",
+              className: "ml-3",
+            })}
+          >
+            Continue to your purchase
+          </Link>
+        )}
     </form>
   );
 }
