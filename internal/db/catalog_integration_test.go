@@ -73,6 +73,12 @@ func TestDisposableCatalogue(t *testing.T) {
 		return v
 	}
 	sa, admin, instructor, otherSA := makeActor("super_admin"), makeActor("admin"), makeActor("instructor"), makeActor("super_admin")
+	if _, err := repo.Operation(ctx, sa, uuid.NewString()); !errors.Is(err, db.ErrNotFound) {
+		t.Fatal("missing operation lookup classification", err)
+	}
+	if err := repo.CheckHistory(ctx); err != nil {
+		t.Fatal("lookup changed recovery history", err)
+	}
 	change := catalog.Change{OperationID: uuid.NewString(), Kind: "course_create", Reason: "Local catalogue test", Course: catalog.StaffCourse{Slug: "catalogue-" + uuid.NewString(), Title: "Local draft", Summary: "Summary", Description: "Description", ContentApprovalRef: "local-test-approval"}}
 	if _, err := repo.CatalogueChange(ctx, admin, change); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatal("admin wrote catalogue", err)

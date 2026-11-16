@@ -101,7 +101,7 @@ func identityError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, db.ErrOperation):
 		failure(w, r, 409, "operation_conflict", "This operation cannot be applied.", nil)
 	case errors.Is(err, db.ErrNotFound):
-		failure(w, r, 404, "not_found", "Account not found.", nil)
+		failure(w, r, 404, "not_found", "Resource not found.", nil)
 	default:
 		failure(w, r, 503, "identity_unavailable", "Account access is temporarily unavailable.", nil)
 	}

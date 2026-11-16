@@ -409,6 +409,9 @@ func (s *IdentityStore) Operation(ctx context.Context, session identity.Session,
 		var state, actor, target string
 		var body []byte
 		if err := tx.QueryRow(ctx, "SELECT state,coalesce(actor_id::text,''),coalesce(target_id::text,''),result_body FROM app.security_operations WHERE id=$1", id).Scan(&state, &actor, &target, &body); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return models.OperationStatus{}, ErrNotFound
+			}
 			return models.OperationStatus{}, err
 		}
 		if a.ID != actor && a.ID != target && !(historyCurrent && a.Role == "super_admin") {

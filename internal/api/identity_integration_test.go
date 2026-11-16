@@ -291,6 +291,12 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	if created.Code != 201 || json.Unmarshal(created.Body.Bytes(), &receipt) != nil || receipt.Data.ResourceID == "" {
 		t.Fatalf("catalogue creation: %d %s", created.Code, created.Body.String())
 	}
+	if w := request("GET", "/v1/operations/"+receipt.Data.OperationID, ""); w.Code != 200 {
+		t.Fatalf("catalogue receipt lookup: %d %s", w.Code, w.Body.String())
+	}
+	if w := request("GET", "/v1/operations/"+uuid.NewString(), ""); w.Code != 404 {
+		t.Fatalf("unknown receipt lookup: %d %s", w.Code, w.Body.String())
+	}
 	if w := request("GET", "/v1/staff/courses/"+receipt.Data.ResourceID, ""); w.Code != 200 {
 		t.Fatalf("catalogue protected read: %d %s", w.Code, w.Body.String())
 	}
