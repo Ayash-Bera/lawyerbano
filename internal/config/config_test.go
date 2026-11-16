@@ -83,3 +83,29 @@ func TestProductionProjectIdentityBeforeConnections(t *testing.T) {
 		})
 	}
 }
+
+func TestDriverTargetMatchesValidatedURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+		valid     bool
+	}{
+		{"ambiguous authority", "postgres://owner.abcdefghijklmnopqrst:dummy@outside.example,ignored@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full", false},
+		{"escaped password", "postgres://owner.abcdefghijklmnopqrst:dummy%40outside.example%2Cignored@aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full", true},
+		{"multiple hosts", "postgres://owner.abcdefghijklmnopqrst:dummy@outside.example:5432,aws-0-ap-south-1.pooler.supabase.com:5432/postgres?sslmode=verify-full", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := values()
+			m["APP_ENV"] = "production"
+			m["ALLOWED_ORIGINS"] = "https://lawyerbano.com"
+			m["DATABASE_URL"] = "postgres://app.abcdefghijklmnopqrst:dummy@aws-0-ap-south-1.pooler.supabase.com:6543/postgres?sslmode=verify-full"
+			m["MIGRATION_DATABASE_URL"] = tc.url
+			_, err := Parse(func(k string) string { return m[k] })
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v err=%v", tc.valid, err)
+			}
+			if err != nil && (strings.Contains(err.Error(), "dummy") || strings.Contains(err.Error(), "postgres://")) {
+				t.Fatal("secret disclosed")
+			}
+		})
+	}
+}

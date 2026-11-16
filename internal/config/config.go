@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/joho/godotenv"
 )
 
@@ -88,6 +90,11 @@ func databaseURL(raw, environment, key string, port int) (*url.URL, error) {
 	if err != nil || u == nil || u.Hostname() == "" || u.User == nil || u.User.Username() == "" || u.Path == "" || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return nil, fmt.Errorf("%s must be a Postgres URL with an explicit identity and database", key)
 	}
+	_, authority, _ := strings.Cut(raw, "://")
+	authority, _, _ = strings.Cut(authority, "/")
+	if strings.Count(authority, "@") != 1 {
+		return nil, fmt.Errorf("%s has ambiguous connection authority", key)
+	}
 	if _, ok := u.User.Password(); !ok {
 		return nil, fmt.Errorf("%s requires a password", key)
 	}
@@ -112,7 +119,40 @@ func databaseURL(raw, environment, key string, port int) (*url.URL, error) {
 	} else if u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
 		return nil, fmt.Errorf("%s must target loopback outside production", key)
 	}
+	if !driverTargetMatches(raw, u, environment == "production") {
+		return nil, fmt.Errorf("%s has inconsistent effective connection settings", key)
+	}
 	return u, nil
+}
+
+func driverTargetMatches(raw string, u *url.URL, production bool) bool {
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil {
+		return false
+	}
+	expectedPort := 5432
+	if u.Port() != "" {
+		expectedPort, err = strconv.Atoi(u.Port())
+		if err != nil {
+			return false
+		}
+	}
+	password, _ := u.User.Password()
+	if cfg.Host != u.Hostname() || int(cfg.Port) != expectedPort || cfg.User != u.User.Username() || cfg.Password != password || cfg.Database != strings.TrimPrefix(u.Path, "/") {
+		return false
+	}
+	validTLS := func(c *tls.Config) bool {
+		return !production || (c != nil && !c.InsecureSkipVerify && c.ServerName == u.Hostname())
+	}
+	if !validTLS(cfg.TLSConfig) {
+		return false
+	}
+	for _, fallback := range cfg.Fallbacks {
+		if fallback.Host != u.Hostname() || int(fallback.Port) != expectedPort || !validTLS(fallback.TLSConfig) {
+			return false
+		}
+	}
+	return true
 }
 
 func poolerProject(username string) (string, bool) {
