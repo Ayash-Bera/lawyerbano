@@ -1,0 +1,20 @@
+{
+  "name": "lawyerbano-live-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test src/bridge.test.mjs"
+  },
+  "dependencies": {
+    "@zoom/meetingsdk": "6.10.0",
+    "lodash": "4.18.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-redux": "8.1.3",
+    "redux": "4.2.1",
+    "redux-thunk": "2.4.2",
+    "zod": "4.6.7"
+  }
+}

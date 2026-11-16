@@ -1,0 +1,166 @@
+import { z } from "zod";
+
+const bytes = (value) => new TextEncoder().encode(value).length;
+const noControl = /^[^\u0000-\u001f\u007f-\u009f]*$/u;
+const text = (max, required = true) => z.string().min(required ? 1 : 0)
+  .regex(noControl).refine((value) => bytes(value) <= max);
+const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+  .refine((value) => value !== "00000000-0000-0000-0000-000000000000");
+const positive = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const nonceSchema = z.string().length(64).regex(/^[0-9a-f]+$/);
+const credentialsSchema = z.strictObject({
+  class_id: uuid, class_revision: positive, role: z.enum(["student", "host"]),
+  meeting_number: z.string().regex(/^[1-9][0-9]{8,10}$/),
+  sdk_key: text(4096), signature: text(16384), password: text(128, false),
+  user_name: z.string().min(1).max(200).regex(noControl),
+  user_email: z.email().max(320).regex(/^[\x21-\x7e]+$/),
+  registrant_token: text(8192).nullable(), zak: text(8192).nullable(),
+  expires_at: z.iso.datetime({ offset: true }),
+  registration_status: z.enum(["approved", "not_required"]),
+}).refine((value) => value.role === "student"
+  ? value.zak === null && value.registrant_token !== null && value.registration_status === "approved"
+  : value.zak !== null && value.registrant_token === null && value.registration_status === "not_required");
+const common = { version: z.literal(1), nonce: nonceSchema, seq: positive };
+const commandSchema = z.discriminatedUnion("type", [
+  z.strictObject({ ...common, type: z.literal("initialize"), view: z.enum(["component", "client"]) }),
+  z.strictObject({ ...common, type: z.literal("join"), credentials: credentialsSchema }),
+  z.strictObject({ ...common, type: z.literal("dispose") }),
+  z.strictObject({ ...common, type: z.literal("expel"), user_id: positive }),
+]);
+const connectSchema = z.strictObject({ version: z.literal(1), type: z.literal("connect"), nonce: nonceSchema });
+const telemetrySchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("recording"), state: z.enum(["recording", "paused", "stopped", "unknown"]) }),
+  z.strictObject({ type: z.literal("participant"), user_id: positive,
+    participant_uuid: text(512).nullable(), connected: z.boolean() }),
+]);
+
+export const sdkSucceeded = (result) => result === "";
+
+export function recordingState(view, payload) {
+  const value = view === "component" ? payload : payload?.recording;
+  if (value === "Recording" && view === "component" || value === "recording" && view === "client") return "recording";
+  if (value === "Paused" && view === "component" || value === "pause" && view === "client") return "paused";
+  if (value === "Stopped" && view === "component" || value === "stop" && view === "client") return "stopped";
+  return "unknown";
+}
+
+export function attachBridge({ window: win, adapter, now = Date.now }) {
+  let port;
+  let nonce;
+  let incoming = 0;
+  let outgoing = 0;
+  let state = "waiting";
+  let role;
+  let expelling = false;
+  let disposal;
+
+  function emit(event) {
+    if (!port || state === "closed") return;
+    try { port.postMessage({ version: 1, nonce, seq: ++outgoing, ...event }); }
+    catch { void dispose(); }
+  }
+  const error = (code) => emit({ type: "error", code });
+  function telemetry(value) {
+    if (state !== "joining" && state !== "joined") return;
+    const parsed = telemetrySchema.safeParse(value);
+    if (parsed.success) emit(parsed.data);
+  }
+
+  function dispose() {
+    if (disposal) return disposal;
+    state = "disposing";
+    role = undefined;
+    win.removeEventListener("message", connect);
+    win.removeEventListener("pagehide", dispose);
+    if (port) { port.onmessage = null; port.onmessageerror = null; }
+    disposal = (async () => {
+      let timer;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => adapter.dispose()),
+          new Promise((resolve) => { timer = setTimeout(resolve, 5000); }),
+        ]);
+      } catch { /* Parent removal completes local cleanup after any SDK failure. */ }
+      finally {
+        clearTimeout(timer);
+        emit({ type: "left" });
+        state = "closed";
+        port?.close();
+        port = undefined;
+        nonce = undefined;
+      }
+    })();
+    return disposal;
+  }
+
+  async function receive(event) {
+    let parsed;
+    try {
+      if (bytes(JSON.stringify(event.data)) > 65536) return error("invalid_message");
+      parsed = commandSchema.safeParse(event.data);
+    } catch { return error("invalid_message"); }
+    if (!parsed.success || parsed.data.nonce !== nonce || parsed.data.seq <= incoming) {
+      return error("invalid_message");
+    }
+    const command = parsed.data;
+    incoming = command.seq;
+    if (command.type === "dispose") return dispose();
+    if (command.type === "initialize") {
+      if (state !== "waiting") return error("invalid_state");
+      state = "initializing";
+      try {
+        await adapter.initialize(command.view, telemetry);
+        if (state !== "initializing") return;
+        state = "initialized";
+        emit({ type: "initialized", view: command.view });
+      } catch {
+        if (state !== "initializing") return;
+        state = "failed";
+        error("initialize_failed");
+      }
+      return;
+    }
+    if (command.type === "join") {
+      if (state !== "initialized") return error("invalid_state");
+      if (Date.parse(command.credentials.expires_at) <= now()) return error("credentials_expired");
+      state = "joining";
+      role = command.credentials.role;
+      try {
+        await adapter.join(command.credentials);
+        if (state !== "joining") return;
+        state = "joined";
+        emit({ type: "joined" });
+      } catch {
+        if (state !== "joining") return;
+        state = "failed";
+        role = undefined;
+        error("join_failed");
+      }
+      return;
+    }
+    if (state !== "joined") return error("invalid_state");
+    if (role !== "host") return error("forbidden");
+    if (expelling) return error("invalid_state");
+    expelling = true;
+    let acknowledged = false;
+    try { acknowledged = await adapter.expel(command.user_id) === true; }
+    catch { acknowledged = false; }
+    finally { expelling = false; }
+    if (state === "joined") emit({ type: "expelled", user_id: command.user_id, acknowledged });
+  }
+
+  function connect(event) {
+    if (port || state !== "waiting" || event.source !== win.parent || event.origin !== win.location.origin) return;
+    const parsed = connectSchema.safeParse(event.data);
+    if (!parsed.success || event.ports?.length !== 1) return;
+    port = event.ports[0];
+    nonce = parsed.data.nonce;
+    port.onmessage = receive;
+    port.onmessageerror = dispose;
+    port.start();
+  }
+  win.addEventListener("message", connect);
+  win.addEventListener("pagehide", dispose);
+  win.parent.postMessage({ version: 1, type: "ready" }, win.location.origin);
+  return { dispose };
+}
