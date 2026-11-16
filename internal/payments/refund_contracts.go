@@ -4,7 +4,7 @@ import "context"
 
 type RefundRequest struct {
 	PaymentID, IdempotencyKey, Receipt string
-	Total                             Money
+	Total                              Money
 }
 
 type RefundDetails struct {
@@ -41,8 +41,8 @@ const (
 // Failed and canceled require definitive caller-owned evidence, never lease expiry.
 type RefundReservation struct {
 	OperationID, PaymentID, ProviderRefundID string
-	Total                                  Money
-	State                                  RefundExecutionState
+	Total                                    Money
+	State                                    RefundExecutionState
 }
 
 // Facts must be current under the caller's payment lock and recovery barrier.
@@ -61,8 +61,8 @@ type RefundBudget struct {
 // Access is approved treatment for this binding, not an already effective decision.
 type RefundTreatment struct {
 	OperationID, ProviderRefundID, PaymentID string
-	Total                                  Money
-	Access                                 RefundAccessDecision
+	Total                                    Money
+	Access                                   RefundAccessDecision
 }
 
 type RefundAccessResult struct {
