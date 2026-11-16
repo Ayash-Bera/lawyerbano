@@ -87,6 +87,9 @@ func (s *ExportService) Process(ctx context.Context, id string) error {
 	if canceled := ctx.Err(); canceled != nil {
 		return canceled
 	}
+	if exportAuthorityFailure(err) {
+		return safeExportError(err)
+	}
 	if err != nil || a.ObjectKey != key || a.SHA256 != hash || a.Size != size {
 		return s.failure(ctx, w, "storage_unavailable")
 	}

@@ -346,6 +346,32 @@ func TestExportServiceStorageFailureAndDescriptor(t *testing.T) {
 	}
 }
 
+func TestExportServiceStorageInterruptionPreservesAttempt(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, checkout.ErrRecovery, checkout.ErrConflict, checkout.ErrPending, identity.ErrForbidden, identity.ErrSecurityUnavailable, identity.ErrRecoveryUnavailable} {
+		for _, joined := range []bool{false, true} {
+			t.Run(cause.Error()+fmt.Sprint(joined), func(t *testing.T) {
+				r, objects, service := newExportServiceFixture(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				r.ctx = ctx
+				objects.onPut = func(*Artifact) error {
+					if joined {
+						return errors.Join(ErrArtifactUnavailable, errors.New("private storage diagnostic"), cause)
+					}
+					return fmt.Errorf("private storage diagnostic: %w", cause)
+				}
+				err := service.Process(ctx, r.work.ID)
+				if ctx.Err() != nil || err != cause || objects.puts != 1 || len(r.results) != 0 {
+					t.Fatal(ctx.Err(), err, objects.puts, r.results)
+				}
+				if !reflect.DeepEqual(r.calls, []string{"load", "rows", "load", "load", "put"}) {
+					t.Fatal(r.calls)
+				}
+			})
+		}
+	}
+}
+
 func TestExportServiceFailureRequiresCurrentWork(t *testing.T) {
 	for _, source := range []string{"rows", "csv", "storage"} {
 		for _, lost := range []bool{false, true} {
