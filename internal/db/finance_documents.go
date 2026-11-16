@@ -305,7 +305,58 @@ func documentSourceAt(ctx context.Context, tx pgx.Tx, id string, lock bool) (doc
 	return v, nil
 }
 
+type documentAuthority struct {
+	Issuer        string `json:"issuer"`
+	Subject       string `json:"subject"`
+	PasswordReset string `json:"password_reset"`
+}
+
+func documentAuthorityAt(ctx context.Context, tx pgx.Tx, actor string) (documentAuthority, error) {
+	var a documentAuthority
+	err := tx.QueryRow(ctx, "SELECT a.provider_issuer,a.provider_subject,s.password_reset FROM app.accounts a JOIN app.identity_security s ON s.issuer=a.provider_issuer AND s.subject=a.provider_subject WHERE a.id=$1", actor).Scan(&a.Issuer, &a.Subject, &a.PasswordReset)
+	if err != nil {
+		return a, identity.ErrSecurityUnavailable
+	}
+	if a.Issuer == "" || a.Subject == "" {
+		return a, identity.ErrForbidden
+	}
+	return a, nil
+}
+
+func checkDocumentAuthority(ctx context.Context, tx pgx.Tx, actor string, want documentAuthority) error {
+	got, err := documentAuthorityAt(ctx, tx, actor)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return identity.ErrForbidden
+	}
+	return nil
+}
+
+func (s *PaymentStore) documentRequestActor(ctx context.Context, tx pgx.Tx, id, request, actor string) error {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT f.intent_body FROM app.document_render_requests r JOIN app.financial_operations f ON f.id=r.operation_id WHERE r.operation_id=$1 AND r.document_id=$2 AND r.actor_id=$3 AND f.actor_id=r.actor_id AND f.kind='document_render' AND f.state='confirmed'`, request, id, actor).Scan(&raw)
+	if err != nil {
+		return checkout.ErrRecovery
+	}
+	var intent struct {
+		Request documentRecoveryRequest `json:"request"`
+	}
+	if json.Unmarshal(raw, &intent) != nil || intent.Request.DocumentID != id || intent.Request.Authority == nil {
+		return checkout.ErrRecovery
+	}
+	if err = lockAnchors(ctx, tx, false, actor); err != nil {
+		return err
+	}
+	if err = s.documentSA(ctx, tx, actor); err != nil {
+		return err
+	}
+	return checkDocumentAuthority(ctx, tx, actor, *intent.Request.Authority)
+}
+
 type documentRecoveryRequest struct {
+	Authority              *documentAuthority      `json:"authority"`
 	DocumentID             string                  `json:"document_id"`
 	SourceOperationID      string                  `json:"source_operation_id"`
 	SourceSHA256           string                  `json:"source_sha256"`
@@ -641,6 +692,7 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		return finance.Operation{}, err
 	}
 	predecessor := ""
+	var authority documentAuthority
 	fence, err := s.verifyDocumentFence(ctx, op, true, true)
 	if err != nil {
 		return finance.Operation{}, err
@@ -668,11 +720,16 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 			var intent struct {
 				Request documentRecoveryRequest `json:"request"`
 			}
-			if json.Unmarshal(prior, &intent) != nil {
+			if json.Unmarshal(prior, &intent) != nil || intent.Request.Authority == nil {
 				return checkout.ErrRecovery
 			}
 			predecessor = intent.Request.PredecessorOperationID
+			authority = *intent.Request.Authority
 		} else if errors.Is(e, pgx.ErrNoRows) {
+			authority, e = documentAuthorityAt(ctx, tx, session.Account.ID)
+			if e != nil {
+				return e
+			}
 			if before.Status == "render_pending" && before.LastOperationID != nil {
 				predecessor = *before.LastOperationID
 			}
@@ -691,6 +748,9 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		if e != nil {
 			return e
 		}
+		if e = checkDocumentAuthority(ctx, tx, session.Account.ID, authority); e != nil {
+			return e
+		}
 		if d.Number == nil {
 			if _, e = loadDocumentApproval(ctx, tx, v); e != nil {
 				return e
@@ -702,7 +762,7 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 		_, e = tx.Exec(ctx, "UPDATE app.finance_documents SET last_operation_id=$2 WHERE id=$1", id, op)
 		return e
 	}
-	payload := map[string]any{"document_id": id, "request": in}
+	payload := map[string]any{"document_id": id, "request": in, "authority": authority}
 	if predecessor != "" {
 		payload["predecessor_operation_id"] = predecessor
 	}
@@ -731,6 +791,9 @@ func (s *PaymentStore) RequestDocumentRender(ctx context.Context, session identi
 			return nil, e
 		}
 		if e = s.documentSA(ctx, tx, session.Account.ID); e != nil {
+			return nil, e
+		}
+		if e = checkDocumentAuthority(ctx, tx, session.Account.ID, authority); e != nil {
 			return nil, e
 		}
 		h := sha256.Sum256(raw)
@@ -804,10 +867,7 @@ func (s *PaymentStore) loadDocumentWork(ctx context.Context, tx pgx.Tx, id, requ
 	if !bytes.Equal(h[:], hash) || !bytes.Equal(hash, requested) || json.Unmarshal(w.Snapshot, &snapshot) != nil || snapshot.DocumentID != id || finance.ValidateDocumentSnapshot(snapshot) != nil {
 		return w, actor, checkout.ErrRecovery
 	}
-	if err = lockAnchors(ctx, tx, false, actor); err != nil {
-		return w, actor, err
-	}
-	if err = s.documentSA(ctx, tx, actor); err != nil {
+	if err = s.documentRequestActor(ctx, tx, id, w.OperationID, actor); err != nil {
 		return w, actor, err
 	}
 	return w, actor, nil
@@ -872,7 +932,7 @@ func (s *PaymentStore) RecordDocumentResult(ctx context.Context, id, request str
 		if e = lockAnchors(ctx, tx, false, actor); e != nil {
 			return e
 		}
-		return s.documentSA(ctx, tx, actor)
+		return s.documentRequestActor(ctx, tx, id, request, actor)
 	})
 	if err != nil {
 		return err

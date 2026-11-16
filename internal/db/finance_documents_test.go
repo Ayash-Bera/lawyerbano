@@ -15,6 +15,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
@@ -921,5 +922,89 @@ func TestDisposableDocumentSyncAbortRecovery(t *testing.T) {
 	}
 	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.financial_operations WHERE kind='document_sync'").Scan(&count); err != nil || count != 4 {
 		t.Fatal("recovery generation", count, err)
+	}
+}
+
+func TestDisposableDocumentOriginalAuthority(t *testing.T) {
+	for _, change := range []string{"refresh", "expired_browser", "role", "reset", "provider", "blocked", "reset_during_intent", "reset_replay"} {
+		t.Run(change, func(t *testing.T) {
+			positive := change == "refresh" || change == "expired_browser"
+			f := newFinanceFixture(t)
+			sa := f.actor(t, "super_admin")
+			o := f.captured(t)
+			d := f.invoiceDocument(t, o.Order.ID)
+			f.approveDocument(t, d.ID, f.documentSeries(t, "invoice"), o.Order.Quote.TotalPaise)
+			request := uuid.NewString()
+			if _, err := f.store.RequestDocumentRender(f.ctx, sa, d.ID, request, finance.RevisionRequest{ExpectedRevision: 1}); err != nil {
+				t.Fatal(err)
+			}
+			result := finance.DocumentResult{ErrorCode: "E_STORAGE"}
+			if change == "reset_replay" {
+				if err := f.store.RecordDocumentResult(f.ctx, d.ID, request, result); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if change == "reset_during_intent" {
+				f.journal.hook = func(e recovery.Evidence) {
+					if e.Kind == "document_result" && e.Stage == "intent" {
+						if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_security SET password_reset='changed-reset' WHERE issuer=$1 AND subject=$2", sa.Key.Issuer, sa.Key.Subject); err != nil {
+							t.Error(err)
+						}
+					}
+				}
+			} else {
+				state := identity.SecurityState{Exists: true}
+				if change == "reset" || change == "reset_replay" {
+					state.PasswordReset = "changed-reset"
+				}
+				if change == "blocked" {
+					state.Blocked = true
+				}
+				key := sa.Key
+				if change == "provider" {
+					key.Subject = "auth0|" + uuid.NewString()
+				}
+				if _, err := f.accounts.EnsureSecurity(f.ctx, key, time.Now().UTC(), 0, func(context.Context) (identity.SecurityState, error) { return state, nil }); err != nil {
+					t.Fatal(err)
+				}
+				if change == "expired_browser" {
+					if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_sessions SET access_expires_at=clock_timestamp()-interval '1 minute',idle_expires_at=clock_timestamp()-interval '1 minute',absolute_expires_at=clock_timestamp()-interval '1 minute' WHERE id=$1", sa.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change == "role" {
+					if _, err := f.owner.Exec(f.ctx, "UPDATE app.accounts SET role='admin' WHERE id=$1", sa.Account.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if change == "provider" {
+					if _, err := f.owner.Exec(f.ctx, "UPDATE app.accounts SET provider_subject=$2 WHERE id=$1", sa.Account.ID, key.Subject); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if change != "reset_during_intent" && change != "reset_replay" {
+				_, err := f.store.LoadDocumentWork(f.ctx, d.ID)
+				if positive && err != nil {
+					t.Fatal("identical refresh revoked work", err)
+				}
+				if !positive && err == nil {
+					t.Error("changed original authority loaded work")
+				}
+			}
+			err := f.store.RecordDocumentResult(f.ctx, d.ID, request, result)
+			if positive && err != nil {
+				t.Fatal("identical refresh revoked result", err)
+			}
+			if !positive && err == nil {
+				t.Fatal("changed original authority accepted result")
+			}
+			if !positive && change != "reset_replay" {
+				var count int
+				if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.document_render_results WHERE document_id=$1", d.ID).Scan(&count); err != nil || count != 0 {
+					t.Fatal("revoked result persisted", count, err)
+				}
+			}
+		})
 	}
 }
