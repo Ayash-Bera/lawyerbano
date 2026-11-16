@@ -1,6 +1,6 @@
 # Local configuration
 
-This slice includes the T01 foundation, public catalogue/callback portion of T04, and local T02/T03 identity and authorization adapters. The complete launch plan is not finished. Auth0 and R2 have local fixture and repository checks, with no real tenant or cloud integration proof. Razorpay, Zoom, Stream, uploads and notifications remain unimplemented.
+This checkout includes the local foundation, identity and authorization, public catalogue and callbacks, purchases, and financial operations described below. The complete launch plan is not finished. Managed identity, payments and private storage have local protocol and repository checks, with no real tenant, merchant or cloud integration proof. Zoom, Stream, general uploads and notification delivery remain later work.
 
 ## Start locally
 
@@ -8,7 +8,7 @@ This slice includes the T01 foundation, public catalogue/callback portion of T04
 2. Copy `.env.example` to `.env`. Generate a local HMAC secret with `openssl rand -hex 32` and place it in RATE_LIMIT_HMAC_KEY. Do not commit that file or print production secrets.
 3. Run `go run ./cmd/server`. Startup automatically applies embedded migrations using the separate migration connection before opening the HTTP listener on port 8080.
 4. Optionally run `go run ./cmd/seed --local-sample` to insert explicitly labelled sample content. It requires development mode and a loopback database. Repeating it does not duplicate or extend the sample batch. It creates no checkout or student account.
-5. Run `go run ./cmd/worker` in another terminal for maintenance jobs. The worker only deletes rate-limit counters older than two days. It does not dispatch financial or media operations.
+5. Run `go run ./cmd/worker` in another terminal for maintenance jobs. Payment reads and finance report/artifact jobs require their explicit release settings and current recovery evidence. The default configuration only enables local maintenance. The worker never dispatches create, capture or refund payment mutations.
 6. Run the frontend using its package scripts on 127.0.0.1:3104, with NEXT_PUBLIC_API_BASE_URL pointing to http://127.0.0.1:8080.
 
 Run `fish scripts/local-db.fish stop` to remove this session's local database. The bootstrap credentials in `.env.example` are exclusively for that loopback, disposable container.
@@ -143,18 +143,20 @@ The worker schedules at most100 due orders and100 pending events per cycle, orde
 
 Migration10 binds each payment job attempt to its queue message ID, delivery count and original visibility deadline. Every database transaction in that attempt checks ownership under queue/attempt locks before work and immediately before commit, using fresh database time. Event completion and successful archive require the current delivery; archive also requires its completed attempt. Expiry or replacement rejects stale writes even when a handler obtained a fresh context deadline. A later scheduled message has a separate attempt, so completed reconciliation does not suppress future reads. No queue row lock is held during provider or journal network calls.
 
-Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Invoice/notification outbox rows are intents only: no PDF, number allocation, email or push dispatch is implemented.
+Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Document intents require the explicit immutable approvals, numbering and renderer gates below. Notification outbox rows remain intents only; email and push dispatch are not implemented.
 
 The local HTTP integration uses actual managed-identity and payment SDKs against loopback HTTPS fixtures, the real router, disposable PostgreSQL and separate filesystem test journals. It exercises quote/order recovery, late captured-response timing, webhook HMAC/intake, event collisions and current session boundaries. Repository tests cover independently retained receipts, lock waits, distinct current accounts, immutable privileges and bounded scheduling. These do not establish real merchant credentials, capture configuration, hosted pagination/deduplication, tax treatment, R2 retention, Supavisor behaviour or device/browser checkout.
 
-Production checkout remains incomplete until those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval are completed. Refund dispatch, dispute/settlement workflows, invoice/credit issuance, media and learning access delivery remain later slices. No provider account or deployment was configured by this implementation.
-# Financial operations and private artifacts
+Production checkout remains gated on those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval. Financial operations below retain separate release gates. Media and learning content delivery remain later work. No provider account or deployment was configured by this implementation.
+
+## Financial operations and private artifacts
 
 `FINANCE_REFUNDS_RELEASE_APPROVED`, `FINANCE_REPORTS_RELEASE_APPROVED` and `FINANCE_ASSETS_RELEASE_APPROVED` default to false. Any release requires configured and explicitly released payments. These switches do not clear the database recovery barrier, approve a merchant, define tax treatment or approve document content. Configured finance repositories retain authorized history reads with actions closed.
 
 Private artifacts require the complete `FINANCE_R2_ACCOUNT_ID`, `FINANCE_R2_ACCESS_KEY_ID`, `FINANCE_R2_SECRET_ACCESS_KEY` and `FINANCE_R2_BUCKET` group. Use an explicitly private bucket with its own approved retention and access policy. Document execution also requires absolute `FINANCE_RENDER_RUNTIME` and `FINANCE_RENDER_SOCKET` paths, a preloaded immutable `FINANCE_RENDER_IMAGE` SHA256 ID, exact `FINANCE_RENDER_MANIFEST_SHA256` and an explicit `FINANCE_RENDER_SESSION_ID` label. All storage and runtime values must be supplied together; no path, image, merchant or tax default is inferred.
 
 The document worker requires a Linux amd64 host with the configured local Docker socket and supported hard resource limits. It verifies actual manifest bytes and runs offline with a read-only filesystem. A rendering refusal keeps its allocated identity; `E_CLEANUP_UNCONFIRMED` requires operator reconciliation of the labelled container before resuming. The local renderer refuses affected text when extraction fidelity cannot be established. Accountant, script/template and dedicated production runtime acceptance remain external gates.
+
 Finance jobs retain one immutable queue association per original request. Report,
 document render and CSV jobs have a 90-second visibility lease and a 60-second
 caller deadline; the renderer keeps its own stricter 20-second limit. Every
