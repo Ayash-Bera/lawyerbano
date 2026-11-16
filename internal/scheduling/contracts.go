@@ -165,17 +165,21 @@ type Reservation struct {
 }
 
 type Work struct {
-	OperationID          string
-	ClassID              string
-	ClassRevision        uint64
-	Kind                 string
-	Authority            live.Authority
-	Proposal             Proposal
-	ProviderOwnerID      string
-	ProviderInstructorID string
-	ProviderSubstituteID string
-	ProviderAccountID    string
-	ProviderMeetingID    string
-	CorrelationID        string
-	Dispatched           bool
+	OperationID             string
+	ClassID                 string
+	ClassRevision           uint64
+	Kind                    string
+	Authority               live.Authority
+	Proposal                Proposal
+	ProviderOwnerID         string
+	ProviderInstructorID    string
+	ProviderSubstituteID    string
+	ProviderAccountID       string
+	ProviderMeetingID       string
+	CorrelationID           string
+	Dispatched              bool
+	ProviderInstructorEmail string
+	ProviderSubstituteEmail string
+	EffectiveFrom           time.Time
+	EffectiveUntil          time.Time
 }
