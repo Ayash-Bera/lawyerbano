@@ -24,7 +24,7 @@ func (s *PaymentStore) quoteSnapshot(ctx context.Context, tx pgx.Tx, session ide
 	var open time.Time
 	var published, coursePublished, held bool
 	var courseOp, batchOp *string
-	err := tx.QueryRow(ctx, `SELECT c.id,c.title,c.revision,c.published,c.change_operation_id,b.title,b.revision,b.starts_at,b.sales_open_at,b.sales_close_at,b.published,b.has_held_classes,b.change_operation_id FROM app.courses c JOIN app.batches b ON b.course_id=c.id WHERE b.id=$1 FOR SHARE OF c,b`, in.BatchID).Scan(&q.CourseID, &q.CourseTitle, &q.CourseRevision, &coursePublished, &courseOp, &q.BatchTitle, &q.BatchRevision, &q.FirstClassAt, &open, &q.SalesCloseAt, &published, &held, &batchOp)
+	err := tx.QueryRow(ctx, `SELECT c.id,c.title,c.revision,c.published,c.change_operation_id,b.title,b.revision,b.starts_at,b.sales_open_at,b.sales_close_at,b.published,b.has_held_classes,b.change_operation_id,b.ends_at FROM app.courses c JOIN app.batches b ON b.course_id=c.id WHERE b.id=$1 FOR SHARE OF c,b`, in.BatchID).Scan(&q.CourseID, &q.CourseTitle, &q.CourseRevision, &coursePublished, &courseOp, &q.BatchTitle, &q.BatchRevision, &q.FirstClassAt, &open, &q.SalesCloseAt, &published, &held, &batchOp, &snap.LastClassAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return snap, checkout.ErrNotFound
 	}

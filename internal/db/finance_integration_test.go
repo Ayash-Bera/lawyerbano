@@ -59,6 +59,75 @@ func TestDisposableFinanceSchema(t *testing.T) {
 	}
 }
 
+func (f financeFixture) order(t *testing.T) checkout.StoredOrder {
+	t.Helper()
+	f.tax(t)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
+		t.Fatal(err)
+	}
+	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, _, err := f.store.PrepareOrder(f.ctx, f.session, uuid.NewString(), checkout.CreateRequest{QuoteID: q.ID, AcceptTerms: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return o
+}
+func TestDisposableConsumedQuoteNeedsFreshReview(t *testing.T) {
+	f := newFinanceFixture(t)
+	o := f.order(t)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.checkout_orders SET dispatch_state='rejected' WHERE id=$1", o.Order.ID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.store.CurrentAttempt(f.ctx, f.session, f.request.BatchID)
+	if err != nil || !current.AllowedActions.CreateNew {
+		t.Fatal("nonexecution held new quote", current, err)
+	}
+	replacement := uuid.NewString()
+	_, _, err = f.store.PrepareOrder(f.ctx, f.session, replacement, checkout.CreateRequest{QuoteID: o.Order.Quote.ID, AcceptTerms: true})
+	if !errors.Is(err, checkout.ErrConflict) {
+		t.Fatal("consumed quote reached intent", err)
+	}
+	var n int
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.financial_operations WHERE id=$1", replacement).Scan(&n); err != nil || n != 0 {
+		t.Fatal("replacement residue", n, err)
+	}
+	if err = f.store.CheckHistory(f.ctx); err != nil {
+		t.Fatal("conflict held history", err)
+	}
+	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = f.store.PrepareOrder(f.ctx, f.session, replacement, checkout.CreateRequest{QuoteID: q.ID, AcceptTerms: true}); err != nil {
+		t.Fatal("fresh quote refused", err)
+	}
+}
+
+func TestDisposableQuotedScheduleTextChange(t *testing.T) {
+	f := newFinanceFixture(t)
+	f.tax(t)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
+		t.Fatal(err)
+	}
+	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE app.batches SET schedule_disclosure='Changed local schedule',revision=revision+1 WHERE id=$1", f.request.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = f.store.PrepareOrder(f.ctx, f.session, uuid.NewString(), checkout.CreateRequest{QuoteID: q.ID, AcceptTerms: true})
+	if !errors.Is(err, checkout.ErrOfferChanged) {
+		t.Fatal("quoted schedule change accepted", err)
+	}
+	if err = f.store.CheckHistory(f.ctx); err != nil {
+		t.Fatal("schedule rejection held history", err)
+	}
+}
+
 type financeFixture struct {
 	ctx      context.Context
 	pool     *pgxpool.Pool

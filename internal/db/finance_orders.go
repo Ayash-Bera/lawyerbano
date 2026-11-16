@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -116,7 +117,9 @@ func currentQuotedOffer(ctx context.Context, tx pgx.Tx, q checkout.QuoteSnapshot
 	v := q.Quote
 	o := payments.OfferState{CourseID: v.CourseID, BatchID: v.BatchID, MerchantContext: q.MerchantContext, PriceVersionID: v.PriceVersionID, PolicyVersionID: v.PolicyVersionID, TaxProfileVersionID: v.TaxProfileVersionID, Total: payments.Money{AmountPaise: v.TotalPaise, Currency: v.Currency}}
 	var courseOp, batchOp *string
-	err := tx.QueryRow(ctx, `SELECT c.published,c.revision,c.change_operation_id,b.published,b.revision,b.change_operation_id,b.starts_at,b.sales_open_at,b.sales_close_at,b.has_held_classes FROM app.courses c JOIN app.batches b ON b.course_id=c.id WHERE c.id=$1 AND b.id=$2 FOR SHARE OF c,b`, v.CourseID, v.BatchID).Scan(&o.CoursePublished, &o.CourseRevision, &courseOp, &o.BatchPublished, &o.BatchRevision, &batchOp, &o.StartsAt, &o.SalesOpenAt, &o.SalesCloseAt, &o.HasHeldClasses)
+	var schedule string
+	var last *time.Time
+	err := tx.QueryRow(ctx, `SELECT c.published,c.revision,c.change_operation_id,b.published,b.revision,b.change_operation_id,b.starts_at,b.sales_open_at,b.sales_close_at,b.has_held_classes,b.schedule_disclosure,b.ends_at FROM app.courses c JOIN app.batches b ON b.course_id=c.id WHERE c.id=$1 AND b.id=$2 FOR SHARE OF c,b`, v.CourseID, v.BatchID).Scan(&o.CoursePublished, &o.CourseRevision, &courseOp, &o.BatchPublished, &o.BatchRevision, &batchOp, &o.StartsAt, &o.SalesOpenAt, &o.SalesCloseAt, &o.HasHeldClasses, &schedule, &last)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, checkout.ErrNotFound
 	}
@@ -135,8 +138,16 @@ func currentQuotedOffer(ctx context.Context, tx pgx.Tx, q checkout.QuoteSnapshot
 		}
 	}
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.catalog_price_versions p JOIN app.catalog_policy_versions v ON v.id=$2 JOIN app.tax_profile_versions t ON t.id=$3 JOIN app.security_operations po ON po.id=p.id JOIN app.security_operations vo ON vo.id=v.id WHERE p.id=$1 AND p.batch_id=$4 AND v.course_id=$5 AND t.price_version_id=p.id AND po.state='confirmed' AND vo.state='confirmed')`, v.PriceVersionID, v.PolicyVersionID, v.TaxProfileVersionID, v.BatchID, v.CourseID).Scan(&o.QuotedVersionsValid)
-	o.MateriallyChanged = !o.StartsAt.Equal(v.FirstClassAt) || !o.SalesCloseAt.Equal(v.SalesCloseAt) || o.HasHeldClasses
+	o.MateriallyChanged = scheduleChanged(q, o, schedule, last, time.Now())
 	return o, err
+}
+
+func scheduleChanged(q checkout.QuoteSnapshot, o payments.OfferState, schedule string, last *time.Time, now time.Time) bool {
+	endsChanged := (last == nil) != (q.LastClassAt == nil)
+	if last != nil && q.LastClassAt != nil {
+		endsChanged = !last.Equal(*q.LastClassAt)
+	}
+	return endsChanged || schedule != q.Quote.ScheduleDisclosure || !o.StartsAt.Equal(q.Quote.FirstClassAt) || !o.SalesCloseAt.Equal(q.Quote.SalesCloseAt) || (o.HasHeldClasses && now.Before(q.Quote.FirstClassAt))
 }
 func (s *PaymentStore) PrepareOrder(ctx context.Context, session identity.Session, id string, in checkout.CreateRequest) (checkout.StoredOrder, bool, error) {
 	if !canonicalID(id) || !canonicalID(in.QuoteID) || !in.AcceptTerms {
@@ -161,6 +172,9 @@ func (s *PaymentStore) PrepareOrder(ctx context.Context, session identity.Sessio
 		}
 		return order, false, err
 	}
+	if err := withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return quoteUnbound(ctx, tx, in.QuoteID, id) }); err != nil {
+		return checkout.StoredOrder{}, false, err
+	}
 	reserve := func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
 			return err
@@ -174,6 +188,9 @@ func (s *PaymentStore) PrepareOrder(ctx context.Context, session identity.Sessio
 		}
 		if !a.AllowedActions.CreateNew {
 			return checkout.ErrPurchaseExists
+		}
+		if err := quoteUnbound(ctx, tx, in.QuoteID, id); err != nil {
+			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO app.checkout_attempts(student_id,batch_id,operation_id,quote_id) VALUES($1,$2,$3,$4) ON CONFLICT(student_id,batch_id) DO UPDATE SET operation_id=excluded.operation_id,quote_id=excluded.quote_id,created_at=clock_timestamp()`, session.Account.ID, q.BatchID, id, in.QuoteID)
 		return err
@@ -196,7 +213,7 @@ func (s *PaymentStore) PrepareOrder(ctx context.Context, session identity.Sessio
 		if !time.Now().Before(snap.Quote.ExpiresAt) {
 			return nil, checkout.ErrQuoteExpired
 		}
-		if !offer.CoursePublished || !offer.BatchPublished || offer.Canceled || offer.MateriallyChanged || !offer.QuotedVersionsValid {
+		if !offer.CoursePublished || !offer.BatchPublished || offer.Canceled || offer.HasHeldClasses || offer.MateriallyChanged || !offer.QuotedVersionsValid {
 			return nil, checkout.ErrOfferChanged
 		}
 		state := payments.PurchaseState{Access: payments.AccessState{EnrollmentState: entitlements.PendingAdmission, RefundAccess: payments.RefundUnreviewed}}
@@ -215,6 +232,17 @@ func (s *PaymentStore) PrepareOrder(ctx context.Context, session identity.Sessio
 	return order, !same, err
 }
 
+func quoteUnbound(ctx context.Context, tx pgx.Tx, quote, order string) error {
+	var used bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.checkout_orders WHERE quote_id=$1 AND id<>$2)", quote, order).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return checkout.ErrConflict
+	}
+	return nil
+}
+
 func loadOrder(ctx context.Context, tx pgx.Tx, id string, lock bool) (checkout.StoredOrder, error) {
 	var v checkout.StoredOrder
 	var snapshot, state, hash []byte
@@ -230,10 +258,12 @@ func loadOrder(ctx context.Context, tx pgx.Tx, id string, lock bool) (checkout.S
 	if err != nil {
 		return v, err
 	}
-	if json.Unmarshal(snapshot, &v.Snapshot) != nil || json.Unmarshal(state, &v.State) != nil {
+	digest := sha256.Sum256(snapshot)
+	if hex.EncodeToString(digest[:]) != hex.EncodeToString(hash) || json.Unmarshal(snapshot, &v.Snapshot) != nil || json.Unmarshal(state, &v.State) != nil {
 		return v, checkout.ErrRecovery
 	}
 	v.SnapshotHash = hex.EncodeToString(hash)
+	v.Confirmed = confirmed
 	v.Order.Quote = v.Snapshot.Quote
 	v.Order.Quote.ServerNow = time.Now().UTC()
 	v.Order.Status = "created"

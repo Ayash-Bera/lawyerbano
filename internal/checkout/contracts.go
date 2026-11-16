@@ -59,10 +59,11 @@ type Quote struct {
 	CertificateClassesPercent int          `json:"certificate_classes_percent"`
 }
 type QuoteSnapshot struct {
-	Quote               Quote  `json:"quote"`
-	MerchantContext     string `json:"merchant_context"`
-	TaxApprovalRef      string `json:"tax_approval_ref"`
-	TaxApplicabilityRef string `json:"tax_applicability_ref"`
+	Quote               Quote      `json:"quote"`
+	MerchantContext     string     `json:"merchant_context"`
+	TaxApprovalRef      string     `json:"tax_approval_ref"`
+	TaxApplicabilityRef string     `json:"tax_applicability_ref"`
+	LastClassAt         *time.Time `json:"last_class_at"`
 }
 type QuoteRequest struct {
 	BatchID         string `json:"batch_id"`
@@ -132,6 +133,7 @@ type StoredOrder struct {
 	State                  payments.PurchaseState
 	Receipt, DispatchState string
 	Epoch                  int64
+	Confirmed              bool
 }
 type Repository interface {
 	CheckHistory(context.Context) error
@@ -139,6 +141,7 @@ type Repository interface {
 	Quote(context.Context, identity.Session, string) (Quote, error)
 	PrepareOrder(context.Context, identity.Session, string, CreateRequest) (StoredOrder, bool, error)
 	Order(context.Context, identity.Session, string) (StoredOrder, error)
+	LoadForReconciliation(context.Context, string) (StoredOrder, error)
 	Orders(context.Context, identity.Session, int, string) (OrderPage, error)
 	Operation(context.Context, identity.Session, string) (Operation, error)
 	CurrentAttempt(context.Context, identity.Session, string) (Attempt, error)
