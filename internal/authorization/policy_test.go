@@ -8,6 +8,110 @@ import (
 
 var policyNow = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 
+func TestStaffCatalogueReadScope(t *testing.T) {
+	batchAssignment := Assignment{Scope: Scope{Kind: BatchScope, ID: "batch"}, CourseID: "course", StartsAt: policyNow}
+	courseAssignment := Assignment{Scope: Scope{Kind: CourseScope, ID: "course"}, StartsAt: policyNow}
+	classAssignment := Assignment{Scope: Scope{Kind: ClassScope, ID: "class"}, CourseID: "course", StartsAt: policyNow}
+	for _, tc := range []struct {
+		name       string
+		role       Role
+		assignment Assignment
+		resource   Resource
+		want       bool
+	}{
+		{"super platform inventory", SuperAdmin, Assignment{}, Resource{}, true},
+		{"admin platform inventory", Admin, Assignment{}, Resource{}, true},
+		{"student inventory denied", Student, batchAssignment, Resource{}, false},
+		{"unassigned instructor", Instructor, Assignment{}, Resource{CourseID: "course"}, false},
+		{"instructor platform denied", Instructor, courseAssignment, Resource{}, false},
+		{"course assignment summary", Instructor, courseAssignment, Resource{CourseID: "course"}, true},
+		{"course assignment batch", Instructor, courseAssignment, Resource{CourseID: "course", BatchID: "batch"}, true},
+		{"course assignment other course", Instructor, courseAssignment, Resource{CourseID: "other", BatchID: "batch"}, false},
+		{"batch assignment summary", Instructor, batchAssignment, Resource{CourseID: "course"}, true},
+		{"batch assignment exact batch", Instructor, batchAssignment, Resource{CourseID: "course", BatchID: "batch"}, true},
+		{"batch assignment sibling denied", Instructor, batchAssignment, Resource{CourseID: "course", BatchID: "sibling"}, false},
+		{"batch assignment other course summary", Instructor, batchAssignment, Resource{CourseID: "other"}, false},
+		{"batch assignment mismatched parent", Instructor, batchAssignment, Resource{CourseID: "other", BatchID: "batch"}, false},
+		{"batch detail without ancestry", Instructor, batchAssignment, Resource{BatchID: "batch"}, false},
+		{"class substitute summary denied", Instructor, classAssignment, Resource{CourseID: "course"}, false},
+		{"class substitute batch denied", Instructor, classAssignment, Resource{CourseID: "course", BatchID: "batch", ClassID: "class"}, false},
+		{"noncanonical moderator denied", "moderator", Assignment{}, Resource{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Principal{ID: "staff", Role: tc.role, Active: true, Revision: 9, Assignments: []Assignment{tc.assignment}}
+			got := Authorize(p, ViewStaffCatalogue, tc.resource, policyNow)
+			if got.Allowed != tc.want || got.Revision != 9 {
+				t.Fatalf("decision=%+v, want allowed=%v revision=9", got, tc.want)
+			}
+			p.Active = false
+			if Authorize(p, ViewStaffCatalogue, tc.resource, policyNow).Allowed {
+				t.Fatal("inactive account allowed")
+			}
+		})
+	}
+	if Authorize(Principal{}, ViewStaffCatalogue, Resource{}, policyNow).Allowed {
+		t.Fatal("public staff inventory")
+	}
+	if !Authorize(Principal{}, ViewCatalogue, Resource{}, time.Time{}).Allowed {
+		t.Fatal("public catalogue changed")
+	}
+}
+
+func TestStaffCatalogueAssignmentBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*Assignment)
+		want bool
+	}{
+		{"starts now", func(*Assignment) {}, true},
+		{"starts later", func(a *Assignment) { a.StartsAt = policyNow.Add(time.Nanosecond) }, false},
+		{"missing start", func(a *Assignment) { a.StartsAt = time.Time{} }, false},
+		{"ends now", func(a *Assignment) { a.StartsAt = policyNow.Add(-time.Hour); a.EndsAt = policyNow }, false},
+		{"ends later", func(a *Assignment) { a.EndsAt = policyNow.Add(time.Nanosecond) }, true},
+		{"revoked", func(a *Assignment) { a.RevokedAt = policyNow }, false},
+		{"missing batch identity", func(a *Assignment) { a.Scope.ID = "" }, false},
+		{"missing parent", func(a *Assignment) { a.CourseID = "" }, false},
+		{"wrong parent", func(a *Assignment) { a.CourseID = "other" }, false},
+		{"platform assignment", func(a *Assignment) { a.Scope = Scope{Kind: PlatformScope} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := Assignment{Scope: Scope{Kind: BatchScope, ID: "batch"}, CourseID: "course", StartsAt: policyNow}
+			tc.edit(&a)
+			p := Principal{ID: "teacher", Role: Instructor, Active: true, Assignments: []Assignment{a}}
+			for _, resource := range []Resource{{CourseID: "course"}, {CourseID: "course", BatchID: "batch"}} {
+				if got := Authorize(p, ViewStaffCatalogue, resource, policyNow); got.Allowed != tc.want {
+					t.Fatalf("resource=%+v decision=%+v, want allowed=%v", resource, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestStaffCatalogueReadCannotBeDelegatedOrEnableWrites(t *testing.T) {
+	super := Principal{ID: "super", Role: SuperAdmin, Active: true}
+	for _, role := range []Role{Admin, Instructor, Student} {
+		p := Principal{ID: "staff", Role: role, Active: true}
+		for _, scope := range []Scope{{Kind: PlatformScope}, {Kind: CourseScope, ID: "course"}, {Kind: BatchScope, ID: "batch"}} {
+			g := Grant{Action: ViewStaffCatalogue, Scope: scope, GrantorID: "super", GranteeID: "staff", StartsAt: policyNow}
+			if !errors.Is(ValidateGrant(super, p, g, policyNow), ErrInvalidGrant) {
+				t.Fatalf("delegated staff catalogue to %s at %+v", role, scope)
+			}
+			p.Grants = []Grant{g}
+			for _, resource := range []Resource{{}, {CourseID: "course"}, {CourseID: "course", BatchID: "batch"}} {
+				if got := Authorize(p, ViewStaffCatalogue, resource, policyNow); got.Allowed != (role == Admin) {
+					t.Fatalf("grant escaped default read scope: %+v", got)
+				}
+			}
+		}
+		p.Assignments = []Assignment{{Scope: Scope{Kind: CourseScope, ID: "course"}, StartsAt: policyNow}}
+		for _, action := range []Action{ManageCourses, ManagePolicies, ManageSchedule} {
+			if Authorize(p, action, Resource{CourseID: "course", BatchID: "batch"}, policyNow).Allowed {
+				t.Fatalf("read scope enabled %s for %s", action, role)
+			}
+		}
+	}
+}
+
 func TestRoleMatrix(t *testing.T) {
 	resource := Resource{CourseID: "course", BatchID: "batch", ClassID: "class"}
 	tests := []struct {

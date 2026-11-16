@@ -21,6 +21,7 @@ type Action string
 
 const (
 	ViewCatalogue       Action = "catalogue.view"
+	ViewStaffCatalogue  Action = "catalogue.staff_view"
 	ViewStaffLists      Action = "staff_lists.view"
 	ViewRoster          Action = "roster.view"
 	ViewLearningState   Action = "learning_state.view"
@@ -73,7 +74,9 @@ type Grant struct {
 }
 
 type Assignment struct {
-	Scope                       Scope
+	Scope Scope
+	// CourseID binds a batch assignment to its parent for staff catalogue reads.
+	CourseID                    string
 	StartsAt, EndsAt, RevokedAt time.Time
 }
 
@@ -113,18 +116,20 @@ const (
 	studentQuestion
 	studentRead
 	studentOwnRead
+	catalogueInstructor
 )
 
 var rules = map[Action]rule{
-	ViewCatalogue:     public,
-	ViewStaffLists:    adminRead,
-	ViewRoster:        adminRead | batchInstructor,
-	ViewLearningState: adminRead | batchInstructor | studentOwnRead,
-	ViewSchedule:      adminRead | batchInstructor | classInstructor | studentRead,
-	ViewAttendance:    adminRead | batchInstructor | classInstructor | studentOwnRead,
-	ExportContacts:    grantAdmin | grantInstructor,
-	ExportPayments:    grantAdmin | grantInstructor,
-	ManagePermissions: 0, ManageCourses: 0, ManageSchedule: 0,
+	ViewCatalogue:      public,
+	ViewStaffCatalogue: adminRead | catalogueInstructor,
+	ViewStaffLists:     adminRead,
+	ViewRoster:         adminRead | batchInstructor,
+	ViewLearningState:  adminRead | batchInstructor | studentOwnRead,
+	ViewSchedule:       adminRead | batchInstructor | classInstructor | studentRead,
+	ViewAttendance:     adminRead | batchInstructor | classInstructor | studentOwnRead,
+	ExportContacts:     grantAdmin | grantInstructor,
+	ExportPayments:     grantAdmin | grantInstructor,
+	ManagePermissions:  0, ManageCourses: 0, ManageSchedule: 0,
 	TeachClass:          batchInstructor | classInstructor,
 	CreateAssignment:    batchInstructor | grantAdmin,
 	UploadMaterial:      batchInstructor | grantAdmin,
@@ -180,6 +185,9 @@ func Authorize(p Principal, action Action, resource Resource, now time.Time) Dec
 			if !activeWindow(a.StartsAt, a.EndsAt, a.RevokedAt, now) {
 				continue
 			}
+			if r&catalogueInstructor != 0 && matchesStaffCatalogue(a, resource) {
+				return allow()
+			}
 			if a.Scope.Kind == BatchScope && r&batchInstructor != 0 && matches(a.Scope, resource) {
 				return allow()
 			}
@@ -230,6 +238,21 @@ func delegable(role Role, r rule, scope Scope) bool {
 
 func activeWindow(start, end, revoked, now time.Time) bool {
 	return !start.IsZero() && !now.Before(start) && revoked.IsZero() && (end.IsZero() || (end.After(start) && now.Before(end)))
+}
+
+func matchesStaffCatalogue(a Assignment, resource Resource) bool {
+	if resource.CourseID == "" {
+		return false
+	}
+	switch a.Scope.Kind {
+	case CourseScope:
+		return matches(a.Scope, resource)
+	case BatchScope:
+		return a.Scope.ID != "" && a.CourseID == resource.CourseID &&
+			(resource.BatchID == "" || a.Scope.ID == resource.BatchID)
+	default:
+		return false
+	}
 }
 
 func matches(scope Scope, resource Resource) bool {
