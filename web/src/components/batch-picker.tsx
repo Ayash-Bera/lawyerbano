@@ -55,7 +55,7 @@ export function BatchPicker({
             <span className="min-w-0">
               <span className="block font-medium">{batch.title}</span>
               <span className="mt-1 block text-sm text-muted-foreground">
-                Starts {formatDate(batch.starts_at)}
+                Starts {formatDate(batch.starts_at, batch.timezone)}
               </span>
               {batch.instructor_names.length > 0 && (
                 <span className="mt-1 block text-xs leading-5 text-muted-foreground">
@@ -86,9 +86,35 @@ export function BatchPicker({
           </li>
         ))}
       </ul>
+      <section className="mb-6 space-y-4 border-t border-border pt-5 text-sm">
+        <div>
+          <h3 className="font-semibold">Batch schedule</h3>
+          <p className="mt-2 whitespace-pre-wrap leading-6 text-muted-foreground">
+            {selected.schedule_disclosure ||
+              "The approved schedule is not available yet."}
+          </p>
+        </div>
+        <div>
+          <h3 className="font-semibold">Refund terms for this batch</h3>
+          <p className="mt-2 whitespace-pre-wrap leading-6 text-muted-foreground">
+            {selected.refund_terms ||
+              "Approved refund terms are not available yet."}
+          </p>
+        </div>
+        {selected.class_attendance_percent &&
+          selected.certificate_classes_percent && (
+            <p className="text-xs leading-5 text-muted-foreground">
+              Certificate eligibility requires attendance in{" "}
+              {selected.certificate_classes_percent}% of classes, with at least{" "}
+              {selected.class_attendance_percent}% of each counted class
+              attended. Marks do not determine eligibility.
+            </p>
+          )}
+      </section>
       <p className="mb-4 text-xs leading-5 text-muted-foreground">
-        Sales close {formatDate(selected.sales_close_at)}. All times shown in
-        India Standard Time.
+        Sales close {formatDate(selected.sales_close_at, selected.timezone)}.
+        All times shown in India Standard Time
+        {selected.timezone ? ` (${selected.timezone})` : ""}.
       </p>
       <Button disabled className="min-h-12 w-full">
         Enrollment unavailable

@@ -9,6 +9,20 @@ import {
   type Scope,
 } from "./identity-contract";
 import { safeReturnPath } from "./return-path";
+import { MAX_PAISE } from "./catalogue-money";
+import {
+  staffCourseSchema,
+  staffBatchSchema,
+  catalogueReceiptSchema,
+  type CatalogueFilters,
+  type CourseInput,
+  type BatchInput,
+  type RevisionReason,
+  type PublicationInput,
+  type PolicyInput,
+  type PriceInput,
+  type AssignmentInput,
+} from "./catalogue-contract";
 
 const batchSchema = z.object({
   id: z.string(),
@@ -16,11 +30,18 @@ const batchSchema = z.object({
   starts_at: z.iso.datetime({ offset: true }),
   ends_at: z.iso.datetime({ offset: true }).nullable(),
   sales_close_at: z.iso.datetime({ offset: true }),
-  price_paise: z.number().int().nonnegative().safe(),
+  price_paise: z.number().int().nonnegative().max(MAX_PAISE).safe(),
   currency: z.literal("INR"),
   tax_inclusive: z.literal(true),
   access_years: z.literal(5),
   instructor_names: z.array(z.string()),
+  price_version_id: z.string().min(1).optional(),
+  policy_version_id: z.string().min(1).optional(),
+  refund_terms: z.string().optional(),
+  schedule_disclosure: z.string().optional(),
+  timezone: z.literal("Asia/Kolkata").optional(),
+  class_attendance_percent: z.literal(45).optional(),
+  certificate_classes_percent: z.literal(45).optional(),
 });
 export const courseSchema = z.object({
   id: z.string(),
@@ -47,6 +68,8 @@ const capabilitiesSchema = z.object({
   staff: z.boolean().optional(),
   purchases: z.boolean().optional(),
   instructor_roster: z.boolean().optional(),
+  staff_catalogue: z.boolean().optional(),
+  instructor_catalogue: z.boolean().optional(),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 const errorSchema = z.object({
@@ -102,6 +125,11 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     if (query.q) params.set("q", query.q);
     if (query.cursor) params.set("cursor", query.cursor);
     if (query.role) params.set("role", query.role);
+    return params;
+  }
+  function catalogueQuery(query: CatalogueFilters = {}) {
+    const params = listQuery(query);
+    if (query.status) params.set("status", query.status);
     return params;
   }
   async function request<T>(
@@ -163,6 +191,163 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     return parsed.data.data;
   }
   return {
+    staffCourses(query: CatalogueFilters = {}) {
+      return request(
+        `/v1/staff/courses?${catalogueQuery(query)}`,
+        z.object({
+          courses: z.array(staffCourseSchema),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    instructorCourses(query: CatalogueFilters = {}) {
+      return request(
+        `/v1/instructor/courses?${catalogueQuery(query)}`,
+        z.object({
+          courses: z.array(staffCourseSchema),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    staffCourse(id: string) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}`,
+        z.object({ course: staffCourseSchema }),
+      );
+    },
+    staffBatch(id: string) {
+      return request(
+        `/v1/staff/batches/${encodeURIComponent(id)}`,
+        z.object({ batch: staffBatchSchema }),
+      );
+    },
+    catalogueInstructors(query: { q?: string; cursor?: string } = {}) {
+      return request(
+        `/v1/staff/instructors?${listQuery(query)}`,
+        z.object({
+          instructors: z.array(
+            z.object({ id: z.string(), display_name: z.string() }),
+          ),
+          next_cursor: z.string().nullable(),
+        }),
+      );
+    },
+    createCourse(csrf: string, payload: CourseInput, key: string) {
+      return request(
+        "/v1/staff/courses",
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    updateCourse(
+      csrf: string,
+      id: string,
+      payload: CourseInput & RevisionReason,
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}`,
+        catalogueReceiptSchema,
+        mutation("PATCH", csrf, payload, key),
+      );
+    },
+    publishCourse(
+      csrf: string,
+      id: string,
+      payload: PublicationInput,
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}/publication`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    createPolicy(csrf: string, id: string, payload: PolicyInput, key: string) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}/policies`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    createBatch(
+      csrf: string,
+      id: string,
+      payload: BatchInput & RevisionReason,
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}/batches`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    updateBatch(
+      csrf: string,
+      id: string,
+      payload: BatchInput &
+        RevisionReason & {
+          price_version_id: string | null;
+          policy_version_id: string | null;
+        },
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/batches/${encodeURIComponent(id)}`,
+        catalogueReceiptSchema,
+        mutation("PATCH", csrf, payload, key),
+      );
+    },
+    createPrice(csrf: string, id: string, payload: PriceInput, key: string) {
+      return request(
+        `/v1/staff/batches/${encodeURIComponent(id)}/prices`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    publishBatch(
+      csrf: string,
+      id: string,
+      payload: PublicationInput,
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/batches/${encodeURIComponent(id)}/publication`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    assignInstructor(
+      csrf: string,
+      id: string,
+      payload: AssignmentInput,
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}/assignments`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    revokeInstructor(
+      csrf: string,
+      id: string,
+      assignmentId: string,
+      payload: RevisionReason,
+      key: string,
+    ) {
+      return request(
+        `/v1/staff/courses/${encodeURIComponent(id)}/assignments/${encodeURIComponent(assignmentId)}/revoke`,
+        catalogueReceiptSchema,
+        mutation("POST", csrf, payload, key),
+      );
+    },
+    catalogueOperation(id: string) {
+      return request(
+        `/v1/operations/${encodeURIComponent(id)}`,
+        catalogueReceiptSchema,
+      );
+    },
     loginUrl(returnTo?: string, signup = false) {
       const url = endpoint("/auth/login");
       url.searchParams.set("return_to", safeReturnPath(returnTo));

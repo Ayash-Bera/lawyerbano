@@ -46,3 +46,32 @@ it("does not invent a price or purchase action for a course without offers", () 
   expect(screen.getByText("No batch is open for enrollment.")).toBeVisible();
   expect(screen.queryByTestId("selected-price")).not.toBeInTheDocument();
 });
+it("switches the selected batch schedule and refund terms together without enabling checkout", async () => {
+  render(
+    <BatchPicker
+      courseSlug="test-course"
+      batches={batches.map((batch, index) => ({
+        ...batch,
+        price_version_id: `price-${index}`,
+        policy_version_id: `policy-${index}`,
+        refund_terms: index ? "Evening refund terms" : "Morning refund terms",
+        schedule_disclosure: index
+          ? "Evening approved schedule"
+          : "Morning approved schedule",
+        timezone: "Asia/Kolkata",
+        class_attendance_percent: 45,
+        certificate_classes_percent: 45,
+      }))}
+    />,
+  );
+  expect(screen.getByText("Morning refund terms")).toBeVisible();
+  expect(screen.getByText("Morning approved schedule")).toBeVisible();
+  await userEvent.click(screen.getByRole("radio", { name: /Evening batch/ }));
+  expect(screen.getByText("Evening refund terms")).toBeVisible();
+  expect(screen.getByText("Evening approved schedule")).toBeVisible();
+  expect(screen.queryByText("Morning refund terms")).not.toBeInTheDocument();
+  expect(screen.getByText(/45% of classes/)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Enrollment unavailable" }),
+  ).toBeDisabled();
+});

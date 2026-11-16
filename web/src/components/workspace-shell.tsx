@@ -5,6 +5,7 @@ import { PageHeading } from "./page-heading";
 import { SessionGate, roleNames, SignOutButton } from "./account";
 import { useSession } from "./session-provider";
 import { StaffList, StaffPermissions, UnavailableFeature } from "./staff";
+import { CatalogueAdmin } from "./catalogue-admin";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -113,6 +114,16 @@ export function WorkspaceShell({
               <StaffList kind="leads" />
             ) : role === "staff" && current === "/permissions" ? (
               <StaffPermissions />
+            ) : role === "staff" &&
+              section[0] === "courses" &&
+              section.length <= 2 ? (
+              <CatalogueAdmin courseId={section[1]} />
+            ) : role === "staff" &&
+              section[0] === "batches" &&
+              section.length === 2 ? (
+              <CatalogueAdmin batchId={section[1]} />
+            ) : role === "instructor" && current === "/batches" ? (
+              <CatalogueAdmin instructor />
             ) : role === "staff" && current === "" ? (
               <section className="surface p-7 sm:p-9">
                 <p className="eyebrow">Staff overview</p>
