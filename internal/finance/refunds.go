@@ -10,6 +10,8 @@ import (
 
 var ErrValidation = checkout.ErrValidation
 var ErrRefundState = errors.New("refund state conflict")
+var ErrRefundBalance = errors.New("insufficient refund balance")
+var ErrRefundEvidence = errors.New("refund evidence unavailable")
 
 type Operation struct {
 	OperationID  string  `json:"operation_id"`

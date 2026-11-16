@@ -55,6 +55,12 @@ func financeCode(err error) string {
 	if errors.Is(err, finance.ErrRefundState) {
 		return "refund_state_conflict"
 	}
+	if errors.Is(err, finance.ErrRefundBalance) {
+		return "insufficient_refund_balance"
+	}
+	if errors.Is(err, finance.ErrRefundEvidence) {
+		return "refund_evidence_unavailable"
+	}
 	for _, v := range []struct {
 		err  error
 		code string
@@ -73,6 +79,10 @@ func financeError(code string) error {
 		return checkout.ErrNotFound
 	case "refund_state_conflict":
 		return finance.ErrRefundState
+	case "insufficient_refund_balance":
+		return finance.ErrRefundBalance
+	case "refund_evidence_unavailable":
+		return finance.ErrRefundEvidence
 	case "quote_expired":
 		return checkout.ErrQuoteExpired
 	case "offer_changed":
