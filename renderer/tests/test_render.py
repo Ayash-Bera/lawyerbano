@@ -2,6 +2,7 @@ import importlib
 import io
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -49,6 +50,25 @@ def test_actual_invoice_cli(snapshot):
     assert not reader.attachments
     assert not reader.trailer["/Root"].get("/OpenAction")
     assert not reader.pages[0].get("/Annots")
+
+
+@pytest.mark.parametrize("offset,visible", [
+    ("-00:30", "2026-04-02 02:15:30"), ("-00:01", "2026-04-02 01:46:30"),
+    ("+05:30", "2026-04-01 20:15:30"), ("-05:30", "2026-04-02 07:15:30"),
+    ("+00:30", "2026-04-02 01:15:30"),
+])
+def test_metadata_preserves_supplied_instant_and_repeat_bytes(snapshot, offset, visible):
+    snapshot["issued_at"] = "2026-04-01T20:15:30.123456" + offset
+    expected = datetime.fromisoformat(snapshot["issued_at"]).astimezone(timezone.utc).replace(microsecond=0)
+    first = cli(snapshot)
+    reader = pdf(first)
+    assert reader.metadata.creation_date == expected
+    assert reader.metadata.modification_date == expected
+    assert reader.trailer["/ID"][0].original_bytes == snapshot["document_id"].encode()
+    assert visible + " +05:30 (Asia/Kolkata)" in text(reader)
+    second = cli(snapshot)
+    pdf(second)
+    assert first.stdout == second.stdout
 
 
 def test_actual_credit_note_cli(snapshot):

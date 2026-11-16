@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 import platform
 import unicodedata
+from datetime import timezone
 from importlib.metadata import version
 
 from fontTools.ttLib import TTFont
 from jinja2 import Environment, StrictUndefined
 
-from .protocol import MAX_PAGES, MAX_PDF, RenderError, display_time, money
+from .protocol import MAX_PAGES, MAX_PDF, RenderError, display_time, money, parse_time
 
 PACKAGE = Path(__file__).resolve().parent
 os.environ["FONTCONFIG_FILE"] = str(PACKAGE / "fonts.conf")
@@ -138,9 +139,11 @@ def render(snapshot):
     environment = Environment(autoescape=True, undefined=StrictUndefined)
     environment.filters.update(money=money, display_time=display_time, direction=_direction)
     template = environment.from_string((PACKAGE / "assets/finance.html").read_text())
+    # UTC avoids the engine losing a negative zero hour in sub-hour offsets.
+    metadata_time = parse_time(snapshot["issued_at"]).astimezone(timezone.utc)
     html = template.render(
         d=snapshot, title="Invoice" if snapshot["kind"] == "invoice" else "Credit note",
-        metadata_time=snapshot["issued_at"].upper(),
+        metadata_time=metadata_time.isoformat(timespec="seconds").replace("+00:00", "Z"),
     )
     fetcher = TrustedFetcher()
     font_config = FontConfiguration()
