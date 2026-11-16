@@ -8,6 +8,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/entitlements"
+	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,25 @@ func priorCaptureTiming(ctx context.Context, tx pgx.Tx, order, payment string, c
 }
 
 func (s *PaymentStore) Observe(ctx context.Context, id string, observation payments.VerifiedObservation) error {
+	return s.observeRefunds(ctx, id, observation, nil)
+}
+
+func (s *PaymentStore) ObserveRefunds(ctx context.Context, id string, observation payments.VerifiedObservation, details []payments.RefundDetails) error {
+	if err := validateRefundDetails(observation, details); err != nil {
+		return err
+	}
+	return s.observeRefunds(ctx, id, observation, details)
+}
+
+func (s *PaymentStore) observeRefunds(ctx context.Context, id string, observation payments.VerifiedObservation, details []payments.RefundDetails) error {
+	var input any = observation
+	if details != nil {
+		input = map[string]any{"observation": observation, "refund_details": details}
+	}
+	encoded, err := json.Marshal(input)
+	if err != nil || len(encoded) > 96<<10 || len(observation.Refunds) > 100 {
+		return finance.ErrRefundEvidence
+	}
 	before, err := s.LoadForReconciliation(ctx, id)
 	if err != nil {
 		return err
@@ -51,7 +71,7 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 	}
 	securityVerified := s.accounts.CheckHistory(ctx) == nil
 	op := uuid.NewString()
-	_, err = s.critical(ctx, op, "payment_observe", before.Snapshot.Quote.StudentID, id, observation, nil, func(ctx context.Context, tx pgx.Tx) (any, error) {
+	_, err = s.critical(ctx, op, "payment_observe", before.Snapshot.Quote.StudentID, id, input, nil, func(ctx context.Context, tx pgx.Tx) (any, error) {
 		v, err := loadOrder(ctx, tx, id, true)
 		if err != nil {
 			return nil, err
@@ -96,6 +116,10 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 		transition, err := payments.ReducePurchase(quoteDomain(v.Snapshot, hash, id), v.State, observation, decision)
 		if err != nil {
 			return nil, checkout.ErrValidation
+		}
+		refundChanges, err := applyObservedRefunds(ctx, tx, v, op, observation, details, decision.CommitTime, &transition)
+		if err != nil {
+			return nil, err
 		}
 		if transition.FulfillmentRequested {
 			if !securityVerified || !eligible {
@@ -168,7 +192,12 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 		if _, err = tx.Exec(ctx, `INSERT INTO app.audit_events(id,action,resource_id,revision,operation_id,reason) VALUES($1,'payment_observe',$2,$3,$4,'verified provider observation')`, audit, id, v.Order.Revision+1, op); err != nil {
 			return nil, err
 		}
-		return map[string]any{"observation": observation, "quote": v.Snapshot, "snapshot_hash": v.SnapshotHash, "transition": transition, "attempt_review_reasons": attemptReasons, "review_cases": reviewCases, "decision_at": decision.CommitTime, "order_revision": v.Order.Revision + 1, "outbox": effects, "audit_id": audit}, nil
+		result := map[string]any{"observation": observation, "refund_changes": refundChanges, "quote": v.Snapshot, "snapshot_hash": v.SnapshotHash, "transition": transition, "attempt_review_reasons": attemptReasons, "review_cases": reviewCases, "decision_at": decision.CommitTime, "order_revision": v.Order.Revision + 1, "outbox": effects, "audit_id": audit}
+		body, err := json.Marshal(result)
+		if err != nil || len(body) > 224<<10 {
+			return nil, finance.ErrRefundEvidence
+		}
+		return result, nil
 	})
 	return err
 }
