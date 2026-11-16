@@ -13,7 +13,9 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/Ayash-Bera/lawyerbano/internal/leads"
+	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestDisposableDatabase(t *testing.T) {
@@ -25,7 +27,7 @@ func TestDisposableDatabase(t *testing.T) {
 	if !strings.Contains(ownerURL, "127.0.0.1:") || !strings.Contains(ownerURL, "/lawyerbano_test?") {
 		t.Fatal("integration requires the disposable loopback test database")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
@@ -223,6 +225,57 @@ func TestDisposableDatabase(t *testing.T) {
 	if err != nil || !state.Held {
 		t.Fatal("recovery barrier opened without journal")
 	}
+
+	t.Run("transaction timeout survives missing startup parameters", func(t *testing.T) {
+		isolated, err := db.Open(ctx, runtimeURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer isolated.Close()
+		if _, err := isolated.Exec(ctx, "SET statement_timeout=0; SET lock_timeout=0"); err != nil {
+			t.Fatal(err)
+		}
+		blocker, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer blocker.Rollback(context.Background())
+		if _, err := blocker.Exec(ctx, "LOCK TABLE app.courses IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		bounded, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		started := time.Now()
+		_, err = db.NewStore(isolated, []byte(strings.Repeat("x", 32))).Find(bounded, "course-a")
+		var pgErr *pgconn.PgError
+		if time.Since(started) > 8*time.Second || !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+			t.Fatalf("transaction lock budget not enforced: elapsed=%v error=%v", time.Since(started), err)
+		}
+		short, cancelShort := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancelShort()
+		started = time.Now()
+		_, err = db.NewStore(isolated, []byte(strings.Repeat("x", 32))).Find(short, "course-a")
+		if err == nil || time.Since(started) > 2*time.Second {
+			t.Fatalf("caller cancellation ignored: %v", err)
+		}
+	})
+	t.Run("initial migration lock honors cancellation", func(t *testing.T) {
+		lockID, err := database.GenerateAdvisoryLockId("lawyerbano_test", "public", "schema_migrations")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := owner.Exec(ctx, "SELECT pg_advisory_lock($1)", lockID); err != nil {
+			t.Fatal(err)
+		}
+		defer owner.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", lockID)
+		short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		err = db.Migrate(short, ownerURL)
+		if err == nil || time.Since(started) > 2*time.Second {
+			t.Fatalf("initial migration lock ignored cancellation: elapsed=%v err=%v", time.Since(started), err)
+		}
+	})
 	if _, err := owner.Exec(ctx, "UPDATE public.schema_migrations SET dirty=true"); err != nil {
 		t.Fatal(err)
 	}

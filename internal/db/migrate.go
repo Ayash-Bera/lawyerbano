@@ -5,6 +5,8 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"net"
+	"sync"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -18,6 +20,8 @@ import (
 var migrations embed.FS
 
 func Migrate(ctx context.Context, url string) (result error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -27,11 +31,48 @@ func Migrate(ctx context.Context, url string) (result error) {
 	}
 	cfg.ConnectTimeout = 5 * time.Second
 	cfg.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
-	cfg.RuntimeParams["statement_timeout"] = "30000"
-	cfg.RuntimeParams["lock_timeout"] = "20000"
-	instance := stdlib.OpenDB(*cfg)
-	instance.SetMaxOpenConns(2)
-	defer func() { result = errors.Join(result, instance.Close()) }()
+	var mu sync.Mutex
+	var connections []net.Conn
+	var stops []func() bool
+	instance := stdlib.OpenDB(*cfg, stdlib.OptionAfterConnect(func(_ context.Context, conn *pgx.Conn) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		socket := conn.PgConn().Conn()
+		// The migration driver uses background contexts while taking its first lock.
+		stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
+		mu.Lock()
+		connections = append(connections, socket)
+		stops = append(stops, stop)
+		mu.Unlock()
+		setup, cancelSetup := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelSetup()
+		if _, err := conn.Exec(setup, "SET statement_timeout='30s'; SET lock_timeout='20s'"); err != nil {
+			return fmt.Errorf("set migration budgets: %w", err)
+		}
+		var statement, lock string
+		if err := conn.QueryRow(setup, "SELECT current_setting('statement_timeout'),current_setting('lock_timeout')").Scan(&statement, &lock); err != nil {
+			return fmt.Errorf("verify migration budgets: %w", err)
+		}
+		if statement != "30s" || lock != "20s" {
+			return errors.New("migration budgets were not applied")
+		}
+		return nil
+	}))
+	instance.SetMaxOpenConns(1)
+	defer func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, stop := range stops {
+			stop()
+		}
+		for _, socket := range connections {
+			if err := socket.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				result = errors.Join(result, fmt.Errorf("close migration transport: %w", err))
+			}
+		}
+		result = errors.Join(result, instance.Close())
+	}()
 	if err = instance.PingContext(ctx); err != nil {
 		return fmt.Errorf("connect migration database: %w", err)
 	}
