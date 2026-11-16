@@ -39,6 +39,8 @@ env PLAYWRIGHT_BROWSERS_PATH=/tmp/lawyerbano-playwright npm run test:browser
 
 These tests check Chromium at a 390 by 844 viewport, menu focus and navigation, search, and signed-out workspaces. They do not establish real-device Safari or installed PWA behavior. Working captures and test output go to `/tmp`.
 
+The callback recovery browser test is opt-in: set `CALLBACK_BROWSER_PHONE` to a local test contact and optionally `CALLBACK_BROWSER_COURSE` to a published local fixture slug (default `local-contract-law`). It injects one `422 course_slug` response to model withdrawal, verifies the explicit general-enquiry choice, then submits to the real Go API. It creates a local database row; it does not simulate a successful receipt. Without the phone variable, this test is skipped.
+
 The components in `src/components/ui/` are sourced from the official shadcn Base UI registry (`base-nova`, CLI 4.23.0). `shadcn/tailwind.css` is required during builds. Install development dependencies when building; the CLI itself is not imported by application JavaScript. Inter and Playfair Display font files are bundled locally.
 
 The local logo copy comes from the [operator-supplied asset](https://lawyerbano.com/wp-content/uploads/2026/10/cropped-cropped-Lawyerbano-TM-Logo-2-1.png). Asset rights remain part of the publication review.

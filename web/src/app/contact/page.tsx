@@ -28,12 +28,11 @@ async function CallbackAvailability({ courseSlug }: { courseSlug?: string }) {
       );
     }
     return (
-      <>
-        <p className="mb-5 rounded-lg bg-muted p-4 text-sm">
-          Your enquiry is about <strong>{selectedCourse.title}</strong>.
-        </p>
-        <CallbackForm disabled={!enabled} courseSlug={selectedCourse.slug} />
-      </>
+      <CallbackForm
+        disabled={!enabled}
+        courseSlug={selectedCourse.slug}
+        courseTitle={selectedCourse.title}
+      />
     );
   }
   return <CallbackForm disabled={!enabled} />;

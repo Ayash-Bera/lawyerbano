@@ -106,20 +106,24 @@ const policies: Record<
     ],
   },
 };
+function getPolicy(slug: string) {
+  if (!Object.hasOwn(policies, slug)) notFound();
+  return policies[slug];
+}
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
-  return { title: policies[(await params).slug]?.title ?? "Policy" };
+  return { title: getPolicy((await params).slug).title };
 }
 export default async function Page({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }) {
-  const policy = policies[(await params).slug];
-  if (!policy) notFound();
+  const { slug } = await params;
+  const policy = getPolicy(slug);
   return (
     <main id="main-content" className="site-container section-space">
       <PageHeading
@@ -134,6 +138,12 @@ export default async function Page({
             <p className="mt-4 text-sm leading-7 text-muted-foreground">
               {text}
             </p>
+            {((slug === "privacy" && id === "policy-review") ||
+              (slug === "terms" && id === "enrollment-access")) && (
+              <Link href="/policies/recordings" className="text-link mt-4">
+                Class recording information
+              </Link>
+            )}
           </section>
         ))}
       </div>

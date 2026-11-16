@@ -38,14 +38,23 @@ type Values = z.infer<typeof schema>;
 export function CallbackForm({
   client = api,
   courseSlug,
+  courseTitle,
   disabled = false,
 }: {
   client?: typeof api;
   courseSlug?: string;
+  courseTitle?: string;
   disabled?: boolean;
 }) {
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
+  const [unavailableCourse, setUnavailableCourse] = useState<string>();
+  const [generalInsteadOf, setGeneralInsteadOf] = useState<string>();
+  const activeCourseSlug =
+    generalInsteadOf === courseSlug ? undefined : courseSlug;
+  const courseUnavailable = Boolean(
+    activeCourseSlug && unavailableCourse === activeCourseSlug,
+  );
   const {
     register,
     handleSubmit,
@@ -62,6 +71,7 @@ export function CallbackForm({
     },
   });
   async function submit(values: Values) {
+    if (courseUnavailable) return;
     setFailure("");
     try {
       const receipt = await client.requestCallback({
@@ -69,7 +79,7 @@ export function CallbackForm({
         phone: values.phone.replace(/[\s()-]/g, ""),
         ...(values.email.trim() ? { email: values.email.trim() } : {}),
         ...(values.message.trim() ? { message: values.message.trim() } : {}),
-        ...(courseSlug ? { course_slug: courseSlug } : {}),
+        ...(activeCourseSlug ? { course_slug: activeCourseSlug } : {}),
       });
       setReceiptId(receipt.id);
     } catch (error) {
@@ -77,6 +87,14 @@ export function CallbackForm({
         for (const field of ["name", "phone", "email", "message"] as const) {
           if (error.fields?.[field])
             setError(field, { message: error.fields[field] });
+        }
+        if (
+          error.status === 422 &&
+          error.fields?.course_slug &&
+          activeCourseSlug
+        ) {
+          setUnavailableCourse(activeCourseSlug);
+          return;
         }
       }
       setFailure(
@@ -86,25 +104,43 @@ export function CallbackForm({
       );
     }
   }
+  const context = courseSlug ? (
+    <p className="mb-5 rounded-lg bg-muted p-4 text-sm" aria-live="polite">
+      {activeCourseSlug ? (
+        <>
+          {courseUnavailable
+            ? "Unavailable course: "
+            : "Your enquiry is about "}
+          <strong>{courseTitle ?? courseSlug}</strong>.
+        </>
+      ) : (
+        "General enquiry. No course is selected."
+      )}
+    </p>
+  ) : null;
   if (receiptId)
     return (
-      <div
-        role="status"
-        className="rounded-xl border border-[#b4c7b6] bg-[#f0f6ef] p-8"
-      >
-        <CheckCircle2 className="mb-5 size-9 text-[#32613d]" />
-        <h3 className="font-display text-3xl">Your request is received.</h3>
-        <p className="mt-3 leading-7 text-muted-foreground">
-          The LawyerBano team can now contact you about your enquiry. This is a
-          callback request, not a scheduled appointment.
-        </p>
-        <p className="mt-5 break-all text-xs text-muted-foreground">
-          Request reference: {receiptId}
-        </p>
-      </div>
+      <>
+        {context}
+        <div
+          role="status"
+          className="rounded-xl border border-[#b4c7b6] bg-[#f0f6ef] p-8"
+        >
+          <CheckCircle2 className="mb-5 size-9 text-[#32613d]" />
+          <h3 className="font-display text-3xl">Your request is received.</h3>
+          <p className="mt-3 leading-7 text-muted-foreground">
+            The LawyerBano team can now contact you about your enquiry. This is
+            a callback request, not a scheduled appointment.
+          </p>
+          <p className="mt-5 break-all text-xs text-muted-foreground">
+            Request reference: {receiptId}
+          </p>
+        </div>
+      </>
     );
   return (
     <form onSubmit={handleSubmit(submit)} noValidate className="space-y-5">
+      {context}
       {disabled && (
         <p
           role="status"
@@ -118,6 +154,30 @@ export function CallbackForm({
         disabled={disabled || isSubmitting}
         className="space-y-5 disabled:opacity-60"
       >
+        {courseUnavailable && (
+          <div
+            role="alert"
+            className="space-y-4 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm"
+          >
+            <p>
+              This course is unavailable for enquiries. Your details are still
+              here. Choose a general enquiry to continue, then submit your
+              request.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              className="h-auto min-h-11 whitespace-normal"
+              onClick={() => {
+                setGeneralInsteadOf(activeCourseSlug);
+                setUnavailableCourse(undefined);
+                setFailure("");
+              }}
+            >
+              Continue as a general enquiry
+            </Button>
+          </div>
+        )}
         <div className="grid gap-5 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="callback-name">Your name</Label>
@@ -219,6 +279,7 @@ export function CallbackForm({
         )}
         <Button
           type="submit"
+          disabled={courseUnavailable}
           size="lg"
           className="min-h-12 w-full justify-between px-5"
         >
