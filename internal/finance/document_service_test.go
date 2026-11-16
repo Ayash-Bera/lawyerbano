@@ -18,6 +18,7 @@ type documentServiceFixture struct {
 	loads, records, puts                                 int
 	renderErr, storageErr, errorAfterRender, errorRecord error
 	wrongArtifact, wrongRender                           bool
+	cancelRender                                         context.CancelFunc
 }
 
 func (f *documentServiceFixture) LoadDocumentWork(context.Context, string) (DocumentWork, error) {
@@ -36,6 +37,9 @@ func (f *documentServiceFixture) RecordDocumentResult(_ context.Context, id, op 
 	return f.errorRecord
 }
 func (f *documentServiceFixture) Render(context.Context, []byte) (documentrender.Result, error) {
+	if f.cancelRender != nil {
+		f.cancelRender()
+	}
 	b := []byte("%PDF-1.7\nimmutable")
 	v := documentrender.Result{PDF: b, SHA256: sha256.Sum256(b), ImageID: f.work.ImageID, ManifestSHA256: f.work.ManifestSHA256}
 	if f.wrongRender {
@@ -62,7 +66,7 @@ func TestDocumentJobPreservesIdentityAndRefusesInvalidOutput(t *testing.T) {
 	}{
 		{name: "success", puts: 1},
 		{name: "fidelity", code: "E_TEXT_FIDELITY", renderErr: &documentrender.Error{Code: "E_TEXT_FIDELITY", Cause: documentrender.ErrRender}},
-		{name: "cleanup", code: "E_ENVIRONMENT", renderErr: &documentrender.Error{Code: "E_CLEANUP_UNCONFIRMED", Cause: documentrender.ErrUnavailable}},
+		{name: "cleanup", code: "E_CLEANUP_UNCONFIRMED", renderErr: &documentrender.Error{Code: "E_CLEANUP_UNCONFIRMED", Cause: documentrender.ErrUnavailable}},
 		{name: "storage", code: "E_STORAGE", storageErr: ErrArtifactUnavailable, puts: 1},
 		{name: "old bytes", code: "E_ARTIFACT_CONFLICT", storageErr: ErrArtifactConflict, puts: 1},
 		{name: "wrong storage result", code: "E_ARTIFACT_CONFLICT", wrongArtifact: true, puts: 1},
@@ -89,5 +93,27 @@ func TestDocumentJobPreservesIdentityAndRefusesInvalidOutput(t *testing.T) {
 				t.Fatal(f.result)
 			}
 		})
+	}
+}
+
+func TestDocumentCleanupUncertaintySurvivesParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id := uuid.NewString()
+	f := &documentServiceFixture{work: DocumentWork{ID: id, OperationID: uuid.NewString(), ImageID: "sha256:pin", ManifestSHA256: "manifest", Snapshot: []byte(`{"document_id":"` + id + `"}`)}, cancelRender: cancel, renderErr: &documentrender.Error{Code: "E_CLEANUP_UNCONFIRMED", Cause: documentrender.ErrUnavailable}}
+	err := NewDocumentService(f, f, f, f.work.ImageID, f.work.ManifestSHA256).Process(ctx, id)
+	var safe *documentrender.Error
+	if !errors.Is(err, context.Canceled) || !errors.As(err, &safe) || safe.Code != "E_CLEANUP_UNCONFIRMED" || f.records != 0 || f.puts != 0 {
+		t.Fatal(err, f)
+	}
+}
+
+func TestDocumentCleanupUncertaintySurvivesReceiptFailure(t *testing.T) {
+	id := uuid.NewString()
+	f := &documentServiceFixture{work: DocumentWork{ID: id, OperationID: uuid.NewString(), ImageID: "sha256:pin", ManifestSHA256: "manifest", Snapshot: []byte(`{"document_id":"` + id + `"}`)}, errorRecord: identity.ErrForbidden, renderErr: &documentrender.Error{Code: "E_CLEANUP_UNCONFIRMED", Cause: documentrender.ErrUnavailable}}
+	err := NewDocumentService(f, f, f, f.work.ImageID, f.work.ManifestSHA256).Process(context.Background(), id)
+	var safe *documentrender.Error
+	if !errors.Is(err, identity.ErrForbidden) || !errors.As(err, &safe) || safe.Code != "E_CLEANUP_UNCONFIRMED" || f.records != 1 || f.puts != 0 || f.result.ErrorCode != safe.Code {
+		t.Fatal(err, f)
 	}
 }

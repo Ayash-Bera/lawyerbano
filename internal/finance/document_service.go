@@ -41,9 +41,17 @@ func (s *DocumentService) Process(ctx context.Context, id string) error {
 	rendered, err := s.renderer.Render(ctx, bytes.Clone(w.Snapshot))
 	if err != nil {
 		if ctx.Err() != nil {
+			if documentRenderCode(err) == "E_CLEANUP_UNCONFIRMED" {
+				return &documentrender.Error{Code: "E_CLEANUP_UNCONFIRMED", Cause: errors.Join(documentrender.ErrUnavailable, ctx.Err())}
+			}
 			return ctx.Err()
 		}
-		return s.repository.RecordDocumentResult(ctx, id, w.OperationID, DocumentResult{ErrorCode: documentRenderCode(err)})
+		code := documentRenderCode(err)
+		recordErr := s.repository.RecordDocumentResult(ctx, id, w.OperationID, DocumentResult{ErrorCode: code})
+		if recordErr != nil && code == "E_CLEANUP_UNCONFIRMED" {
+			return errors.Join(&documentrender.Error{Code: code, Cause: documentrender.ErrUnavailable}, recordErr)
+		}
+		return recordErr
 	}
 	sum := sha256.Sum256(rendered.PDF)
 	if rendered.ImageID != w.ImageID || rendered.ManifestSHA256 != w.ManifestSHA256 || len(rendered.PDF) == 0 || len(rendered.PDF) > 10<<20 || sum != rendered.SHA256 {
@@ -77,7 +85,7 @@ func documentRenderCode(err error) string {
 	var e *documentrender.Error
 	if errors.As(err, &e) {
 		switch e.Code {
-		case "E_ARGUMENTS", "E_JSON", "E_SCHEMA", "E_INPUT_SIZE", "E_GLYPH", "E_ASSET", "E_ENVIRONMENT", "E_PAGE_LIMIT", "E_OUTPUT_SIZE", "E_RESOURCE", "E_RENDER", "E_TEXT_FIDELITY":
+		case "E_ARGUMENTS", "E_JSON", "E_SCHEMA", "E_INPUT_SIZE", "E_GLYPH", "E_ASSET", "E_ENVIRONMENT", "E_PAGE_LIMIT", "E_OUTPUT_SIZE", "E_RESOURCE", "E_RENDER", "E_TEXT_FIDELITY", "E_CLEANUP_UNCONFIRMED":
 			return e.Code
 		}
 	}

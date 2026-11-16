@@ -43,7 +43,10 @@ func NewArtifacts(c ArtifactConfig, transport http.RoundTripper) (*Artifacts, er
 	if !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(c.AccountID) || c.AccessKeyID == "" || c.SecretAccessKey == "" || !regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`).MatchString(c.Bucket) {
 		return nil, ErrArtifactUnavailable
 	}
-	client := s3.New(s3.Options{Region: "auto", BaseEndpoint: aws.String("https://" + c.AccountID + ".r2.cloudflarestorage.com"), Credentials: credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, ""), HTTPClient: &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, RetryMaxAttempts: 1, RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired})
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	client := s3.New(s3.Options{Region: "auto", BaseEndpoint: aws.String("https://" + c.AccountID + ".r2.cloudflarestorage.com"), Credentials: credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, ""), HTTPClient: &http.Client{Transport: artifactResponseBounds{transport}, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, RetryMaxAttempts: 1, RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired})
 	return &Artifacts{client: client, bucket: c.Bucket}, nil
 }
 func artifactLimit(key string) int64 {
@@ -80,7 +83,7 @@ func (s *Artifacts) Put(ctx context.Context, key string, body []byte) (Artifact,
 	stop()
 	// Read the fixed key even after an ambiguous write; no response alone proves its bytes.
 	if _, err := s.Get(ctx, out); err != nil {
-		return Artifact{}, errors.Join(err, putErr)
+		return Artifact{}, errors.Join(err, artifactCancellation(putErr))
 	}
 	return out, nil
 }
@@ -99,7 +102,7 @@ func (s *Artifacts) Get(ctx context.Context, v Artifact) ([]byte, error) {
 	defer stop()
 	out, err := s.client.GetObject(call, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(v.ObjectKey)})
 	if err != nil {
-		return nil, errors.Join(ErrArtifactUnavailable, err)
+		return nil, safeArtifactError(err)
 	}
 	if out == nil || out.Body == nil {
 		return nil, ErrArtifactUnavailable
@@ -107,7 +110,7 @@ func (s *Artifacts) Get(ctx context.Context, v Artifact) ([]byte, error) {
 	b, readErr := io.ReadAll(io.LimitReader(out.Body, v.Size+1))
 	closeErr := out.Body.Close()
 	if readErr != nil || closeErr != nil {
-		return nil, errors.Join(ErrArtifactUnavailable, readErr, closeErr)
+		return nil, safeArtifactError(errors.Join(readErr, closeErr))
 	}
 	if int64(len(b)) != v.Size {
 		return nil, ErrArtifactConflict
@@ -120,4 +123,48 @@ func (s *Artifacts) Get(ctx context.Context, v Artifact) ([]byte, error) {
 		return nil, err
 	}
 	return b, nil
+}
+
+type artifactResponseBounds struct{ base http.RoundTripper }
+
+func (b artifactResponseBounds) RoundTrip(r *http.Request) (*http.Response, error) {
+	out, err := b.base.RoundTrip(r)
+	if err != nil {
+		if out != nil && out.Body != nil {
+			_ = out.Body.Close()
+		}
+		return nil, safeArtifactError(err)
+	}
+	if out == nil || out.Body == nil {
+		return nil, ErrArtifactUnavailable
+	}
+	limit := int64(64 << 10)
+	if r.Method == http.MethodGet && out.StatusCode >= 200 && out.StatusCode < 300 {
+		limit = 16 << 20
+	}
+	// SDK error deserializers buffer the response before returning control.
+	body, readErr := io.ReadAll(io.LimitReader(out.Body, limit+1))
+	closeErr := out.Body.Close()
+	if err = r.Context().Err(); err != nil {
+		return nil, safeArtifactError(err)
+	}
+	if readErr != nil || closeErr != nil || int64(len(body)) > limit {
+		return nil, safeArtifactError(errors.Join(readErr, closeErr))
+	}
+	out.Body = io.NopCloser(bytes.NewReader(body))
+	out.ContentLength = int64(len(body))
+	return out, nil
+}
+
+func artifactCancellation(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+func safeArtifactError(err error) error {
+	return errors.Join(ErrArtifactUnavailable, artifactCancellation(err))
 }
