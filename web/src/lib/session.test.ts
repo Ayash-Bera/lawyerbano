@@ -121,6 +121,46 @@ it("adopts another tab's fresh session instead of rotating again", async () => {
   });
 });
 
+it.each(["success", "error"])(
+  "keeps the rotated session when a pre-renewal bootstrap returns delayed %s",
+  async (outcome) => {
+    let reads = 0;
+    let finishOld: (response: Response) => void = () => {};
+    const winner = me(13, "winner-csrf");
+    winner.session.expires_at = stamp(15);
+    const mutationTokens: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      if (url.pathname === "/v1/me") {
+        reads++;
+        if (reads === 2)
+          return new Promise<Response>((resolve) => {
+            finishOld = resolve;
+          });
+        return reply(me());
+      }
+      if (url.pathname === "/auth/refresh") return reply(winner);
+      mutationTokens.push(new Headers(init.headers).get("X-CSRF-Token") ?? "");
+      return reply({ idle_expires_at: stamp(30) });
+    });
+    const client = createApiClient("http://localhost:8080");
+    const controller = createSessionController({ client, now: () => now });
+    await controller.bootstrap();
+    const old = controller.bootstrap();
+    await controller.request((csrf) => client.activity(csrf));
+    finishOld(
+      outcome === "success"
+        ? reply(me())
+        : reply({ code: "identity_unavailable", message: "Unavailable" }, 503),
+    );
+    await old;
+    expect(controller.getSnapshot()).toMatchObject({
+      status: "authenticated",
+      me: winner,
+    });
+    expect(mutationTokens).toEqual(["winner-csrf"]);
+  },
+);
+
 it("rereads a stale rotation once without retrying the old refresh", async () => {
   const paths: string[] = [];
   vi.stubGlobal("fetch", async (url: URL) => {
@@ -237,6 +277,89 @@ it("clears private state immediately on logout and fences an older bootstrap res
   resolveOld(reply(me(13)));
   await old;
   expect(controller.getSnapshot()).toEqual({ status: "signed_out" });
+});
+
+it.each(["identity_unavailable", "recovery_unavailable"])(
+  "uses memory CSRF to attempt local logout when the session lookup returns %s",
+  async (code) => {
+    let reads = 0;
+    let locked = false;
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+      if (url.pathname === "/v1/me") {
+        reads++;
+        return reads === 1
+          ? reply(me(13))
+          : reply({ code, message: "Unavailable" }, 503);
+      }
+      expect(locked).toBe(true);
+      posts.push(new Headers(init.headers).get("X-CSRF-Token") ?? "");
+      return reply({ signed_out: true });
+    });
+    const controller = createSessionController({
+      client: createApiClient("http://localhost:8080"),
+      now: () => now,
+      withLock: async (work) => {
+        locked = true;
+        try {
+          return await work();
+        } finally {
+          locked = false;
+        }
+      },
+    });
+    await controller.bootstrap();
+    await controller.logout();
+    expect(posts).toEqual(["first-csrf"]);
+    expect(controller.getSnapshot()).toEqual({ status: "signed_out" });
+  },
+);
+
+it("does not repeat an ambiguous local logout after an unavailable session lookup", async () => {
+  let reads = 0;
+  let posts = 0;
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/v1/me") {
+      reads++;
+      return reads === 1
+        ? reply(me(13))
+        : reply({ code: "identity_unavailable", message: "Unavailable" }, 503);
+    }
+    posts++;
+    throw new TypeError("Logout response lost");
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  await Promise.all([controller.logout(), controller.logout()]);
+  await controller.tick(true);
+  expect(posts).toBe(1);
+  expect(controller.getSnapshot()).toEqual({
+    status: "unavailable",
+    code: "logout_unconfirmed",
+  });
+});
+
+it("does not claim a stale logout revoked the winning session", async () => {
+  let posts = 0;
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/v1/me") return reply(me(13));
+    posts++;
+    return reply({ code: "session_stale", message: "Changed session" }, 401);
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => now,
+  });
+  await controller.bootstrap();
+  await controller.logout();
+  expect(posts).toBe(1);
+  expect(controller.getSnapshot()).toEqual({
+    status: "unavailable",
+    code: "logout_unconfirmed",
+  });
 });
 
 it("rejects an older private response after the account changes", async () => {

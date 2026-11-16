@@ -271,6 +271,70 @@ test("controlled contract: mobile admin stays view-only and logout removes priva
   expect(paths.filter((path) => path === "/auth/logout")).toHaveLength(1);
 });
 
+for (const outcome of ["confirmed", "ambiguous"] as const) {
+  test(`controlled contract: local logout ${outcome} after a provider lookup outage`, async ({
+    page,
+  }) => {
+    const me = sessionFixture();
+    const tokens: string[] = [];
+    await contract(
+      page,
+      () => me,
+      (path, _body, headers) => {
+        if (path === "/auth/logout") {
+          tokens.push(headers["x-csrf-token"]);
+          return outcome === "confirmed"
+            ? { data: { signed_out: true } }
+            : {
+                status: 503,
+                error: {
+                  code: "unavailable",
+                  message: "Unknown logout outcome",
+                },
+              };
+        }
+        return {};
+      },
+    );
+    await page.goto("/account");
+    await expect(
+      page.getByRole("heading", { name: me.account.name, exact: true }),
+    ).toBeVisible();
+    await page.route(`${apiOrigin}/v1/me`, async (route) => {
+      await route.fulfill({
+        status: 503,
+        headers: {
+          "Access-Control-Allow-Origin": "http://127.0.0.1:3104",
+          "Access-Control-Allow-Credentials": "true",
+        },
+        json: {
+          request_id: "controlled-lookup-outage",
+          error: {
+            code: "identity_unavailable",
+            message: "Provider unavailable",
+          },
+        },
+      });
+    });
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(
+      page.getByRole("heading", { name: "Your account comes first." }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: me.account.name, exact: true }),
+    ).toHaveCount(0);
+    if (outcome === "ambiguous")
+      await expect(
+        page.getByText(/We could not confirm sign-out/),
+      ).toBeVisible();
+    else
+      await expect(page.getByText(/We could not confirm sign-out/)).toHaveCount(
+        0,
+      );
+    expect(tokens).toEqual([me.session.csrf_token]);
+  });
+}
+
 test("controlled contract: pending grant needs explicit confirmation and cannot expose reserved actions", async ({
   page,
 }) => {

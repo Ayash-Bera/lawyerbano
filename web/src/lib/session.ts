@@ -30,6 +30,7 @@ export function createSessionController({
 } = {}) {
   let snapshot = initial;
   let epoch = 0;
+  let rotationVersion = 0;
   let boot: Promise<void> | undefined;
   let rotation: Promise<void> | undefined;
   let active: Promise<void> | undefined;
@@ -95,13 +96,16 @@ export function createSessionController({
   }
   function bootstrap() {
     if (ending) return ending;
+    if (rotation) return rotation;
     if (boot) return boot;
     const version = epoch;
+    const tokenVersion = rotationVersion;
     boot = (async () => {
       try {
-        accept(await read(), version);
+        const current = await read();
+        if (tokenVersion === rotationVersion) accept(current, version);
       } catch (error) {
-        failure(error, version);
+        if (tokenVersion === rotationVersion) failure(error, version);
       }
     })().finally(() => {
       boot = undefined;
@@ -117,6 +121,7 @@ export function createSessionController({
       return Promise.resolve();
     }
     const version = epoch;
+    rotationVersion++;
     rotation = withLock(async () => {
       if (version !== epoch) return;
       let current: Me;
@@ -230,6 +235,10 @@ export function createSessionController({
   }
   function logout() {
     if (ending) return ending;
+    const knownCsrf =
+      snapshot.status === "authenticated"
+        ? snapshot.me.session.csrf_token
+        : undefined;
     epoch++;
     const version = epoch;
     set({ status: "signing_out" });
@@ -237,12 +246,27 @@ export function createSessionController({
       await rotation;
       try {
         await withLock(async () => {
-          const current = await read();
-          await client.logout(current.session.csrf_token);
+          let csrf = knownCsrf;
+          try {
+            csrf = (await read()).session.csrf_token;
+          } catch (error) {
+            if (
+              !csrf ||
+              !(error instanceof ApiError) ||
+              (error.status !== 503 && error.code !== "unreachable")
+            )
+              throw error;
+          }
+          await client.logout(csrf);
         });
         if (version === epoch) set({ status: "signed_out" });
       } catch (error) {
-        if (error instanceof ApiError && error.status === 401)
+        if (version !== epoch) return;
+        if (
+          error instanceof ApiError &&
+          error.status === 401 &&
+          ["authentication_required", "session_expired"].includes(error.code)
+        )
           set({ status: "signed_out" });
         else failure(new ApiError("logout_unconfirmed"), version);
       }
