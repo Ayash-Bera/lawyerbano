@@ -56,6 +56,8 @@ const (
 type AccessState struct {
 	EnrollmentState                  entitlements.State
 	AdmissionHeld, AuditedSuspension bool
+	DisputeSuspended                 bool
+	DisputeResumeState               entitlements.State
 	RefundAccess                     RefundAccessDecision
 }
 

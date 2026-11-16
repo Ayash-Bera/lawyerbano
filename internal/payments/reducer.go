@@ -126,7 +126,7 @@ func ReducePurchase(q Quote, prior PurchaseState, observation VerifiedObservatio
 	if prior.Access.EnrollmentState == entitlements.Revoked || prior.Access.EnrollmentState == entitlements.Expired {
 		return review(Revoked)
 	}
-	if prior.Access.AuditedSuspension || prior.Access.EnrollmentState == entitlements.Suspended {
+	if prior.Access.AuditedSuspension || prior.Access.DisputeSuspended || prior.Access.EnrollmentState == entitlements.Suspended {
 		return review(Suspended)
 	}
 	if prior.Access.AdmissionHeld {
