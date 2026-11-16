@@ -80,56 +80,61 @@ func (s *PaymentStore) exportBrowser(ctx context.Context, tx pgx.Tx, session ide
 	return s.accounts.currentActor(ctx, tx, session, false)
 }
 
-func (s *PaymentStore) exportAuthority(ctx context.Context, tx pgx.Tx, id string, scope finance.ExportScope, proof securityHistory) (models.Account, int64, error) {
+type exportSecurityBaseline struct {
+	Revision                       int64
+	Issuer, Subject, PasswordReset string
+}
+
+func (s *PaymentStore) exportAuthority(ctx context.Context, tx pgx.Tx, id string, scope finance.ExportScope, proof securityHistory) (models.Account, exportSecurityBaseline, error) {
+	var baseline exportSecurityBaseline
 	if err := lockAnchors(ctx, tx, false, id); err != nil {
-		return models.Account{}, 0, err
+		return models.Account{}, baseline, err
 	}
 	a, err := currentAccount(ctx, tx, id)
 	if err != nil {
-		return a, 0, err
+		return a, baseline, err
 	}
 	if a.Blocked || !a.EmailVerified || !a.ProfileComplete || (a.Role != "super_admin" && a.Role != "admin" && a.Role != "instructor") {
-		return a, 0, identity.ErrForbidden
+		return a, baseline, identity.ErrForbidden
 	}
-	var revision int64
 	var exists, blocked, pending bool
 	var checked *time.Time
-	err = tx.QueryRow(ctx, `SELECT s.revision,s.exists_at_provider,s.blocked,s.checked_at,(a.security_pending IS NOT NULL) FROM app.accounts a JOIN app.identity_security s ON (s.issuer,s.subject)=(a.provider_issuer,a.provider_subject) WHERE a.id=$1 FOR SHARE OF s`, id).Scan(&revision, &exists, &blocked, &checked, &pending)
+	err = tx.QueryRow(ctx, `SELECT s.revision,s.issuer,s.subject,s.password_reset,s.exists_at_provider,s.blocked,s.checked_at,(a.security_pending IS NOT NULL) FROM app.accounts a JOIN app.identity_security s ON (s.issuer,s.subject)=(a.provider_issuer,a.provider_subject) WHERE a.id=$1 FOR SHARE OF s`, id).Scan(&baseline.Revision, &baseline.Issuer, &baseline.Subject, &baseline.PasswordReset, &exists, &blocked, &checked, &pending)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return a, 0, identity.ErrSecurityUnavailable
+		return a, baseline, identity.ErrSecurityUnavailable
 	}
 	if err != nil {
-		return a, 0, err
+		return a, baseline, err
 	}
 	if pending {
-		return a, 0, identity.ErrRecoveryUnavailable
+		return a, baseline, identity.ErrRecoveryUnavailable
 	}
 	if !exists || blocked {
-		return a, 0, identity.ErrUnauthenticated
+		return a, baseline, identity.ErrUnauthenticated
 	}
 	resource := authorization.Resource{}
 	switch scope.Kind {
 	case "platform":
 		if scope.ID != "" {
-			return a, 0, checkout.ErrValidation
+			return a, baseline, checkout.ErrValidation
 		}
 	case "course":
 		err = tx.QueryRow(ctx, "SELECT id FROM app.courses WHERE id=$1", scope.ID).Scan(&resource.CourseID)
 	case "batch":
 		err = tx.QueryRow(ctx, "SELECT id,course_id FROM app.batches WHERE id=$1", scope.ID).Scan(&resource.BatchID, &resource.CourseID)
 	default:
-		return a, 0, checkout.ErrValidation
+		return a, baseline, checkout.ErrValidation
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return a, 0, checkout.ErrNotFound
+		return a, baseline, checkout.ErrNotFound
 	}
 	if err != nil {
-		return a, 0, err
+		return a, baseline, err
 	}
 	p := authorization.Principal{ID: a.ID, Role: authorization.Role(a.Role), Active: true, Revision: a.Revision}
 	rows, err := tx.Query(ctx, `SELECT g.id,g.granted_by,g.action,g.resource_type,coalesce(g.resource_id::text,''),g.starts_at,g.expires_at,g.revoked_at,o.state,o.result_body FROM app.permission_grants g JOIN app.security_operations o ON o.id=g.id WHERE g.account_id=$1 AND g.action='payments.export' ORDER BY g.id LIMIT 1001`, id)
 	if err != nil {
-		return a, 0, err
+		return a, baseline, err
 	}
 	for rows.Next() {
 		var g grantEvidence
@@ -138,18 +143,18 @@ func (s *PaymentStore) exportAuthority(ctx context.Context, tx pgx.Tx, id string
 		var body []byte
 		if err := rows.Scan(&g.ID, &g.GrantorID, &g.Action, &g.ScopeKind, &g.ScopeID, &g.StartsAt, &g.ExpiresAt, &revoked, &state, &body); err != nil {
 			rows.Close()
-			return a, 0, err
+			return a, baseline, err
 		}
 		g.GranteeID = id
 		var receipt operationResult
 		if state != "confirmed" || json.Unmarshal(body, &receipt) != nil || receipt.Error != "" || receipt.Grant == nil {
 			rows.Close()
-			return a, 0, fmt.Errorf("unconfirmed export grant: %w", identity.ErrRecoveryUnavailable)
+			return a, baseline, fmt.Errorf("unconfirmed export grant: %w", identity.ErrRecoveryUnavailable)
 		}
 		r := receipt.Grant
 		if g.ID != r.ID || g.GrantorID != r.GrantorID || g.GranteeID != r.GranteeID || g.Action != r.Action || g.ScopeKind != r.ScopeKind || g.ScopeID != r.ScopeID || !g.StartsAt.Equal(r.StartsAt) || !sameExportTime(g.ExpiresAt, r.ExpiresAt) {
 			rows.Close()
-			return a, 0, fmt.Errorf("export grant receipt mismatch: %w", identity.ErrRecoveryUnavailable)
+			return a, baseline, fmt.Errorf("export grant receipt mismatch: %w", identity.ErrRecoveryUnavailable)
 		}
 		v := authorization.Grant{Action: authorization.Action(g.Action), Scope: authorization.Scope{Kind: authorization.ScopeKind(g.ScopeKind), ID: g.ScopeID}, GrantorID: g.GrantorID, GranteeID: id, StartsAt: g.StartsAt}
 		if g.ExpiresAt != nil {
@@ -163,33 +168,33 @@ func (s *PaymentStore) exportAuthority(ctx context.Context, tx pgx.Tx, id string
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return a, 0, err
+		return a, baseline, err
 	}
 	if len(p.Grants) > 1000 {
-		return a, 0, identity.ErrRecoveryUnavailable
+		return a, baseline, identity.ErrRecoveryUnavailable
 	}
 	if err := exportSecurityCurrent(ctx, tx, proof); err != nil {
-		return a, 0, fmt.Errorf("export security history changed: %w", err)
+		return a, baseline, fmt.Errorf("export security history changed: %w", err)
 	}
 	var now time.Time
 	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
-		return a, 0, err
+		return a, baseline, err
 	}
 	if checked == nil || checked.After(now) || now.Sub(*checked) >= identity.SecurityFreshness {
-		return a, 0, identity.ErrSecurityUnavailable
+		return a, baseline, identity.ErrSecurityUnavailable
 	}
 	if !authorization.Authorize(p, authorization.ExportPayments, resource, now).Allowed {
-		return a, 0, identity.ErrForbidden
+		return a, baseline, identity.ErrForbidden
 	}
-	return a, revision, nil
+	return a, baseline, nil
 }
 
 func (s *PaymentStore) exportWorkAuthority(ctx context.Context, tx pgx.Tx, v exportCreated, proof securityHistory) error {
-	a, revision, err := s.exportAuthority(ctx, tx, v.ActorID, v.Request.Scope, proof)
+	a, baseline, err := s.exportAuthority(ctx, tx, v.ActorID, v.Request.Scope, proof)
 	if err != nil {
 		return err
 	}
-	if a.Role != v.Role || revision != v.SecurityRevision {
+	if a.Role != v.Role || baseline.Issuer != v.ProviderIssuer || baseline.Subject != v.ProviderSubject || baseline.PasswordReset != v.PasswordReset {
 		return identity.ErrForbidden
 	}
 	return nil
@@ -203,7 +208,7 @@ type exportRecord struct {
 }
 
 func sameExportCreated(a, b exportCreated) bool {
-	return a.ID == b.ID && a.ActorID == b.ActorID && a.Request == b.Request && a.From.Equal(b.From) && a.To.Equal(b.To) && a.Role == b.Role && a.SecurityRevision == b.SecurityRevision && a.CreatedAt.Equal(b.CreatedAt)
+	return a.ID == b.ID && a.ActorID == b.ActorID && a.Request == b.Request && a.From.Equal(b.From) && a.To.Equal(b.To) && a.Role == b.Role && a.SecurityRevision == b.SecurityRevision && a.ProviderIssuer == b.ProviderIssuer && a.ProviderSubject == b.ProviderSubject && a.PasswordReset == b.PasswordReset && a.CreatedAt.Equal(b.CreatedAt)
 }
 
 func loadExport(ctx context.Context, tx pgx.Tx, id string) (exportRecord, error) {
@@ -213,7 +218,7 @@ func loadExport(ctx context.Context, tx pgx.Tx, id string) (exportRecord, error)
 	var state string
 	err := tx.QueryRow(ctx, `SELECT e.id,e.actor_id,e.dataset,e.scope_kind,e.scope_id,
  to_char(e.from_day,'YYYY-MM-DD'),to_char(e.to_day,'YYYY-MM-DD'),e.from_at,e.to_at,
- e.actor_role,e.security_revision,e.created_at,e.status,e.last_operation_id,
+ e.actor_role,e.security_revision,e.provider_issuer,e.provider_subject,e.password_reset_baseline,e.created_at,e.status,e.last_operation_id,
  o.state,o.result_body,l.state,l.result_body
  FROM app.finance_exports e
  JOIN app.financial_operations o ON o.id=e.id AND o.actor_id=e.actor_id AND o.kind='export_request'
@@ -221,7 +226,7 @@ func loadExport(ctx context.Context, tx pgx.Tx, id string) (exportRecord, error)
  JOIN app.financial_operations l ON l.id=e.last_operation_id AND l.actor_id=e.actor_id
   AND ((l.id=e.id AND l.kind='export_request') OR (l.id<>e.id AND l.kind='export_result'))
  JOIN app.finance_operation_resources last_binding ON last_binding.operation_id=l.id AND last_binding.resource_kind='export' AND last_binding.resource_id=e.id
- WHERE e.id=$1`, id).Scan(&c.ID, &c.ActorID, &c.Request.Dataset, &c.Request.Scope.Kind, &c.Request.Scope.ID, &c.Request.From, &c.Request.To, &c.From, &c.To, &c.Role, &c.SecurityRevision, &c.CreatedAt, &v.status, &v.lastID, &state, &body, &v.lastState, &lastBody)
+ WHERE e.id=$1`, id).Scan(&c.ID, &c.ActorID, &c.Request.Dataset, &c.Request.Scope.Kind, &c.Request.Scope.ID, &c.Request.From, &c.Request.To, &c.From, &c.To, &c.Role, &c.SecurityRevision, &c.ProviderIssuer, &c.ProviderSubject, &c.PasswordReset, &c.CreatedAt, &v.status, &v.lastID, &state, &body, &v.lastState, &lastBody)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, checkout.ErrNotFound
 	}
