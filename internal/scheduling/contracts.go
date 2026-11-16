@@ -166,6 +166,7 @@ type Reservation struct {
 
 type Work struct {
 	OperationID             string
+	MutationOperationID     string
 	ClassID                 string
 	ClassRevision           uint64
 	Kind                    string
@@ -178,6 +179,7 @@ type Work struct {
 	ProviderMeetingID       string
 	CorrelationID           string
 	Dispatched              bool
+	Reconciliation          bool
 	ProviderInstructorEmail string
 	ProviderSubstituteEmail string
 	EffectiveFrom           time.Time
