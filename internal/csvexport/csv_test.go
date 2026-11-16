@@ -51,6 +51,33 @@ func TestWriteProtectsUntrustedHeadersAndText(t *testing.T) {
 	}
 }
 
+func TestWriteProtectsBOMAndFullWidthFormulaPrefixes(t *testing.T) {
+	for _, marker := range []string{"=", "+", "-", "@", "＝", "＋", "－", "＠"} {
+		for _, prefix := range []string{"", "\ufeff", "\u2003\u00a0", "\ufeff\u2003", "\u2003\ufeff"} {
+			value := prefix + marker + "1"
+			t.Run(value, func(t *testing.T) {
+				var out bytes.Buffer
+				result, err := Write(context.Background(), &out, []string{value}, rows([]Cell{{Text, value}}), limits())
+				wantRecord := "'" + value + "\n"
+				if err != nil || result.Rows != 1 || result.Bytes != int64(out.Len()) || out.String() != wantRecord+wantRecord {
+					t.Fatalf("raw output=%q result=%+v err=%v want=%q", out.String(), result, err, wantRecord+wantRecord)
+				}
+			})
+		}
+	}
+	for _, value := range []string{"\ufeffsafe", "\u2003\ufeffsafe", "text＝1", "safe\ufeff=1", "\ufeff"} {
+		var out bytes.Buffer
+		_, err := Write(context.Background(), &out, []string{value}, rows([]Cell{{Text, value}}), limits())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := csv.NewReader(&out).ReadAll()
+		if err != nil || !reflect.DeepEqual(got, [][]string{{value}, {value}}) {
+			t.Fatalf("benign=%q output=%q err=%v", value, got, err)
+		}
+	}
+}
+
 func TestWritePreservesCanonicalIntegerExtremes(t *testing.T) {
 	for _, value := range []string{"0", "1", "-1", "9223372036854775807", "-9223372036854775808"} {
 		var out bytes.Buffer

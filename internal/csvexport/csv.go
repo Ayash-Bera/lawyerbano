@@ -157,13 +157,17 @@ func encodeRecord(cells []Cell, limits Limits) ([]byte, error) {
 
 func protectText(value string) string {
 	for _, r := range value {
+		// Spreadsheet import can consume a leading BOM before interpreting the cell.
+		if r == '\ufeff' {
+			continue
+		}
 		if unicode.IsSpace(r) {
 			if r == '\t' || r == '\r' || r == '\n' {
 				return "'" + value
 			}
 			continue
 		}
-		if r == '=' || r == '+' || r == '-' || r == '@' {
+		if r == '=' || r == '+' || r == '-' || r == '@' || r == '＝' || r == '＋' || r == '－' || r == '＠' {
 			return "'" + value
 		}
 		break
