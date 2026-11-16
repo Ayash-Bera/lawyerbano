@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/entitlements"
@@ -81,7 +80,15 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 		if err != nil {
 			return nil, err
 		}
-		decision.CommitTime = time.Now().UTC().Truncate(time.Microsecond)
+		var eligible bool
+		err = tx.QueryRow(ctx, `SELECT NOT a.blocked AND a.role='student' AND a.email_verified AND a.name<>'' AND a.phone<>'' AND a.security_pending IS NULL AND s.exists_at_provider AND NOT s.blocked AND s.checked_at<=clock_timestamp() AND s.checked_at>clock_timestamp()-interval '5 minutes' AND NOT EXISTS(SELECT 1 FROM app.security_operations WHERE state<>'confirmed') FROM app.accounts a JOIN app.identity_security s ON s.issuer=a.provider_issuer AND s.subject=a.provider_subject WHERE a.id=$1`, v.Order.Quote.StudentID).Scan(&eligible)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if err = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&decision.CommitTime); err != nil {
+			return nil, err
+		}
+		decision.CommitTime = decision.CommitTime.UTC()
 		hash, err := hex.DecodeString(v.SnapshotHash)
 		if err != nil {
 			return nil, checkout.ErrRecovery
@@ -91,11 +98,6 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 			return nil, checkout.ErrValidation
 		}
 		if transition.FulfillmentRequested {
-			var eligible bool
-			err = tx.QueryRow(ctx, `SELECT NOT a.blocked AND a.role='student' AND a.email_verified AND a.name<>'' AND a.phone<>'' AND a.security_pending IS NULL AND s.exists_at_provider AND NOT s.blocked AND s.checked_at<=clock_timestamp() AND s.checked_at>clock_timestamp()-interval '5 minutes' AND NOT EXISTS(SELECT 1 FROM app.security_operations WHERE state<>'confirmed') FROM app.accounts a JOIN app.identity_security s ON s.issuer=a.provider_issuer AND s.subject=a.provider_subject WHERE a.id=$1`, v.Order.Quote.StudentID).Scan(&eligible)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return nil, err
-			}
 			if !securityVerified || !eligible {
 				transition.FulfillmentRequested = false
 				transition.Access.EnrollmentState = entitlements.PendingAdmission
@@ -111,12 +113,17 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 		if err != nil {
 			return nil, err
 		}
+		if _, err = tx.Exec(ctx, `INSERT INTO app.payment_observations(id,order_id,payment_id,merchant_context,observation) VALUES($1,$2,$3,$4,$5)`, op, id, observation.Payment.ID, s.options.MerchantContext, observationBytes); err != nil {
+			return nil, err
+		}
+		attemptReasons := transition.ReviewReasons
+		reviewCases, err := paymentReviews(ctx, tx, v, op, observation, decision, &transition)
+		if err != nil {
+			return nil, err
+		}
 		reasons := transition.ReviewReasons
 		if reasons == nil {
 			reasons = []payments.ReviewReason{}
-		}
-		if _, err = tx.Exec(ctx, `INSERT INTO app.payment_observations(id,order_id,payment_id,merchant_context,observation) VALUES($1,$2,$3,$4,$5)`, op, id, observation.Payment.ID, s.options.MerchantContext, observationBytes); err != nil {
-			return nil, err
 		}
 		status := observation.Payment.Status
 		if state.Financial.Captured {
@@ -167,7 +174,7 @@ func (s *PaymentStore) Observe(ctx context.Context, id string, observation payme
 		if _, err = tx.Exec(ctx, `INSERT INTO app.audit_events(id,action,resource_id,revision,operation_id,reason) VALUES($1,'payment_observe',$2,$3,$4,'verified provider observation')`, audit, id, v.Order.Revision+1, op); err != nil {
 			return nil, err
 		}
-		return map[string]any{"observation": observation, "quote": v.Snapshot, "snapshot_hash": v.SnapshotHash, "transition": transition, "order_revision": v.Order.Revision + 1, "outbox": effects, "audit_id": audit}, nil
+		return map[string]any{"observation": observation, "quote": v.Snapshot, "snapshot_hash": v.SnapshotHash, "transition": transition, "attempt_review_reasons": attemptReasons, "review_cases": reviewCases, "decision_at": decision.CommitTime, "order_revision": v.Order.Revision + 1, "outbox": effects, "audit_id": audit}, nil
 	})
 	return err
 }

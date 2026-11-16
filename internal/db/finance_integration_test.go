@@ -168,7 +168,7 @@ func newFinanceFixture(t *testing.T) financeFixture {
 	t.Cleanup(func() {
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, e := owner.Exec(c, "TRUNCATE app.courses,app.accounts,app.identity_security,app.security_operations,app.financial_operations CASCADE; UPDATE app.recovery_barrier SET held=true,epoch=1; UPDATE app.financial_guard SET revision=1")
+		_, e := owner.Exec(c, "TRUNCATE app.courses,app.accounts,app.identity_security,app.security_operations,app.financial_operations,app.payment_events,pgmq.q_lawyerbano_jobs,pgmq.a_lawyerbano_jobs CASCADE; UPDATE app.recovery_barrier SET held=true,epoch=1; UPDATE app.financial_guard SET revision=1")
 		if e != nil {
 			t.Error(e)
 		}
