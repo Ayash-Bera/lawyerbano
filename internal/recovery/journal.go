@@ -63,7 +63,7 @@ func (j *ObjectJournal) Verify(parent context.Context, epoch int64, records []Ev
 		if json.Unmarshal(r.Body, &header) != nil || header.Epoch != epoch {
 			return ErrHeld
 		}
-		key := "security/v1/" + r.OperationID + "/" + r.Stage + ".json"
+		key := j.prefix + r.OperationID + "/" + r.Stage + ".json"
 		encoded, err := json.Marshal(r)
 		if err != nil {
 			return ErrHeld
@@ -75,7 +75,7 @@ func (j *ObjectJournal) Verify(parent context.Context, epoch int64, records []Ev
 	}
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
 	defer cancel()
-	listed, err := j.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(j.bucket), Prefix: aws.String("security/v1/"), MaxKeys: aws.Int32(1000)})
+	listed, err := j.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(j.bucket), Prefix: aws.String(j.prefix), MaxKeys: aws.Int32(1000)})
 	if err != nil {
 		return ErrUnavailable
 	}
@@ -113,6 +113,7 @@ func (j *ObjectJournal) Verify(parent context.Context, epoch int64, records []Ev
 }
 
 type ObjectJournal struct {
+	prefix        string
 	client        objectAPI
 	bucket, keyID string
 	aead          cipher.AEAD
@@ -130,6 +131,15 @@ func NewR2Journal(c R2Config) (*ObjectJournal, error) {
 	client := s3.New(s3.Options{Region: "auto", BaseEndpoint: aws.String("https://" + c.AccountID + ".r2.cloudflarestorage.com"), Credentials: credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, ""), HTTPClient: &http.Client{Timeout: 8 * time.Second}, RetryMaxAttempts: 1, RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired, ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired})
 	return newObjectJournal(client, c.Bucket, c.KeyID, c.EncryptionKey)
 }
+
+func NewFinancialR2Journal(c R2Config) (*ObjectJournal, error) {
+	j, err := NewR2Journal(c)
+	if err != nil {
+		return nil, err
+	}
+	j.prefix = "finance/v1/"
+	return j, nil
+}
 func newObjectJournal(client objectAPI, bucket, keyID string, key []byte) (*ObjectJournal, error) {
 	if client == nil || !journalName.MatchString(bucket) || !journalName.MatchString(keyID) || len(key) != 32 {
 		return nil, ErrUnavailable
@@ -142,7 +152,7 @@ func newObjectJournal(client objectAPI, bucket, keyID string, key []byte) (*Obje
 	if err != nil {
 		return nil, fmt.Errorf("initialize journal envelope: %w", err)
 	}
-	return &ObjectJournal{client: client, bucket: bucket, keyID: keyID, aead: aead}, nil
+	return &ObjectJournal{client: client, bucket: bucket, keyID: keyID, aead: aead, prefix: "security/v1/"}, nil
 }
 
 func (j *ObjectJournal) Record(parent context.Context, e Evidence) error {
@@ -156,7 +166,7 @@ func (j *ObjectJournal) Record(parent context.Context, e Evidence) error {
 	if err != nil {
 		return fmt.Errorf("encode journal evidence: %w", err)
 	}
-	key := "security/v1/" + e.OperationID + "/" + e.Stage + ".json"
+	key := j.prefix + e.OperationID + "/" + e.Stage + ".json"
 	aad := []byte(j.bucket + "/" + key + "/" + j.keyID)
 	nonce := make([]byte, j.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {

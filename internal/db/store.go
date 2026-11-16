@@ -75,6 +75,29 @@ func (s *Store) Find(ctx context.Context, slug string) (catalog.Course, error) {
 	})
 }
 
+func (s *Store) FindBatch(ctx context.Context, id string) (catalog.BatchOffer, error) {
+	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (catalog.BatchOffer, error) {
+		var c catalog.Course
+		err := tx.QueryRow(ctx, `SELECT c.id,c.slug,c.title FROM app.public_courses c JOIN app.public_batches b ON b.course_id=c.id WHERE b.id=$1`, id).Scan(&c.ID, &c.Slug, &c.Title)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return catalog.BatchOffer{}, catalog.ErrNotFound
+		}
+		if err != nil {
+			return catalog.BatchOffer{}, fmt.Errorf("find batch offer: %w", err)
+		}
+		courses := []catalog.Course{c}
+		if err := s.batches(ctx, tx, courses); err != nil {
+			return catalog.BatchOffer{}, err
+		}
+		for _, b := range courses[0].Batches {
+			if b.ID == id {
+				return catalog.BatchOffer{Course: catalog.CourseSummary{ID: c.ID, Slug: c.Slug, Title: c.Title}, Batch: b}, nil
+			}
+		}
+		return catalog.BatchOffer{}, catalog.ErrNotFound
+	})
+}
+
 func (s *Store) batches(ctx context.Context, tx pgx.Tx, courses []catalog.Course) error {
 	if len(courses) == 0 {
 		return nil

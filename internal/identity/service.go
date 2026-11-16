@@ -339,6 +339,13 @@ func credentialBinding(session Session) string {
 }
 
 func allowedReturnPath(value string) bool {
+	if purchaseReturnPath(value) {
+		return true
+	}
+	if strings.HasPrefix(value, "/account/complete-profile?") {
+		query, err := url.ParseQuery(strings.TrimPrefix(value, "/account/complete-profile?"))
+		return err == nil && len(query) == 1 && len(query["return_to"]) == 1 && purchaseReturnPath(query.Get("return_to"))
+	}
 	if strings.ContainsAny(value, "%?#\\") || path.Clean(value) != value {
 		return false
 	}
@@ -356,4 +363,18 @@ func allowedReturnPath(value string) bool {
 		}
 	}
 	return false
+}
+
+func purchaseReturnPath(value string) bool {
+	var id string
+	switch {
+	case strings.HasPrefix(value, "/checkout?batch="):
+		id = strings.TrimPrefix(value, "/checkout?batch=")
+	case strings.HasPrefix(value, "/orders/"):
+		id = strings.TrimPrefix(value, "/orders/")
+	default:
+		return false
+	}
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed != uuid.Nil && parsed.String() == id
 }

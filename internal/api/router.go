@@ -107,6 +107,29 @@ func New(o Options) http.Handler {
 		}
 		respond(w, r, 200, map[string]any{"course": course})
 	})
+	r.Get("/v1/batches/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := chi.URLParam(r, "id")
+		parsed, err := uuid.Parse(id)
+		if err != nil || parsed == uuid.Nil || parsed.String() != id {
+			failure(w, r, 404, "not_found", "Batch not found.", nil)
+			return
+		}
+		repo, ok := o.Catalog.(catalog.BatchRepository)
+		if !ok {
+			failure(w, r, 503, "unavailable", "Catalogue is unavailable.", nil)
+			return
+		}
+		offer, err := repo.FindBatch(r.Context(), id)
+		if errors.Is(err, catalog.ErrNotFound) {
+			failure(w, r, 404, "not_found", "Batch not found.", nil)
+			return
+		}
+		if err != nil {
+			failure(w, r, 503, "unavailable", "Catalogue is unavailable.", nil)
+			return
+		}
+		respond(w, r, 200, offer)
+	})
 	r.Post("/v1/callback-requests", func(w http.ResponseWriter, r *http.Request) {
 		if !contains(o.Origins, r.Header.Get("Origin")) {
 			failure(w, r, 403, "origin_forbidden", "This origin is not allowed.", nil)

@@ -55,6 +55,19 @@ type Repository interface {
 	Find(context.Context, string) (Course, error)
 }
 
+type CourseSummary struct {
+	ID    string `json:"id"`
+	Slug  string `json:"slug"`
+	Title string `json:"title"`
+}
+type BatchOffer struct {
+	Course CourseSummary `json:"course"`
+	Batch  Batch         `json:"batch"`
+}
+type BatchRepository interface {
+	FindBatch(context.Context, string) (BatchOffer, error)
+}
+
 func DecodeCursor(s string) (string, error) {
 	if s == "" {
 		return "", nil

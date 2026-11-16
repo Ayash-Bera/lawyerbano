@@ -1,0 +1,1 @@
+DROP TABLE app.payment_events,app.purchase_outbox,app.purchase_enrollments,app.payment_observations,app.checkout_orders,app.payment_quotes,app.tax_profile_versions,app.checkout_attempts,app.financial_operations,app.financial_guard;

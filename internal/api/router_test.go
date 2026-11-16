@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,31 @@ import (
 	"strings"
 	"testing"
 )
+
+type batchCatalog struct{}
+
+func (batchCatalog) List(context.Context, catalog.Query) (catalog.Page, error) {
+	return catalog.Page{}, nil
+}
+func (batchCatalog) Find(context.Context, string) (catalog.Course, error) {
+	return catalog.Course{}, catalog.ErrNotFound
+}
+func (batchCatalog) FindBatch(context.Context, string) (catalog.BatchOffer, error) {
+	return catalog.BatchOffer{Course: catalog.CourseSummary{ID: "course", Slug: "law", Title: "Law"}, Batch: catalog.Batch{ID: "a85d9161-56ac-48e4-9928-9092d31dcf9a"}}, nil
+}
+func TestPublicBatchLookup(t *testing.T) {
+	h := New(Options{Catalog: batchCatalog{}})
+	for _, tc := range []struct {
+		path   string
+		status int
+	}{{"a85d9161-56ac-48e4-9928-9092d31dcf9a", 200}, {"A85D9161-56AC-48E4-9928-9092D31DCF9A", 404}, {"00000000-0000-0000-0000-000000000000", 404}} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/batches/"+tc.path, nil))
+		if w.Code != tc.status {
+			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Body.String())
+		}
+	}
+}
 
 func TestPublicMutationBoundaryAndPrivateDenial(t *testing.T) {
 	h := New(Options{Origins: []string{"http://127.0.0.1:3104"}, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)), Ready: func(context.Context) error { return nil }})

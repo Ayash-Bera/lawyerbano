@@ -23,10 +23,36 @@ type memoryObjects struct {
 func (m *memoryObjects) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	out := &s3.ListObjectsV2Output{}
 	for k := range m.objects {
+		if !strings.HasPrefix(k, *in.Prefix) {
+			continue
+		}
 		key := k
 		out.Contents = append(out.Contents, types.Object{Key: &key})
 	}
 	return out, nil
+}
+
+func TestFinancialJournalNamespace(t *testing.T) {
+	m := &memoryObjects{objects: map[string][]byte{}}
+	security := testJournal(t, m)
+	finance := testJournal(t, m)
+	finance.prefix = "finance/v1/"
+	e := Evidence{OperationID: "a85d9161-56ac-48e4-9928-9092d31dcf9a", Stage: "intent", Kind: "quote", Body: []byte(`{"epoch":1}`)}
+	if err := finance.Record(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(*m.last.Key, "finance/v1/") {
+		t.Fatal("financial receipt escaped namespace")
+	}
+	if err := security.Verify(context.Background(), 1, nil); err != nil {
+		t.Fatal("financial receipt polluted security history", err)
+	}
+	if err := finance.Verify(context.Background(), 1, nil); !errors.Is(err, ErrHeld) {
+		t.Fatal("financial rollback accepted", err)
+	}
+	if err := finance.Verify(context.Background(), 1, []Evidence{e}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRetainedJournalRejectsRolledBackLocalHistory(t *testing.T) {

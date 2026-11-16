@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -232,6 +233,20 @@ func TestReturnPaths(t *testing.T) {
 		s, _, _, _ := serviceFixture(t)
 		if _, err := s.Begin(context.Background(), path); err == nil {
 			t.Errorf("unsafe return %q accepted", path)
+		}
+	}
+}
+
+func TestPurchaseReturnPaths(t *testing.T) {
+	id := "a85d9161-56ac-48e4-9928-9092d31dcf9a"
+	for _, value := range []string{"/checkout?batch=" + id, "/orders/" + id, "/account/complete-profile?return_to=%2Fcheckout%3Fbatch%3D" + id, "/account/complete-profile?return_to=%2Forders%2F" + id} {
+		if !allowedReturnPath(value) {
+			t.Errorf("safe purchase return rejected: %s", value)
+		}
+	}
+	for _, value := range []string{"/checkout", "/checkout?batch=" + id + "&price=10", "/checkout?batch=" + id + "&batch=" + id, "/orders/" + strings.ToUpper(id), "/orders/00000000-0000-0000-0000-000000000000", "/orders/" + id + "?token=x", "/account/complete-profile?return_to=%2F%2Fevil.test", "/account/complete-profile?return_to=%252Forders%252F" + id, "/account/complete-profile?return_to=%2Faccount%2Fcomplete-profile"} {
+		if allowedReturnPath(value) {
+			t.Errorf("unsafe purchase return accepted: %s", value)
 		}
 	}
 }
