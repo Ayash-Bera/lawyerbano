@@ -370,6 +370,95 @@ test("controlled contract: super admin assigns and revokes only course or batch 
   });
 });
 
+test("controlled contract: a lost price response stays held through ordinary reload and a missing receipt", async ({
+  page,
+}) => {
+  const course = catalogueFixture();
+  const batch = course.batches[0];
+  let postedKey = "";
+  let posts = 0;
+  let checks = 0;
+  await controlledCatalogue(
+    page,
+    "super_admin",
+    (path, method, body, headers) => {
+      if (path === "/v1/staff/courses/course-local")
+        return { data: { course } };
+      if (path === "/v1/staff/batches/batch-local") return { data: { batch } };
+      if (path.endsWith("/prices") && method === "POST") {
+        posts++;
+        postedKey = headers["idempotency-key"];
+        batch.revision = 5;
+        batch.prices = [
+          {
+            id: "committed-price",
+            batch_id: batch.id,
+            total_paise: Number(body!.total_paise),
+            currency: "INR",
+            tax_inclusive: true,
+            tax_approval_ref: "Controlled review",
+            created_at: "2026-11-16T12:00:00Z",
+          },
+        ];
+        return {
+          status: 503,
+          error: {
+            code: "recovery_unavailable",
+            message: "Controlled lost response after commit",
+          },
+        };
+      }
+      if (path.startsWith("/v1/operations/")) {
+        checks++;
+        expect(path).toBe(`/v1/operations/${postedKey}`);
+        return checks === 1
+          ? {
+              status: 404,
+              error: { code: "not_found", message: "Not yet visible" },
+            }
+          : {
+              data: {
+                operation_id: postedKey,
+                status: "confirmed",
+                resource_type: "price",
+                resource_id: "committed-price",
+                revision: 5,
+              },
+            };
+      }
+    },
+  );
+  await page.goto("/staff/batches/batch-local");
+  const form = page.getByRole("form", { name: "Add price version" });
+  await form.getByLabel("Inclusive price (INR)").fill("1999.99");
+  await form
+    .getByLabel("Reason", { exact: true })
+    .fill("Controlled price change");
+  await form.getByRole("button", { name: "Add price version" }).click();
+  await expect(page.getByText(/Outcome unconfirmed/)).toBeVisible();
+  await expect(page.getByText(`Request reference: ${postedKey}`)).toBeVisible();
+  await page.getByRole("button", { name: "Reload current record" }).click();
+  await expect(page.getByText("Revision 5")).toBeVisible();
+  await expect(
+    form.getByRole("button", { name: "Add price version" }),
+  ).toBeDisabled();
+  expect(posts).toBe(1);
+  expect(checks).toBe(0);
+  await page.getByRole("button", { name: "Check confirmation" }).click();
+  await expect(page.getByText(/Outcome unconfirmed/)).toBeVisible();
+  await expect(
+    form.getByRole("button", { name: "Add price version" }),
+  ).toBeDisabled();
+  expect(posts).toBe(1);
+  await page.getByRole("button", { name: "Check confirmation" }).click();
+  await expect(page.getByText("Change confirmed.")).toBeVisible();
+  await expect(
+    form.getByRole("button", { name: "Add price version" }),
+  ).toBeEnabled();
+  expect(posts).toBe(1);
+  expect(checks).toBe(2);
+});
+
 test("controlled contract: admin has read-only drafts, mobile instructor uses only the assigned endpoint", async ({
   browser,
 }) => {

@@ -71,6 +71,24 @@ test("real catalogue search shows an empty result without invented courses", asy
   await expect(page).toHaveURL(/\/courses$/);
 });
 
+test("the local course preserves a valid empty offer state after publication gating", async ({
+  page,
+  request,
+}) => {
+  const response = await request.get(
+    "http://127.0.0.1:8080/v1/courses/local-contract-law",
+  );
+  expect(response.status()).toBe(200);
+  const body = await response.json();
+  expect(body.data.course.batches).toEqual([]);
+  await page.goto("/courses/local-contract-law");
+  await expect(
+    page.getByRole("heading", { name: "No batch is open for enrollment." }),
+  ).toBeVisible();
+  await expect(page.getByTestId("selected-price")).toHaveCount(0);
+  await expect(page.getByRole("radio")).toHaveCount(0);
+});
+
 test("signed-out workspaces show no paid resources or staff actions", async ({
   page,
 }) => {
@@ -151,7 +169,9 @@ test("withdrawn-course recovery requires an explicit choice before a real callba
   await page
     .getByRole("button", { name: "Request a callback", exact: true })
     .click();
-  await expect(page.getByRole("main").getByRole("alert")).toContainText(/course.*unavailable/i);
+  await expect(page.getByRole("main").getByRole("alert")).toContainText(
+    /course.*unavailable/i,
+  );
   await expect(
     page.getByRole("button", { name: "Request a callback", exact: true }),
   ).toBeDisabled();

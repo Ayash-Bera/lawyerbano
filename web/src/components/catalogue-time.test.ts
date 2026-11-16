@@ -19,7 +19,7 @@ it.each([
 ])("rejects invalid local calendar value %s", (input) => {
   expect(() => indiaTimestamp(input)).toThrow();
 });
-it("rejects reversed sales and class windows", () => {
+it("enforces draft window ordering while deferring sale-after-start to publication", () => {
   const input = {
     title: "Controlled batch",
     starts_at: "2027-12-01T05:30:00Z",
@@ -42,7 +42,7 @@ it("rejects reversed sales and class windows", () => {
       ...input,
       sales_close_at: "2027-12-02T00:00:00Z",
     }).success,
-  ).toBe(false);
+  ).toBe(true);
   expect(
     batchInputSchema.safeParse({ ...input, ends_at: input.starts_at }).success,
   ).toBe(false);

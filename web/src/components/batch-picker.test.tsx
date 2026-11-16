@@ -5,9 +5,11 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BatchPicker } from "./batch-picker";
 import type { Batch } from "@/lib/api";
+import { publicCourseFixture } from "../../tests/catalogue-fixture";
 afterEach(cleanup);
 const batches: Batch[] = [
   {
+    ...publicCourseFixture().batches[0],
     id: "b1",
     title: "Morning batch",
     starts_at: "2027-02-01T05:30:00Z",
@@ -20,6 +22,7 @@ const batches: Batch[] = [
     instructor_names: ["Test instructor"],
   },
   {
+    ...publicCourseFixture().batches[0],
     id: "b2",
     title: "Evening batch",
     starts_at: "2027-03-01T12:30:00Z",

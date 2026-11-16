@@ -19,9 +19,11 @@ export function useCatalogueActions(reload: () => Promise<void>) {
   const [fields, setFields] = useState<Record<string, string>>({});
   const [active, setActive] = useState("");
   const [needsReload, setNeedsReload] = useState(false);
+  const [uncertainKey, setUncertainKey] = useState<string>();
   const attempt = useRef({ body: "", key: "" });
   const inFlight = useRef(false);
-  const busy = working || receipt?.status === "pending" || needsReload;
+  const busy =
+    working || receipt?.status === "pending" || needsReload || !!uncertainKey;
   function report(id: string, failure: unknown) {
     setActive(id);
     setError(failure);
@@ -54,6 +56,7 @@ export function useCatalogueActions(reload: () => Promise<void>) {
     }
   }
   async function confirm(result: CatalogueReceipt) {
+    setUncertainKey(undefined);
     setReceipt(result);
     if (result.status === "confirmed") {
       setNeedsReload(true);
@@ -77,14 +80,20 @@ export function useCatalogueActions(reload: () => Promise<void>) {
     if (attempt.current.body !== body)
       attempt.current = { body, key: crypto.randomUUID() };
     const requestKey = attempt.current.key;
+    let dispatched = false;
+    let outcomeReceived = false;
     try {
-      const result = await controller.request((csrf) =>
-        send(csrf, requestKey, payload),
-      );
+      const result = await controller.request((csrf) => {
+        dispatched = true;
+        return send(csrf, requestKey, payload);
+      });
+      outcomeReceived = true;
       await confirm(result);
     } catch (failure) {
       report(id, failure);
-      if (
+      if (outcomeReceived) {
+        setNeedsReload(true);
+      } else if (
         failure instanceof ApiError &&
         ["revision_conflict", "publication_blocked"].includes(failure.code)
       ) {
@@ -100,31 +109,41 @@ export function useCatalogueActions(reload: () => Promise<void>) {
         failure.code === "invalid_response" ||
         failure.status === 0 ||
         failure.status >= 500
-      )
+      ) {
+        if (dispatched) setUncertainKey(requestKey);
         setNeedsReload(true);
+      }
     } finally {
       inFlight.current = false;
       setWorking(false);
     }
   }
   async function check() {
-    if (!receipt || receipt.status !== "pending" || working || inFlight.current)
-      return;
+    const operationId =
+      uncertainKey ??
+      (receipt?.status === "pending" ? receipt.operation_id : undefined);
+    if (!operationId || working || inFlight.current) return;
     inFlight.current = true;
     setWorking(true);
     setError(undefined);
     try {
       await confirm(
         await controller.request(() =>
-          controller.client.catalogueOperation(receipt.operation_id),
+          controller.client.catalogueOperation(operationId),
         ),
       );
     } catch (failure) {
       report(active, failure);
       if (
         failure instanceof ApiError &&
-        [403, 409, 422].includes(failure.status)
+        failure.status === 409 &&
+        [
+          "revision_conflict",
+          "publication_blocked",
+          "operation_conflict",
+        ].includes(failure.code)
       ) {
+        setUncertainKey(undefined);
         setReceipt(undefined);
         setNeedsReload(true);
         try {
@@ -151,6 +170,7 @@ export function useCatalogueActions(reload: () => Promise<void>) {
     fields,
     active,
     needsReload,
+    uncertainKey,
   };
 }
 export type CatalogueActions = ReturnType<typeof useCatalogueActions>;
@@ -158,6 +178,25 @@ export type CatalogueActions = ReturnType<typeof useCatalogueActions>;
 export function CatalogueFeedback({ actions }: { actions: CatalogueActions }) {
   return (
     <div className="space-y-4">
+      {actions.uncertainKey && (
+        <div className="rounded-lg border border-border bg-secondary/50 p-5">
+          <p role="status" className="text-sm">
+            Outcome unconfirmed. New changes are blocked until this request is
+            resolved. Reloading the record does not resolve this request.
+          </p>
+          <p className="mt-2 break-all text-xs text-muted-foreground">
+            Request reference: {actions.uncertainKey}
+          </p>
+          <Button
+            className="mt-4"
+            variant="outline"
+            disabled={actions.working}
+            onClick={() => void actions.check()}
+          >
+            Check confirmation
+          </Button>
+        </div>
+      )}
       {actions.receipt && (
         <div className="rounded-lg border border-border bg-secondary/50 p-5">
           <p role="status" className="text-sm">
@@ -182,7 +221,12 @@ export function CatalogueFeedback({ actions }: { actions: CatalogueActions }) {
       )}
       {actions.error !== undefined && (
         <div className="space-y-3">
-          {actions.error instanceof z.ZodError ? (
+          {actions.receipt?.status === "confirmed" && actions.needsReload ? (
+            <p role="alert" className="text-sm text-destructive">
+              Change confirmed, but the current record could not be reloaded.
+              Reload it before making another change.
+            </p>
+          ) : actions.error instanceof z.ZodError ? (
             <p role="alert" className="text-sm text-destructive">
               Check the highlighted form fields.
             </p>
@@ -272,13 +316,7 @@ export function MutationForm<T>({
           className="space-y-5 disabled:opacity-70"
         >
           {children}
-          <Field
-            name="reason"
-            label="Reason"
-            required
-            minLength={3}
-            maxLength={500}
-          />
+          <Field name="reason" label="Reason" required codePointLimit={500} />
           <Button type="submit" disabled={disabled || actions.busy}>
             {actions.working && actions.active === id
               ? "Submitting..."
@@ -296,6 +334,7 @@ export function Field({
   help,
   textarea,
   options,
+  codePointLimit,
   ...props
 }: {
   name: string;
@@ -303,6 +342,7 @@ export function Field({
   help?: string;
   textarea?: boolean;
   options?: { value: string; label: string }[];
+  codePointLimit?: number;
 } & React.ComponentProps<"input">) {
   const context = useContext(FormContext);
   const id = `${context.id}-${name}`;
@@ -348,7 +388,7 @@ export function Field({
           aria-describedby={`${id}-help`}
         />
       )}
-      {(help || error) && (
+      {(help || error || codePointLimit) && (
         <p
           id={`${id}-help`}
           className={
@@ -357,7 +397,13 @@ export function Field({
               : "text-xs leading-5 text-muted-foreground"
           }
         >
-          {error || help}
+          {error ||
+            [
+              help,
+              codePointLimit ? `Maximum ${codePointLimit} characters.` : "",
+            ]
+              .filter(Boolean)
+              .join(" ")}
         </p>
       )}
     </div>

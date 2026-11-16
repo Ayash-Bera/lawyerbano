@@ -100,6 +100,22 @@ it("requires a resource identity in a confirmed catalogue receipt", async () => 
     createApiClient("http://localhost:8080").catalogueOperation("confirmed"),
   ).rejects.toMatchObject({ code: "invalid_response" });
 });
+it("does not reconcile a receipt belonging to another operation key", async () => {
+  vi.stubGlobal("fetch", async () =>
+    jsonReply({
+      operation_id: "another-operation",
+      status: "confirmed",
+      resource_type: "price",
+      resource_id: "price",
+      revision: 5,
+    }),
+  );
+  await expect(
+    createApiClient("http://localhost:8080").catalogueOperation(
+      "original-operation",
+    ),
+  ).rejects.toMatchObject({ code: "invalid_response" });
+});
 it("rejects malformed draft data instead of displaying a manufactured empty list", async () => {
   vi.stubGlobal("fetch", async () =>
     jsonReply({

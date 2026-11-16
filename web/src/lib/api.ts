@@ -35,13 +35,13 @@ const batchSchema = z.object({
   tax_inclusive: z.literal(true),
   access_years: z.literal(5),
   instructor_names: z.array(z.string()),
-  price_version_id: z.string().min(1).optional(),
-  policy_version_id: z.string().min(1).optional(),
-  refund_terms: z.string().optional(),
-  schedule_disclosure: z.string().optional(),
-  timezone: z.literal("Asia/Kolkata").optional(),
-  class_attendance_percent: z.literal(45).optional(),
-  certificate_classes_percent: z.literal(45).optional(),
+  price_version_id: z.string().refine((value) => value.trim().length > 0),
+  policy_version_id: z.string().refine((value) => value.trim().length > 0),
+  refund_terms: z.string().refine((value) => value.trim().length > 0),
+  schedule_disclosure: z.string().refine((value) => value.trim().length > 0),
+  timezone: z.literal("Asia/Kolkata"),
+  class_attendance_percent: z.literal(45),
+  certificate_classes_percent: z.literal(45),
 });
 export const courseSchema = z.object({
   id: z.string(),
@@ -342,11 +342,14 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
         mutation("POST", csrf, payload, key),
       );
     },
-    catalogueOperation(id: string) {
-      return request(
+    async catalogueOperation(id: string) {
+      const result = await request(
         `/v1/operations/${encodeURIComponent(id)}`,
         catalogueReceiptSchema,
       );
+      if (result.operation_id !== id)
+        throw new ApiError("invalid_response", 200);
+      return result;
     },
     loginUrl(returnTo?: string, signup = false) {
       const url = endpoint("/auth/login");

@@ -1,4 +1,37 @@
 import type { StaffCourse } from "../src/lib/catalogue-contract";
+import type { Course } from "../src/lib/api";
+
+export function publicCourseFixture(): Course {
+  return {
+    id: "public-course-test",
+    slug: "controlled-public-law",
+    title: "Controlled public contract fixture",
+    summary: "Used only by automated tests.",
+    description: "Explicit test data, never a runtime catalogue fallback.",
+    image_url: "",
+    batches: [
+      {
+        id: "public-batch-test",
+        title: "Controlled offer fixture",
+        starts_at: "2027-12-01T05:30:00Z",
+        ends_at: null,
+        sales_close_at: "2027-11-30T18:30:00Z",
+        price_paise: 123400,
+        currency: "INR",
+        tax_inclusive: true,
+        access_years: 5,
+        instructor_names: ["Controlled instructor"],
+        price_version_id: "price-test",
+        policy_version_id: "policy-test",
+        refund_terms: "Controlled approved refund terms.",
+        schedule_disclosure: "Controlled approved class schedule.",
+        timezone: "Asia/Kolkata",
+        class_attendance_percent: 45,
+        certificate_classes_percent: 45,
+      },
+    ],
+  };
+}
 
 export function catalogueFixture(): StaffCourse {
   return {

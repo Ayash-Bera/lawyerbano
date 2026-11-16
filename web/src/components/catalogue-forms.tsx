@@ -70,7 +70,7 @@ export function CourseForm({
         label="Course title"
         defaultValue={course?.title}
         required
-        maxLength={200}
+        codePointLimit={200}
       />
       <Field
         name="slug"
@@ -86,20 +86,20 @@ export function CourseForm({
         label="Short summary"
         defaultValue={course?.summary}
         textarea
-        maxLength={1000}
+        codePointLimit={1000}
       />
       <Field
         name="description"
         label="Course description"
         defaultValue={course?.description}
         textarea
-        maxLength={20000}
+        codePointLimit={20000}
       />
       <Field
         name="content_approval_ref"
         label="Content approval reference"
         defaultValue={course?.content_approval_ref}
-        maxLength={500}
+        codePointLimit={500}
       />
       {course?.image_url && (
         <p className="text-xs text-muted-foreground">
@@ -169,7 +169,7 @@ export function BatchForm({
         label="Batch title"
         defaultValue={batch?.title}
         required
-        maxLength={200}
+        codePointLimit={200}
       />
       <div className="grid gap-5 sm:grid-cols-2">
         <Field
@@ -205,14 +205,14 @@ export function BatchForm({
         label="Schedule disclosure"
         textarea
         defaultValue={batch?.schedule_disclosure}
-        maxLength={4000}
+        codePointLimit={4000}
         help="Describe the approved class schedule for learners before purchase."
       />
       <Field
         name="schedule_approval_ref"
         label="Schedule approval reference"
         defaultValue={batch?.schedule_approval_ref}
-        maxLength={500}
+        codePointLimit={500}
       />
       {batch && (
         <div className="grid gap-5 sm:grid-cols-2">
@@ -285,12 +285,12 @@ export function PolicyForm({
         label="Refund terms"
         textarea
         required
-        maxLength={20000}
+        codePointLimit={20000}
       />
       <Field
         name="approval_ref"
         label="Policy approval reference"
-        maxLength={500}
+        codePointLimit={500}
       />
     </MutationForm>
   );
@@ -335,7 +335,7 @@ export function PriceForm({
       <Field
         name="tax_approval_ref"
         label="Tax approval reference"
-        maxLength={500}
+        codePointLimit={500}
       />
     </MutationForm>
   );

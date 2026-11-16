@@ -131,12 +131,6 @@ export const batchInputSchema = z
         path: ["sales_close_at"],
         message: "Sales must close after they open.",
       });
-    if (Date.parse(value.sales_close_at) > Date.parse(value.starts_at))
-      ctx.addIssue({
-        code: "custom",
-        path: ["sales_close_at"],
-        message: "Sales must close before the first class starts.",
-      });
   });
 export type CourseInput = z.infer<typeof courseInputSchema>;
 export type BatchInput = z.infer<typeof batchInputSchema>;

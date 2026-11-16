@@ -179,6 +179,79 @@ it("keeps policy history immutable while permitting a new version", async () => 
     screen.queryByRole("button", { name: /Edit policy|Delete policy/ }),
   ).not.toBeInTheDocument();
 });
+
+it("accepts a supplementary-letter title at the code-point limit without browser truncation", async () => {
+  const posts: unknown[] = [];
+  setup(
+    "super_admin",
+    { courseId: "course-local" },
+    catalogueFixture(),
+    (url, init) => {
+      if (
+        url.pathname === "/v1/staff/courses/course-local" &&
+        init.method === "PATCH"
+      ) {
+        posts.push(JSON.parse(String(init.body)));
+        return jsonReply(
+          { operation_id: "unicode-course", status: "pending" },
+          202,
+        );
+      }
+    },
+  );
+  const title = await screen.findByLabelText("Course title");
+  expect(title).not.toHaveAttribute("maxlength");
+  await userEvent.clear(title);
+  await userEvent.type(title, "𐐀".repeat(200));
+  const form = screen.getByRole("form", { name: "Update course" });
+  await userEvent.type(
+    within(form).getByLabelText("Reason"),
+    "Preserve supplementary letters",
+  );
+  await userEvent.click(
+    within(form).getByRole("button", { name: "Update course" }),
+  );
+  await screen.findByText(/Pending confirmation/);
+  expect(posts).toEqual([expect.objectContaining({ title: "𐐀".repeat(200) })]);
+});
+
+it("saves a draft whose sales window blocks publication", async () => {
+  const course = catalogueFixture();
+  course.batches[0].sales_close_at = "2027-12-02T05:30:00Z";
+  course.batches[0].publication_blockers = [
+    { code: "sale_after_start", field: "batch.sales_close_at" },
+  ];
+  const posts: unknown[] = [];
+  setup("super_admin", { batchId: "batch-local" }, course, (url, init) => {
+    if (
+      url.pathname === "/v1/staff/batches/batch-local" &&
+      init.method === "PATCH"
+    ) {
+      posts.push(JSON.parse(String(init.body)));
+      return jsonReply(
+        { operation_id: "draft-update", status: "pending" },
+        202,
+      );
+    }
+  });
+  await screen.findByText("Sales must close before classes start.");
+  expect(screen.getByRole("button", { name: "Publish batch" })).toBeDisabled();
+  const form = screen.getByRole("form", { name: "Update batch" });
+  await userEvent.type(
+    within(form).getByLabelText("Reason"),
+    "Update draft independently",
+  );
+  await userEvent.click(
+    within(form).getByRole("button", { name: "Update batch" }),
+  );
+  await screen.findByText(/Pending confirmation/);
+  expect(posts).toEqual([
+    expect.objectContaining({
+      sales_close_at: "2027-12-02T05:30:00.000Z",
+      expected_revision: 4,
+    }),
+  ]);
+});
 it("checks a pending receipt explicitly and reloads before enabling further writes", async () => {
   let posts = 0;
   let checks = 0;
