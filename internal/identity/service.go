@@ -108,40 +108,51 @@ func (s *Service) Complete(ctx context.Context, state, browserToken, code, provi
 	if err = s.checkSession(saved, tokens.Claims, session.AccessHash); err != nil {
 		return LoginResult{}, err
 	}
+	if err = s.checkSecurityAge(security); err != nil {
+		return LoginResult{}, err
+	}
 	return LoginResult{AccessToken: tokens.AccessToken, Session: saved, ReturnPath: tx.ReturnPath}, nil
 }
 
 func (s *Service) Authenticate(ctx context.Context, rawJWT string) (Authentication, error) {
+	auth, _, err := s.authenticate(ctx, rawJWT)
+	return auth, err
+}
+
+func (s *Service) authenticate(ctx context.Context, rawJWT string) (Authentication, SecuritySnapshot, error) {
 	auth, err := s.local(ctx, rawJWT)
 	if err != nil {
-		return Authentication{}, err
+		return Authentication{}, SecuritySnapshot{}, err
 	}
 	security, err := s.security(ctx, auth.Session.Key)
 	if err != nil {
-		return Authentication{}, err
+		return Authentication{}, SecuritySnapshot{}, err
 	}
 	if !security.Exists || security.Blocked || security.PasswordReset != auth.Session.PasswordResetBaseline {
 		if err = s.repository.RevokeSession(ctx, auth.Session.ID, auth.Session.Generation); err != nil {
-			return Authentication{}, fmt.Errorf("revoke changed provider identity: %w", err)
+			return Authentication{}, SecuritySnapshot{}, fmt.Errorf("revoke changed provider identity: %w", err)
 		}
-		return Authentication{}, ErrUnauthenticated
+		return Authentication{}, SecuritySnapshot{}, ErrUnauthenticated
 	}
 	// A provider lookup can outlive a concurrent local block or rotation.
 	session, err := s.repository.SessionByToken(ctx, sha256.Sum256([]byte(rawJWT)))
 	if err != nil {
-		return Authentication{}, fmt.Errorf("recheck current session: %w", err)
+		return Authentication{}, SecuritySnapshot{}, fmt.Errorf("recheck current session: %w", err)
 	}
 	if session.ID != auth.Session.ID || session.Generation != auth.Session.Generation || session.PasswordResetBaseline != security.PasswordReset {
-		return Authentication{}, ErrSessionStale
+		return Authentication{}, SecuritySnapshot{}, ErrSessionStale
 	}
 	if err = s.checkSession(session, auth.Claims, sha256.Sum256([]byte(rawJWT))); err != nil {
-		return Authentication{}, err
+		return Authentication{}, SecuritySnapshot{}, err
 	}
-	return Authentication{Session: session, Claims: auth.Claims}, nil
+	if err = s.checkSecurityAge(security); err != nil {
+		return Authentication{}, SecuritySnapshot{}, err
+	}
+	return Authentication{Session: session, Claims: auth.Claims}, security, nil
 }
 
 func (s *Service) Refresh(ctx context.Context, rawJWT string, proof Proof) (result LoginResult, err error) {
-	auth, err := s.Authenticate(ctx, rawJWT)
+	auth, security, err := s.authenticate(ctx, rawJWT)
 	if err != nil {
 		return LoginResult{}, err
 	}
@@ -166,9 +177,15 @@ func (s *Service) Refresh(ctx context.Context, rawJWT string, proof Proof) (resu
 		if abortErr := s.repository.AbortRotation(cleanup, claim); abortErr != nil {
 			err = errors.Join(err, fmt.Errorf("invalidate ambiguous rotation: %w", abortErr))
 		}
+		if !errors.Is(err, ErrSessionStale) {
+			err = errors.Join(ErrReauthenticationRequired, err)
+		}
 	}()
 	if claim.ID == "" || claim.Session.ID != auth.Session.ID || claim.Session.Generation != auth.Session.Generation || claim.Session.AccessHash != auth.Session.AccessHash {
 		return LoginResult{}, ErrSessionStale
+	}
+	if err = s.checkSecurityAge(security); err != nil {
+		return LoginResult{}, err
 	}
 	credential, err := s.cipher.Open(claim.Session.RefreshCiphertext, credentialBinding(claim.Session))
 	if err != nil {
@@ -201,12 +218,15 @@ func (s *Service) Refresh(ctx context.Context, rawJWT string, proof Proof) (resu
 	if err = s.checkSession(saved, tokens.Claims, hash); err != nil {
 		return LoginResult{}, err
 	}
+	if err = s.checkSecurityAge(security); err != nil {
+		return LoginResult{}, err
+	}
 	return LoginResult{AccessToken: tokens.AccessToken, Session: saved}, nil
 }
 
 // Activity requires a foreground or verified media signal at the HTTP boundary.
 func (s *Service) Activity(ctx context.Context, rawJWT string, proof Proof) (Authentication, error) {
-	auth, err := s.Authenticate(ctx, rawJWT)
+	auth, security, err := s.authenticate(ctx, rawJWT)
 	if err != nil {
 		return Authentication{}, err
 	}
@@ -218,6 +238,9 @@ func (s *Service) Activity(ctx context.Context, rawJWT string, proof Proof) (Aut
 		return Authentication{}, fmt.Errorf("record session activity: %w", err)
 	}
 	if err = s.checkSession(session, auth.Claims, sha256.Sum256([]byte(rawJWT))); err != nil {
+		return Authentication{}, err
+	}
+	if err = s.checkSecurityAge(security); err != nil {
 		return Authentication{}, err
 	}
 	return Authentication{Session: session, Claims: auth.Claims}, nil
@@ -283,11 +306,18 @@ func (s *Service) security(ctx context.Context, key Key) (SecuritySnapshot, erro
 	if err != nil {
 		return SecuritySnapshot{}, fmt.Errorf("refresh provider security: %w", errors.Join(ErrSecurityUnavailable, err))
 	}
-	age := s.now().Sub(snapshot.CheckedAt)
-	if snapshot.Revision == 0 || snapshot.CheckedAt.IsZero() || age < 0 || age > SecurityFreshness {
-		return SecuritySnapshot{}, ErrSecurityUnavailable
+	if err = s.checkSecurityAge(snapshot); err != nil {
+		return SecuritySnapshot{}, err
 	}
 	return snapshot, nil
+}
+
+func (s *Service) checkSecurityAge(snapshot SecuritySnapshot) error {
+	age := s.now().Sub(snapshot.CheckedAt)
+	if snapshot.Revision == 0 || snapshot.CheckedAt.IsZero() || age < 0 || age > SecurityFreshness {
+		return ErrSecurityUnavailable
+	}
+	return nil
 }
 
 func (s *Service) proof(session Session, proof Proof) error {

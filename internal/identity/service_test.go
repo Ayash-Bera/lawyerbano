@@ -457,3 +457,146 @@ func TestSecurityAgeAndAbsentResetBaseline(t *testing.T) {
 		t.Fatal("absent reset epoch was treated as unknown")
 	}
 }
+
+type delayedRepository struct {
+	Repository
+	read   func()
+	touch  func()
+	begin  func()
+	finish func()
+	create func()
+}
+
+func (r delayedRepository) CreateSession(ctx context.Context, input LoginSession) (Session, error) {
+	session, err := r.Repository.CreateSession(ctx, input)
+	if r.create != nil {
+		r.create()
+	}
+	return session, err
+}
+
+func (r delayedRepository) SessionByToken(ctx context.Context, hash Digest) (Session, error) {
+	session, err := r.Repository.SessionByToken(ctx, hash)
+	if r.read != nil {
+		r.read()
+	}
+	return session, err
+}
+func (r delayedRepository) TouchSession(ctx context.Context, id string, generation uint64, now time.Time) (Session, error) {
+	session, err := r.Repository.TouchSession(ctx, id, generation, now)
+	if r.touch != nil {
+		r.touch()
+	}
+	return session, err
+}
+func (r delayedRepository) BeginRotation(ctx context.Context, id string, generation uint64, hash Digest, now time.Time) (Rotation, error) {
+	claim, err := r.Repository.BeginRotation(ctx, id, generation, hash, now)
+	if r.begin != nil {
+		r.begin()
+	}
+	return claim, err
+}
+func (r delayedRepository) FinishRotation(ctx context.Context, claim Rotation, tokens SessionTokens) (Session, error) {
+	session, err := r.Repository.FinishRotation(ctx, claim, tokens)
+	if r.finish != nil {
+		r.finish()
+	}
+	return session, err
+}
+
+func TestFinalAuthorizationRequiresFreshSnapshot(t *testing.T) {
+	for _, boundary := range []string{"final-read", "activity-write", "rotation-claim", "rotation-finish", "login-create"} {
+		t.Run(boundary, func(t *testing.T) {
+			s, r, p, now := serviceFixture(t)
+			r.snapshot.CheckedAt = now.Add(-5*time.Minute + time.Second)
+			current := now
+			s.now = func() time.Time { return current }
+			delay := func() { current = now.Add(2 * time.Second) }
+			wrapped := delayedRepository{Repository: r}
+			switch boundary {
+			case "final-read":
+				reads := 0
+				wrapped.read = func() {
+					reads++
+					if reads == 2 {
+						delay()
+					}
+				}
+			case "activity-write":
+				wrapped.touch = delay
+			case "rotation-claim":
+				wrapped.begin = delay
+			case "rotation-finish":
+				wrapped.finish = delay
+			case "login-create":
+				wrapped.create = delay
+			}
+			s.repository = wrapped
+			original := p.refresh
+			exchanges := 0
+			p.refresh = func(ctx context.Context, credential string) (Tokens, error) {
+				exchanges++
+				return original(ctx, credential)
+			}
+			var err error
+			switch boundary {
+			case "final-read":
+				_, err = s.Authenticate(context.Background(), "old-access")
+			case "activity-write":
+				_, err = s.Activity(context.Background(), "old-access", Proof{Origin: "https://app.example", CSRF: "csrf"})
+			case "login-create":
+				start, startErr := s.Begin(context.Background(), "/account")
+				if startErr != nil {
+					t.Fatal(startErr)
+				}
+				address, _ := url.Parse(start.URL)
+				var result LoginResult
+				result, err = s.Complete(context.Background(), address.Query().Get("state"), start.BrowserToken, "code", "")
+				if result.AccessToken != "" {
+					t.Fatal("aged snapshot released login credential")
+				}
+			default:
+				var result LoginResult
+				result, err = s.Refresh(context.Background(), "old-access", Proof{Origin: "https://app.example", CSRF: "csrf"})
+				if result.AccessToken != "" {
+					t.Fatal("aged snapshot released credential")
+				}
+			}
+			if !errors.Is(err, ErrSecurityUnavailable) {
+				t.Fatalf("aged provider snapshot authorized at %s: %v", boundary, err)
+			}
+			if boundary == "rotation-claim" && exchanges != 0 {
+				t.Fatal("aged snapshot reached provider exchange")
+			}
+		})
+	}
+}
+
+func TestRefreshErrorRecoveryDependsOnDurableClaim(t *testing.T) {
+	for _, stage := range []string{"pre-claim", "exchange", "finish", "stale-loser"} {
+		t.Run(stage, func(t *testing.T) {
+			s, r, p, _ := serviceFixture(t)
+			switch stage {
+			case "pre-claim":
+				r.securityError = ErrProviderUnavailable
+			case "exchange":
+				p.refresh = func(context.Context, string) (Tokens, error) { return Tokens{}, ErrProviderUnavailable }
+			case "finish":
+				r.finishError = ErrRecoveryUnavailable
+			case "stale-loser":
+				r.finishError = ErrSessionStale
+			}
+			result, err := s.Refresh(context.Background(), "old-access", Proof{Origin: "https://app.example", CSRF: "csrf"})
+			if err == nil || result.AccessToken != "" {
+				t.Fatal("failed refresh released credential")
+			}
+			wantReauthentication := stage == "exchange" || stage == "finish"
+			if errors.Is(err, ErrReauthenticationRequired) != wantReauthentication {
+				t.Fatalf("wrong recovery at %s: %v", stage, err)
+			}
+			if stage == "stale-loser" && !errors.Is(err, ErrSessionStale) {
+				t.Fatal("stale loser priority lost")
+			}
+		})
+	}
+}

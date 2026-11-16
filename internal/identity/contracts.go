@@ -7,17 +7,18 @@ import (
 )
 
 var (
-	ErrInvalidToken          = errors.New("invalid identity token")
-	ErrTransaction           = errors.New("invalid or consumed login transaction")
-	ErrSessionStale          = errors.New("session_stale")
-	ErrUnauthenticated       = errors.New("sign-in required")
-	ErrForbidden             = errors.New("request forbidden")
-	ErrEmailConflict         = errors.New("identity email conflict")
-	ErrPasswordAccountExists = ErrEmailConflict
-	ErrProviderUnavailable   = errors.New("identity provider unavailable")
-	ErrSecurityUnavailable   = errors.New("provider security snapshot unavailable")
-	ErrRecoveryUnavailable   = errors.New("identity recovery barrier unavailable")
-	ErrConfiguration         = errors.New("invalid identity configuration")
+	ErrInvalidToken             = errors.New("invalid identity token")
+	ErrTransaction              = errors.New("invalid or consumed login transaction")
+	ErrSessionStale             = errors.New("session_stale")
+	ErrUnauthenticated          = errors.New("sign-in required")
+	ErrForbidden                = errors.New("request forbidden")
+	ErrEmailConflict            = errors.New("identity email conflict")
+	ErrPasswordAccountExists    = ErrEmailConflict
+	ErrProviderUnavailable      = errors.New("identity provider unavailable")
+	ErrSecurityUnavailable      = errors.New("provider security snapshot unavailable")
+	ErrRecoveryUnavailable      = errors.New("identity recovery barrier unavailable")
+	ErrReauthenticationRequired = errors.New("reauthentication_required")
+	ErrConfiguration            = errors.New("invalid identity configuration")
 )
 
 const (
