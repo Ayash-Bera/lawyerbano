@@ -65,6 +65,10 @@ func ReducePurchase(q Quote, prior PurchaseState, observation VerifiedObservatio
 		result.ReviewReasons = append(result.ReviewReasons, reason)
 		return result, nil
 	}
+	admissionReview := func(reason ReviewReason) (Transition, error) {
+		result.Access.AdmissionHeld = true
+		return review(reason)
+	}
 	if !validQuote(q) {
 		return result, ErrInvalidQuote
 	}
@@ -115,7 +119,7 @@ func ReducePurchase(q Quote, prior PurchaseState, observation VerifiedObservatio
 		return review(RefundsIncomplete)
 	}
 	result.Financial.ProcessedRefundPaise = refundTotal
-	if refundTotal == q.Total.AmountPaise || prior.Access.RefundAccess == RefundRevoke {
+	if refundTotal == q.Total.AmountPaise || (refundTotal > 0 && prior.Access.RefundAccess == RefundRevoke) {
 		result.Access.EnrollmentState = entitlements.Revoked
 		return review(Revoked)
 	}
@@ -136,17 +140,17 @@ func ReducePurchase(q Quote, prior PurchaseState, observation VerifiedObservatio
 		return result, nil
 	}
 	if !decision.Offer.CoursePublished || !decision.Offer.BatchPublished || decision.Offer.Canceled {
-		return review(OfferUnavailable)
+		return admissionReview(OfferUnavailable)
 	}
 	if !decision.Offer.QuotedVersionsValid || decision.Offer.MateriallyChanged {
-		return review(OfferChanged)
+		return admissionReview(OfferChanged)
 	}
 	timing := observation.CaptureTiming
 	if timing.Kind != ServerObserved || timing.Reference == "" || timing.CapturedBy.IsZero() || timing.CapturedBy.Before(q.IssuedAt) {
-		return review(CaptureTimingUnproven)
+		return admissionReview(CaptureTimingUnproven)
 	}
 	if !timing.CapturedBy.Before(q.ExpiresAt) {
-		return review(CaptureAfterCutoff)
+		return admissionReview(CaptureAfterCutoff)
 	}
 	expiry, err := entitlements.AccessExpiresAt(result.Financial.PurchaseConfirmedAt)
 	if err != nil {

@@ -299,3 +299,62 @@ func TestReducePurchaseRejectsInvalidCommitAndFutureEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestReducePurchaseRefundRevokeWaitsForProcessedEvidence(t *testing.T) {
+	for _, status := range []string{"none", "pending", "failed", "processed"} {
+		t.Run(status, func(t *testing.T) {
+			q, s, o, c := purchaseFixture()
+			s.Financial = FinancialState{ProviderOrderID: "order_1", CapturedPaymentID: "pay_1", Captured: true, CapturedTotal: q.Total, PurchaseConfirmedAt: q.IssuedAt}
+			s.Access = AccessState{EnrollmentState: entitlements.Active, RefundAccess: RefundRevoke}
+			if status != "none" {
+				o.Refunds = []ProviderRefund{{ID: "rfnd_1", PaymentID: "pay_1", Status: status, Total: Money{5000, "INR"}}}
+			}
+			want := entitlements.Active
+			if status == "processed" {
+				o.Payment.AmountRefundedPaise = 5000
+				o.ProcessedRefundPaise = 5000
+				want = entitlements.Revoked
+			}
+			got, err := ReducePurchase(q, s, o, c)
+			if err != nil || got.Access.EnrollmentState != want || got.FulfillmentRequested {
+				t.Fatalf("status=%s transition=%+v err=%v", status, got, err)
+			}
+		})
+	}
+}
+
+func TestReducePurchaseAdmissionReviewPersistsUntilAuditedRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Quote, *VerifiedObservation, *DecisionContext)
+	}{
+		{"unknown timing", func(_ *Quote, o *VerifiedObservation, _ *DecisionContext) { o.CaptureTiming = CaptureEvidence{} }},
+		{"capture observed after cutoff", func(q *Quote, o *VerifiedObservation, c *DecisionContext) {
+			o.CaptureTiming.CapturedBy = q.ExpiresAt
+			c.CommitTime = q.ExpiresAt.Add(time.Minute)
+		}},
+		{"material offer change", func(_ *Quote, _ *VerifiedObservation, c *DecisionContext) { c.Offer.MateriallyChanged = true }},
+		{"canceled batch", func(_ *Quote, _ *VerifiedObservation, c *DecisionContext) { c.Offer.Canceled = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, s, o, c := purchaseFixture()
+			tc.mutate(&q, &o, &c)
+			first, err := ReducePurchase(q, s, o, c)
+			if err != nil || !first.Financial.Captured || !first.Access.AdmissionHeld || first.FulfillmentRequested {
+				t.Fatalf("review did not persist hold: %+v %v", first, err)
+			}
+			s = PurchaseState{Financial: first.Financial, Access: first.Access}
+			_, _, o, restored := purchaseFixture()
+			restored.CommitTime = c.CommitTime.Add(time.Minute)
+			second, err := ReducePurchase(q, s, o, restored)
+			if err != nil || second.FulfillmentRequested || !second.Access.AdmissionHeld || second.Financial.PurchaseConfirmedAt != first.Financial.PurchaseConfirmedAt {
+				t.Fatalf("ordinary reconciliation released hold: %+v %v", second, err)
+			}
+			s.Access.AdmissionHeld = false
+			approved, err := ReducePurchase(q, s, o, restored)
+			if err != nil || !approved.FulfillmentRequested || approved.Access.EnrollmentState != entitlements.Active || approved.Financial.PurchaseConfirmedAt != first.Financial.PurchaseConfirmedAt {
+				t.Fatalf("approved release changed term or stayed held: %+v %v", approved, err)
+			}
+		})
+	}
+}
