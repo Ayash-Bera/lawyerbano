@@ -23,13 +23,19 @@ type learningProof struct {
 
 func (s *LiveStore) learningProof(ctx context.Context) (learningProof, error) {
 	var p learningProof
-	if s == nil || s.payments == nil || s.pool == nil {
+	if s == nil || s.payments == nil || s.pool == nil || s.payments.journal == nil || s.payments.accounts == nil {
 		return p, live.ErrRecovery
 	}
 	var err error
 	p.Security, err = s.securityProof(ctx)
 	if err == nil {
-		p.Finance, err = s.payments.verifiedHistory(ctx)
+		p.Finance, err = s.payments.history(ctx)
+		if err == nil {
+			err = s.payments.journal.Verify(ctx, p.Finance.Epoch, p.Finance.Records)
+		}
+		if err != nil {
+			err = live.ErrRecovery
+		}
 	}
 	if ctx.Err() != nil {
 		return p, ctx.Err()
@@ -76,14 +82,15 @@ func (s *LiveStore) learningAt(ctx context.Context, tx pgx.Tx, session identity.
 	var state entitlements.State
 	var storedExpiry time.Time
 	var orderChange string
+	var orderStudent, orderBatch, orderMerchant string
 	var published bool
 	err = tx.QueryRow(ctx, `SELECT e.order_id,e.payment_id,e.purchase_confirmed_at,e.access_expires_at,e.state,e.change_operation_id,
  b.course_id,c.published AND b.published AND c.content_approval_ref<>''
  AND (c.change_operation_id IS NULL OR EXISTS(SELECT 1 FROM app.security_operations o WHERE o.id=c.change_operation_id AND o.state='confirmed'))
  AND (b.change_operation_id IS NULL OR EXISTS(SELECT 1 FROM app.security_operations o WHERE o.id=b.change_operation_id AND o.state='confirmed')),
- q.change_operation_id FROM app.purchase_enrollments e JOIN app.batches b ON b.id=e.batch_id
+ q.change_operation_id,q.student_id,q.batch_id,q.merchant_context FROM app.purchase_enrollments e JOIN app.batches b ON b.id=e.batch_id
  JOIN app.courses c ON c.id=b.course_id JOIN app.checkout_orders q ON q.id=e.order_id
- WHERE e.student_id=$1 AND e.batch_id=$2 FOR SHARE OF e,b,c,q`, session.Account.ID, batchID).Scan(&out.OrderID, &out.PaymentID, &out.PurchaseConfirmedAt, &storedExpiry, &state, &out.OperationID, &out.CourseID, &published, &orderChange)
+ WHERE e.student_id=$1 AND e.batch_id=$2 FOR SHARE OF e,b,c,q`, session.Account.ID, batchID).Scan(&out.OrderID, &out.PaymentID, &out.PurchaseConfirmedAt, &storedExpiry, &state, &out.OperationID, &out.CourseID, &published, &orderChange, &orderStudent, &orderBatch, &orderMerchant)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return live.LearningAccess{}, live.ErrNotFound
 	}
@@ -96,10 +103,18 @@ func (s *LiveStore) learningAt(ctx context.Context, tx pgx.Tx, session identity.
 	}
 	expiry, expiryErr := entitlements.AccessExpiresAt(out.PurchaseConfirmedAt)
 	if expiryErr != nil || !storedExpiry.Equal(expiry) || orderChange != out.OperationID || !o.Confirmed || o.Epoch != epoch ||
+		orderStudent != out.AccountID || orderBatch != batchID || orderMerchant != o.Snapshot.MerchantContext ||
 		o.Order.Quote.StudentID != out.AccountID || o.Order.Quote.BatchID != batchID || o.Order.Quote.CourseID != out.CourseID ||
 		!o.State.Financial.Captured || o.State.Financial.CapturedPaymentID != out.PaymentID ||
 		!o.State.Financial.PurchaseConfirmedAt.Equal(out.PurchaseConfirmedAt) || o.State.Access.EnrollmentState != state {
 		return live.LearningAccess{}, live.ErrRecovery
+	}
+	created, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", out.OrderID))
+	if err != nil {
+		return live.LearningAccess{}, err
+	}
+	if err = learningOriginalPurchase(created, o); err != nil {
+		return live.LearningAccess{}, err
 	}
 	op, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", out.OperationID))
 	if err != nil {
@@ -161,7 +176,7 @@ func learningFinanceCurrent(ctx context.Context, tx pgx.Tx, h financialHistory) 
 	return nil
 }
 
-func learningPurchaseReceipt(op financialOperation, order checkout.StoredOrder) error {
+func learningReceiptRequest(op financialOperation, order checkout.StoredOrder) (json.RawMessage, error) {
 	var in struct {
 		Epoch   int64           `json:"epoch"`
 		ID      string          `json:"operation_id"`
@@ -173,11 +188,44 @@ func learningPurchaseReceipt(op financialOperation, order checkout.StoredOrder) 
 	}
 	if op.State != "confirmed" || op.Epoch != order.Epoch || op.OrderID != order.Order.ID || json.Unmarshal(op.Intent, &in) != nil ||
 		in.ID != op.ID || in.Epoch != op.Epoch || in.Kind != op.Kind || in.Actor != op.ActorID || in.Order != op.OrderID {
-		return live.ErrRecovery
+		return nil, live.ErrRecovery
 	}
 	hash := hashBytes(append([]byte(op.Kind+"|"+op.ActorID+"|"+op.OrderID+"|"), in.Request...))
 	if in.Hash != hex.EncodeToString(hash) || !bytes.Equal(hash, op.Hash) {
+		return nil, live.ErrRecovery
+	}
+	return in.Request, nil
+}
+
+func learningOriginalPurchase(op financialOperation, order checkout.StoredOrder) error {
+	request, err := learningReceiptRequest(op, order)
+	var in checkout.CreateRequest
+	if err != nil || op.ID != order.Order.ID || op.Kind != "order_create" || op.ActorID != order.Order.Quote.StudentID ||
+		json.Unmarshal(request, &in) != nil || !in.AcceptTerms || in.QuoteID != order.Order.Quote.ID {
 		return live.ErrRecovery
+	}
+	var result financialResult
+	var data struct {
+		OrderID       string                 `json:"order_id"`
+		Quote         checkout.QuoteSnapshot `json:"quote"`
+		SnapshotHash  string                 `json:"snapshot_hash"`
+		Receipt       string                 `json:"receipt"`
+		AcceptedTerms bool                   `json:"accepted_terms"`
+	}
+	if json.Unmarshal(op.Result, &result) != nil || result.Error != "" || json.Unmarshal(result.Data, &data) != nil ||
+		data.OrderID != order.Order.ID || !data.AcceptedTerms || data.SnapshotHash != order.SnapshotHash || data.Receipt != order.Receipt {
+		return live.ErrRecovery
+	}
+	raw, err := json.Marshal(data.Quote)
+	if err != nil || hex.EncodeToString(hashBytes(raw)) != order.SnapshotHash {
+		return live.ErrRecovery
+	}
+	return nil
+}
+
+func learningPurchaseReceipt(op financialOperation, order checkout.StoredOrder) error {
+	if _, err := learningReceiptRequest(op, order); err != nil {
+		return err
 	}
 	var result financialResult
 	if json.Unmarshal(op.Result, &result) != nil || result.Error != "" {

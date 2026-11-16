@@ -2,12 +2,16 @@ package db_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
+	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/entitlements"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/live"
@@ -42,6 +46,179 @@ func TestDisposableLiveLearningCurrentPurchase(t *testing.T) {
 	}
 	if _, err = s.ResolveLearning(f.ctx, f.session, f.request.BatchID); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatal("hidden resource admitted", err)
+	}
+}
+
+func learningDisputedOrder(t *testing.T, release bool) (financeFixture, identity.Session, checkout.StoredOrder) {
+	t.Helper()
+	f, sa := reportFixture(t)
+	o := f.captured(t)
+	c := reportCollection()
+	c.Disputes[0].PaymentID = "pay_local"
+	c.Disputes[0].Total = payments.Money{AmountPaise: o.Order.Quote.TotalPaise, Currency: "INR"}
+	if err := f.store.RecordReconciliation(f.ctx, requestReport(t, f, sa), c); err != nil {
+		t.Fatal(err)
+	}
+	page, err := f.store.Disputes(f.ctx, sa, 10, "")
+	if err != nil || len(page.Disputes) != 1 {
+		t.Fatal("dispute fixture", err)
+	}
+	if _, err = f.store.ChangeDisputeAccess(f.ctx, sa, page.Disputes[0].ID, uuid.NewString(), finance.DisputeAccessRequest{ExpectedRevision: 1, Decision: "suspend", Reason: "Local entitlement review"}); err != nil {
+		t.Fatal(err)
+	}
+	if release {
+		if _, err = f.store.ChangeDisputeAccess(f.ctx, sa, page.Disputes[0].ID, uuid.NewString(), finance.DisputeAccessRequest{ExpectedRevision: 2, Decision: "release_suspension", Reason: "Local review complete"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f, sa, o
+}
+
+func TestDisposableLiveLearningExactVerifiedFinancialBytes(t *testing.T) {
+	for _, drift := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unchanged", true: "unchanged_stamp_drift"}[drift], func(t *testing.T) {
+			f, _, o := learningDisputedOrder(t, !drift)
+			j := &learningBlockedJournal{EvidenceJournal: f.journal, entered: make(chan struct{}), release: make(chan struct{})}
+			p := db.NewPaymentStore(f.pool, f.accounts, j, db.PaymentOptions{MerchantContext: "acc_test:test"})
+			s := db.NewLiveStore(f.pool, f.accounts, p, nil, db.LiveOptions{})
+			type result struct {
+				access live.LearningAccess
+				err    error
+			}
+			done := make(chan result, 1)
+			go func() { a, e := s.ResolveLearning(f.ctx, f.session, f.request.BatchID); done <- result{a, e} }()
+			select {
+			case <-j.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("verify not reached")
+			}
+			guard, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				close(j.release)
+				t.Fatal(err)
+			}
+			var epoch, revision int64
+			if _, err = guard.Exec(f.ctx, "SET LOCAL lock_timeout='500ms'; SELECT singleton FROM app.security_guard FOR UPDATE; SELECT singleton FROM app.financial_guard FOR UPDATE"); err != nil {
+				close(j.release)
+				t.Fatal("verification held guard", err)
+			}
+			if err = guard.QueryRow(f.ctx, "SELECT epoch,(SELECT revision FROM app.financial_guard WHERE singleton) FROM app.recovery_barrier WHERE singleton").Scan(&epoch, &revision); err != nil {
+				t.Fatal(err)
+			}
+			if drift {
+				var stateBody, resultBody []byte
+				var op string
+				if err = guard.QueryRow(f.ctx, "SELECT c.purchase_state,c.change_operation_id,f.result_body FROM app.checkout_orders c JOIN app.financial_operations f ON f.id=c.change_operation_id WHERE c.id=$1", o.Order.ID).Scan(&stateBody, &op, &resultBody); err != nil {
+					t.Fatal(err)
+				}
+				var state payments.PurchaseState
+				if err = json.Unmarshal(stateBody, &state); err != nil {
+					t.Fatal(err)
+				}
+				state.Access.EnrollmentState = entitlements.Active
+				state.Access.DisputeSuspended = false
+				state.Access.DisputeResumeState = entitlements.Active
+				stateBody, err = json.Marshal(state)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var receipt, data map[string]json.RawMessage
+				if err = json.Unmarshal(resultBody, &receipt); err != nil {
+					t.Fatal(err)
+				}
+				if err = json.Unmarshal(receipt["data"], &data); err != nil {
+					t.Fatal(err)
+				}
+				data["state"] = stateBody
+				receipt["data"], err = json.Marshal(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resultBody, err = json.Marshal(receipt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = guard.Exec(f.ctx, "UPDATE app.financial_operations SET result_body=$2 WHERE id=$1", op, resultBody); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = guard.Exec(f.ctx, "UPDATE app.checkout_orders SET purchase_state=$2 WHERE id=$1", o.Order.ID, stateBody); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = guard.Exec(f.ctx, "UPDATE app.purchase_enrollments SET state='active' WHERE order_id=$1", o.Order.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var afterEpoch, afterRevision int64
+			if err = guard.QueryRow(f.ctx, "SELECT epoch,(SELECT revision FROM app.financial_guard WHERE singleton) FROM app.recovery_barrier WHERE singleton").Scan(&afterEpoch, &afterRevision); err != nil || epoch != afterEpoch || revision != afterRevision {
+				t.Fatal("fixture changed proof stamp", err)
+			}
+			if err = guard.Commit(f.ctx); err != nil {
+				close(j.release)
+				t.Fatal(err)
+			}
+			close(j.release)
+			out := <-done
+			if drift {
+				if !errors.Is(out.err, live.ErrRecovery) || out.access.OrderID != "" {
+					t.Fatal("unverified changed bytes admitted", out.err)
+				}
+			} else if out.err != nil || out.access.OrderID != o.Order.ID {
+				t.Fatal("unchanged evidence denied", out.err)
+			}
+		})
+	}
+}
+
+func TestDisposableLiveLearningOriginalQuoteAfterDispute(t *testing.T) {
+	f, sa, o := learningDisputedOrder(t, true)
+	s := db.NewLiveStore(f.pool, f.accounts, f.store, nil, db.LiveOptions{})
+	before, err := s.ResolveLearning(f.ctx, f.session, f.request.BatchID)
+	if err != nil {
+		t.Fatal("original binding", err)
+	}
+	batch := uuid.NewString()
+	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,published,schedule_disclosure,schedule_approval_ref,policy_version_id) SELECT $1,course_id,'Unpaid second batch',starts_at,sales_open_at,sales_close_at,true,schedule_disclosure,schedule_approval_ref,policy_version_id FROM app.batches WHERE id=$2`, batch, f.request.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	price, err := f.accounts.CatalogueChange(f.ctx, sa, catalog.Change{OperationID: uuid.NewString(), Kind: "price_create", BatchID: batch, ExpectedRevision: 1, Reason: "Local second batch price", Price: catalog.PriceVersion{TotalPaise: 11800, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "local-test"}})
+	if err != nil {
+		t.Fatal("confirmed price", err)
+	}
+	if _, err = f.owner.Exec(f.ctx, "UPDATE app.batches SET price_version_id=$2 WHERE id=$1", batch, price.ResourceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.tax_profile_versions(id,price_version_id,approval_ref,applicability_ref,total_paise,base_paise,total_tax_paise,components) SELECT $1,$2,approval_ref,applicability_ref,total_paise,base_paise,total_tax_paise,components FROM app.tax_profile_versions WHERE price_version_id=$3`, uuid.NewString(), price.ResourceID, f.request.PriceVersionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.instructor_assignments(id,course_id,batch_id,account_id,grantor_id,starts_at,operation_id) SELECT $1,course_id,$2,account_id,grantor_id,starts_at,operation_id FROM app.instructor_assignments WHERE batch_id=$3 LIMIT 1`, uuid.NewString(), batch, f.request.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	quote, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), checkout.QuoteRequest{BatchID: batch, PriceVersionID: price.ResourceID, PolicyVersionID: f.request.PolicyVersionID})
+	if err != nil {
+		t.Fatal("valid unpaid quote", err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "UPDATE app.checkout_orders SET quote_id=$2,batch_id=$3 WHERE id=$1", o.Order.ID, quote.ID, batch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "UPDATE app.purchase_enrollments SET batch_id=$2 WHERE order_id=$1", o.Order.ID, batch); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.CheckHistory(f.ctx); err != nil {
+		t.Fatal("pointer change altered independent journal", err)
+	}
+	out, err := s.ResolveLearning(f.ctx, f.session, batch)
+	if !errors.Is(err, live.ErrRecovery) || out.OrderID != "" {
+		t.Fatal("unpaid quote transplant admitted", err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "UPDATE app.checkout_orders SET quote_id=$2,batch_id=$3 WHERE id=$1", o.Order.ID, o.Order.Quote.ID, f.request.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.pool.Exec(f.ctx, "UPDATE app.purchase_enrollments SET batch_id=$2 WHERE order_id=$1", o.Order.ID, f.request.BatchID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.ResolveLearning(f.ctx, f.session, f.request.BatchID)
+	if err != nil || !after.PurchaseConfirmedAt.Equal(before.PurchaseConfirmedAt) || !after.ExpiresAt.Equal(before.ExpiresAt) {
+		t.Fatal("original restored binding", err)
 	}
 }
 
