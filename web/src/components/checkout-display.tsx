@@ -22,6 +22,16 @@ export function useQuoteClock(quote: Quote) {
     Date.parse(quote.server_now) + Math.max(0, performance.now() - receivedAt);
 }
 export function PurchaseError({ error }: { error: unknown }) {
+  if (error instanceof ApiError && error.code === "quote_expired")
+    return (
+      <Alert>
+        <AlertTitle>The payment window for this quote has expired.</AlertTitle>
+        <AlertDescription>
+          Check your existing order before taking another step. Quote expiry
+          does not cancel an order already held by the payment provider.
+        </AlertDescription>
+      </Alert>
+    );
   if (error instanceof ApiError && error.code === "operation_conflict")
     return (
       <Alert>

@@ -46,6 +46,7 @@ export function OrderPaymentActions({
   const [error, setError] = useState<unknown>();
   const flight = useRef(false);
   const intent = useRef(false);
+  const intentDeadline = useRef<number | undefined>(undefined);
   const mounted = useRef(true);
   const instance = useRef<CheckoutInstance | undefined>(undefined);
   const seenProofs = useRef(new Set<string>());
@@ -70,6 +71,7 @@ export function OrderPaymentActions({
     return mounted.current && !!captured && captured === currentIdentity();
   }
   async function checkedOrder() {
+    const startedAt = performance.now();
     const [result, operation, cap] = await Promise.all([
       controller.request(() => controller.client.order(order.id)),
       controller.request(() => controller.client.checkoutOperation(order.id)),
@@ -81,12 +83,19 @@ export function OrderPaymentActions({
       operation.status !== "confirmed" ||
       !current.allowed_actions.open_checkout ||
       !current.checkout ||
-      current.quote.student_id !== account?.id ||
-      Date.parse(current.checkout.expires_at) <=
-        Date.parse(current.quote.server_now)
+      current.quote.student_id !== account?.id
     )
       throw new ApiError("checkout_unavailable", 503);
-    return current;
+    // Charge the entire lookup time against the server's remaining window.
+    const deadline =
+      startedAt +
+      Date.parse(current.checkout.expires_at) -
+      Date.parse(current.quote.server_now);
+    assertBefore(deadline);
+    return { order: current, deadline };
+  }
+  function assertBefore(deadline: number) {
+    if (performance.now() >= deadline) throw new ApiError("quote_expired", 409);
   }
   async function verify(
     proofValue: unknown,
@@ -135,8 +144,12 @@ export function OrderPaymentActions({
     flight.current = true;
     setBusy(true);
     try {
-      const prepared = await checkedOrder();
+      assertBefore(intentDeadline.current ?? 0);
+      const checked = await checkedOrder();
+      const prepared = checked.order;
+      const deadline = Math.min(intentDeadline.current ?? 0, checked.deadline);
       if (!stillCurrent(captured) || !intent.current) return;
+      assertBefore(deadline);
       if (!window.Razorpay || !prepared.checkout)
         throw new ApiError("checkout_script_unavailable");
       intent.current = false;
@@ -171,6 +184,8 @@ export function OrderPaymentActions({
         void onCheck();
       });
       instance.current = payment;
+      assertBefore(deadline);
+      if (!stillCurrent(captured)) return;
       payment.open();
       setHeldRevision(prepared.revision);
     } catch (failure) {
@@ -190,8 +205,10 @@ export function OrderPaymentActions({
     setBusy(true);
     setError(undefined);
     try {
-      await checkedOrder();
+      const checked = await checkedOrder();
       if (!stillCurrent(captured)) return;
+      assertBefore(checked.deadline);
+      intentDeadline.current = checked.deadline;
       intent.current = true;
       if (window.Razorpay) {
         flight.current = false;

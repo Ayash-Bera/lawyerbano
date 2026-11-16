@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -33,6 +34,7 @@ vi.mock("next/script", () => ({
 }));
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 function setup(verifyFails = false) {
@@ -82,8 +84,83 @@ function setup(verifyFails = false) {
       />
     </SessionProvider>,
   );
-  return { update, controller, proofPosts: () => proofPosts };
+  return { update, controller, order, proofPosts: () => proofPosts };
 }
+it.each(["activation", "opening", "script", "constructor", "unchanged"])(
+  "checks the monotonic quote deadline before script activation and opening: %s",
+  async (phase) => {
+    let monotonic = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => monotonic);
+    const { controller, order } = setup();
+    order.quote.expires_at = new Date(
+      Date.parse(order.quote.server_now) + 1000,
+    ).toISOString();
+    order.checkout!.expires_at = order.quote.expires_at;
+    const open = vi.fn();
+    const operation = {
+      operation_id: ids.order,
+      status: "confirmed" as const,
+      order_id: ids.order,
+      error_code: null,
+    };
+    let release!: (value: typeof operation) => void;
+    const delay = () =>
+      vi.spyOn(controller.client, "checkoutOperation").mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+    let lookup: ReturnType<typeof delay> | undefined;
+    if (phase === "activation" || phase === "unchanged") lookup = delay();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Open payment" }),
+    );
+    if (lookup) {
+      await waitFor(() => expect(lookup).toHaveBeenCalled());
+      await act(async () => {
+        monotonic = phase === "activation" ? 1500 : 100;
+        release(operation);
+      });
+    }
+    if (phase === "activation") {
+      await screen.findByText(/payment window for this quote has expired/i);
+      expect(screen.queryByTestId("controlled-script")).not.toBeInTheDocument();
+      expect(open).not.toHaveBeenCalled();
+      return;
+    }
+    await screen.findByTestId("controlled-script");
+    vi.stubGlobal(
+      "Razorpay",
+      class {
+        constructor() {
+          if (phase === "constructor") monotonic = 1500;
+        }
+        open = open;
+        on() {}
+        close() {}
+      },
+    );
+    if (phase === "opening") lookup = delay();
+    if (phase === "script") monotonic = 1500;
+    await userEvent.click(
+      screen.getByRole("button", { name: "Load controlled checkout" }),
+    );
+    if (phase === "opening") {
+      await waitFor(() => expect(lookup).toHaveBeenCalled());
+      await act(async () => {
+        monotonic = 1500;
+        release(operation);
+      });
+    }
+    if (phase === "unchanged")
+      await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    else {
+      await screen.findByText(/payment window for this quote has expired/i);
+      expect(open).not.toHaveBeenCalled();
+    }
+  },
+);
 it("loads only on explicit opening and verifies a repeated callback once without claiming admission", async () => {
   const { update, proofPosts } = setup();
   expect(screen.queryByTestId("controlled-script")).not.toBeInTheDocument();

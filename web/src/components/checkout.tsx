@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, ShieldCheck } from "lucide-react";
 import { ApiError } from "@/lib/api";
@@ -192,6 +192,24 @@ function CheckoutFlow({
   const [creationAllowed, setCreationAllowed] = useState(initialAllowed);
   const [attemptHeld, setAttemptHeld] = useState(false);
   const flight = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  function assertOrigin() {
+    const current = controller.getSnapshot();
+    if (
+      !mounted.current ||
+      current.status !== "authenticated" ||
+      current.me.account.id !== account?.id ||
+      current.me.account.role !== account?.role ||
+      current.me.account.revision !== account?.revision
+    )
+      throw new ApiError("stale_view");
+  }
   async function work(action: () => Promise<void>) {
     if (flight.current) return;
     flight.current = true;
@@ -221,11 +239,13 @@ function CheckoutFlow({
       )
         return;
       const current = await controller.client.publicBatch(batchId);
+      assertOrigin();
       const id = crypto.randomUUID();
       setQuoteKey(id);
       try {
-        const result = await controller.request((csrf) =>
-          controller.client.createQuote(
+        const result = await controller.request((csrf) => {
+          assertOrigin();
+          return controller.client.createQuote(
             csrf,
             {
               batch_id: batchId,
@@ -233,8 +253,8 @@ function CheckoutFlow({
               policy_version_id: current.batch.policy_version_id,
             },
             id,
-          ),
-        );
+          );
+        });
         adoptQuote(result.quote);
         setCreation(undefined);
       } catch (failure) {
@@ -260,6 +280,7 @@ function CheckoutFlow({
       const current = await controller.request(() =>
         controller.client.purchaseAttempt(batchId),
       );
+      assertOrigin();
       setCreationAllowed(current.allowed_actions.create_new);
       if (!current.allowed_actions.create_new) {
         if (current.attempt) setCreation(fromAttempt(current.attempt));
@@ -270,9 +291,10 @@ function CheckoutFlow({
       const id = crypto.randomUUID();
       setCreation({ id, status: "submitting" });
       try {
-        const result = await controller.request((csrf) =>
-          controller.client.createCheckout(csrf, quote.id, id),
-        );
+        const result = await controller.request((csrf) => {
+          assertOrigin();
+          return controller.client.createCheckout(csrf, quote.id, id);
+        });
         setCreation({ id, status: result.pending ? "pending" : "confirmed" });
       } catch (failure) {
         const rejected =
@@ -301,6 +323,8 @@ function CheckoutFlow({
   }
   function checkCurrentAttempt() {
     return work(async () => {
+      setCreationAllowed(false);
+      setAttemptHeld(true);
       const current = await controller.request(() =>
         controller.client.purchaseAttempt(batchId),
       );
@@ -434,6 +458,15 @@ function CheckoutFlow({
             </span>
           </AlertDescription>
           <div className="mt-4 flex flex-wrap gap-3">
+            {creation.status === "rejected" && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void checkCurrentAttempt()}
+              >
+                Check existing attempt
+              </Button>
+            )}
             {["uncertain", "pending"].includes(creation.status) && (
               <Button
                 variant="outline"

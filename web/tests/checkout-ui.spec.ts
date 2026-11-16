@@ -15,7 +15,7 @@ async function contract(
     path: string,
     body: unknown,
     headers: Record<string, string>,
-  ) => Reply,
+  ) => Reply | Promise<Reply>,
 ) {
   await page.route(`${apiOrigin}/**`, async (route) => {
     const request = route.request();
@@ -41,7 +41,7 @@ async function contract(
               callbacks: true,
             },
           }
-        : handle(
+        : await handle(
             path,
             request.postData() ? request.postDataJSON() : undefined,
             request.headers(),
@@ -78,6 +78,136 @@ test("real API keeps unconfigured checkout behind account and capability gates",
   expect(scripts).toBe(0);
   await page.screenshot({
     path: "/tmp/lawyerbano-t05-real-unavailable.png",
+    fullPage: true,
+  });
+});
+test("controlled contract: elapsed companion lookup blocks the hosted script at the quote cutoff", async ({
+  page,
+}) => {
+  const me = sessionFixture();
+  me.account.id = ids.student;
+  let scripts = 0;
+  await page.route("https://checkout.razorpay.com/**", async (route) => {
+    scripts++;
+    await route.abort();
+  });
+  await contract(page, async (path) => {
+    if (path === "/v1/me") return { data: me };
+    if (path === "/auth/activity")
+      return { data: { idle_expires_at: me.session.idle_expires_at } };
+    if (path === `/v1/orders/${ids.order}`) {
+      const order = orderFixture();
+      order.quote.expires_at = new Date(
+        Date.parse(order.quote.server_now) + 100,
+      ).toISOString();
+      order.checkout.expires_at = order.quote.expires_at;
+      return { data: { order } };
+    }
+    if (path === `/v1/checkouts/${ids.order}`) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      return {
+        data: {
+          operation_id: ids.order,
+          status: "confirmed",
+          order_id: ids.order,
+          error_code: null,
+        },
+      };
+    }
+    return {
+      status: 503,
+      error: { code: "unavailable", message: "Outside controlled case" },
+    };
+  });
+  await page.goto(`/orders/${ids.order}`);
+  await page.getByRole("button", { name: "Open payment" }).click();
+  await expect(
+    page.getByText("The payment window for this quote has expired."),
+  ).toBeVisible();
+  expect(scripts).toBe(0);
+  await expect(
+    page.getByRole("button", { name: "Refresh order status" }),
+  ).toBeEnabled();
+});
+test("controlled contract: terminal rejection exposes explicit current-attempt recovery without submitting", async ({
+  page,
+}) => {
+  const me = sessionFixture();
+  me.account.id = ids.student;
+  const course = publicCourseFixture();
+  let attempts = 0;
+  let posts = 0;
+  await contract(page, (path, body) => {
+    if (path === "/v1/me") return { data: me };
+    if (path === "/auth/activity")
+      return { data: { idle_expires_at: me.session.idle_expires_at } };
+    if (body) posts++;
+    if (path === `/v1/batches/${ids.batch}`)
+      return {
+        data: {
+          course: {
+            id: ids.course,
+            slug: course.slug,
+              title: "Controlled purchase recovery",
+          },
+          batch: {
+            ...course.batches[0],
+            id: ids.batch,
+            price_version_id: ids.price,
+            policy_version_id: ids.policy,
+          },
+        },
+      };
+    if (path.includes("/purchase-attempts/")) {
+      attempts++;
+      return {
+        data: {
+          attempt: {
+            operation_id: ids.order,
+            status: attempts === 1 ? "pending" : "rejected",
+            order_id: null,
+            error_code: attempts === 1 ? null : "quote_expired",
+          },
+          allowed_actions: { create_new: attempts > 1 },
+          review_reasons: [],
+        },
+      };
+    }
+    if (path === `/v1/checkouts/${ids.order}`)
+      return {
+        data: {
+          operation_id: ids.order,
+          status: "rejected",
+          order_id: null,
+          error_code: "quote_expired",
+        },
+      };
+    return {
+      status: 503,
+      error: {
+        code: "unavailable",
+        message: "No mutations in this controlled case",
+      },
+    };
+  });
+  await page.goto(`/checkout?batch=${ids.batch}`);
+  await page.getByRole("button", { name: "Check creation" }).click();
+  await expect(
+    page.getByText("This order request was rejected."),
+  ).toBeVisible();
+  expect(attempts).toBe(1);
+  await expect(page.getByRole("button", { name: "Review quote" })).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "Check existing attempt" }).click();
+  await expect(
+    page.getByRole("button", { name: "Review quote" }),
+  ).toBeEnabled();
+  await expect(page.getByText(ids.order)).toBeVisible();
+  expect(attempts).toBe(2);
+  expect(posts).toBe(0);
+  await page.screenshot({
+    path: "/tmp/lawyerbano-t05-controlled-rejected-recovery.png",
     fullPage: true,
   });
 });

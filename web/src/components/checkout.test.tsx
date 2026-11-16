@@ -3,6 +3,7 @@ import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -73,6 +74,7 @@ function setup(
   });
   return {
     controller,
+    me,
     wrap: (children: React.ReactNode) =>
       render(
         <SessionProvider controller={controller}>{children}</SessionProvider>,
@@ -98,6 +100,136 @@ it("keeps unavailable checkout inert and never loads the hosted script", async (
   expect(document.querySelector('script[src*="razorpay"]')).toBeNull();
   expect(posts).toBe(0);
 });
+it.each(["account", "role", "revision", "unmounted", "rotation", "unchanged"])(
+  "fences quote creation after a delayed offer lookup: %s",
+  async (change) => {
+    let posts = 0;
+    let postedCsrf = "";
+    const { controller, me, wrap } = setup((url, init) => {
+      if (url.pathname.includes("/purchase-attempts/"))
+        return jsonReply({
+          attempt: null,
+          allowed_actions: { create_new: true },
+          review_reasons: [],
+        });
+      if (url.pathname === "/v1/checkout-quotes") {
+        posts++;
+        postedCsrf = new Headers(init.headers).get("X-CSRF-Token")!;
+        return jsonReply(
+          {
+            quote: {
+              ...quoteFixture(),
+              id: new Headers(init.headers).get("Idempotency-Key")!,
+            },
+          },
+          201,
+        );
+      }
+      return jsonReply({});
+    });
+    const rendered = wrap(<Checkout batchId={ids.batch} />);
+    const review = await screen.findByRole("button", { name: "Review quote" });
+    const offer = await controller.client.publicBatch(ids.batch);
+    let release!: (value: typeof offer) => void;
+    const lookup = vi
+      .spyOn(controller.client, "publicBatch")
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+    await userEvent.click(review);
+    await waitFor(() => expect(lookup).toHaveBeenCalled());
+    await act(async () => {
+      if (change === "account") me.account.id = ids.course;
+      if (change === "role") me.account.role = "admin";
+      if (change === "revision") me.account.revision++;
+      if (change === "rotation") me.session.csrf_token = "rotated-csrf";
+      if (change === "unmounted") rendered.unmount();
+      else if (change !== "unchanged") await controller.bootstrap();
+      release(offer);
+    });
+    const valid = change === "unchanged" || change === "rotation";
+    await waitFor(() => expect(posts).toBe(valid ? 1 : 0));
+    if (valid)
+      expect(
+        await screen.findByRole("button", {
+          name: "Accept terms and create order",
+        }),
+      ).toBeEnabled();
+    if (change === "rotation") expect(postedCsrf).toBe("rotated-csrf");
+  },
+);
+it.each(["allowed", "denied", "unavailable"])(
+  "rechecks current-attempt permission explicitly after a pending operation is rejected: %s",
+  async (result) => {
+    let lookups = 0;
+    let posts = 0;
+    const { wrap } = setup((url, init) => {
+      if (init.method === "POST") posts++;
+      if (url.pathname.includes("/purchase-attempts/")) {
+        lookups++;
+        if (lookups > 1 && result === "unavailable")
+          return jsonReply(
+            {
+              code: "recovery_unavailable",
+              message: "Controlled unavailable lookup",
+            },
+            503,
+          );
+        return jsonReply({
+          attempt: {
+            operation_id: ids.order,
+            status: lookups === 1 ? "pending" : "rejected",
+            order_id: null,
+            error_code: lookups === 1 ? null : "quote_expired",
+          },
+          allowed_actions: { create_new: lookups > 1 && result === "allowed" },
+          review_reasons: [],
+        });
+      }
+      if (url.pathname === `/v1/checkouts/${ids.order}`)
+        return jsonReply({
+          operation_id: ids.order,
+          status: "rejected",
+          order_id: null,
+          error_code: "quote_expired",
+        });
+      return jsonReply({});
+    });
+    wrap(<Checkout batchId={ids.batch} />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Check creation" }),
+    );
+    expect(
+      await screen.findByText("This order request was rejected."),
+    ).toBeVisible();
+    expect(lookups).toBe(1);
+    expect(
+      screen.queryByRole("button", { name: "Review quote" }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Check existing attempt" }),
+    );
+    await waitFor(() => expect(lookups).toBe(2));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Check existing attempt" }),
+      ).toBeEnabled(),
+    );
+    expect(screen.getByText(ids.order)).toBeVisible();
+    if (result === "allowed")
+      expect(
+        await screen.findByRole("button", { name: "Review quote" }),
+      ).toBeEnabled();
+    else
+      expect(
+        screen.queryByRole("button", { name: "Review quote" }),
+      ).not.toBeInTheDocument();
+    expect(posts).toBe(0);
+  },
+);
 it("holds the original lost creation through quote reload and404 until explicit status confirmation", async () => {
   let quote = quoteFixture();
   let creates = 0;
