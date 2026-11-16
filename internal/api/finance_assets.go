@@ -336,6 +336,26 @@ func (o *FinanceAssetOptions) exportGrant(w http.ResponseWriter, r *http.Request
 	assetGrantResponse(w, r, key, v, err)
 }
 
+func exclusivelyDownloadExpired(err error) bool {
+	switch v := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := v.Unwrap()
+		if len(causes) == 0 {
+			return false
+		}
+		for _, cause := range causes {
+			if !exclusivelyDownloadExpired(cause) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return exclusivelyDownloadExpired(v.Unwrap())
+	default:
+		return err == finance.ErrDownloadExpired
+	}
+}
+
 func (o *FinanceAssetOptions) download(w http.ResponseWriter, r *http.Request) {
 	if !o.Enabled || o.Service == nil {
 		financeError(w, r, checkout.ErrUnavailable)
@@ -348,7 +368,7 @@ func (o *FinanceAssetOptions) download(w http.ResponseWriter, r *http.Request) {
 	session := r.Context().Value(authContextKey{}).(identityContext).Session
 	v, err := o.Service.Download(r.Context(), session, id)
 	if err != nil {
-		if errors.Is(err, finance.ErrDownloadExpired) && !financeIdentityError(err) && !errors.Is(err, checkout.ErrNotFound) && !errors.Is(err, checkout.ErrRecovery) && !errors.Is(err, checkout.ErrPending) && !errors.Is(err, checkout.ErrConflict) && !errors.Is(err, finance.ErrArtifactUnavailable) && !errors.Is(err, finance.ErrArtifactConflict) {
+		if exclusivelyDownloadExpired(err) {
 			failure(w, r, 410, "download_expired", "This grant expired. Request a new download grant to continue.", nil)
 		} else {
 			financeError(w, r, err)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -319,6 +320,7 @@ func TestFinanceAssetsGrantFailuresNeverReturnOldGrantOr410(t *testing.T) {
 		code   string
 	}{
 		{checkout.ErrPending, 503, "recovery_unavailable"}, {finance.ErrDownloadExpired, 503, "finance_unavailable"},
+		{fmt.Errorf("grant: %w", finance.ErrDownloadExpired), 503, "finance_unavailable"},
 		{identity.ErrUnauthenticated, 401, "authentication_required"}, {identity.ErrForbidden, 403, "forbidden"}, {checkout.ErrNotFound, 404, "not_found"}, {errors.New("private storage detail"), 503, "finance_unavailable"},
 	} {
 		f := newAssetHTTPFixture()
@@ -342,6 +344,8 @@ func TestFinanceAssetsContentErrorsNeverLeakBytes(t *testing.T) {
 		code   string
 	}{
 		{finance.ErrDownloadExpired, 410, "download_expired"}, {identity.ErrUnauthenticated, 401, "authentication_required"}, {identity.ErrForbidden, 403, "forbidden"}, {checkout.ErrNotFound, 404, "not_found"}, {checkout.ErrRecovery, 503, "recovery_unavailable"},
+		{fmt.Errorf("content: %w", finance.ErrDownloadExpired), 410, "download_expired"},
+		{errors.Join(finance.ErrDownloadExpired, fmt.Errorf("grant: %w", finance.ErrDownloadExpired)), 410, "download_expired"},
 	} {
 		f := newAssetHTTPFixture()
 		f.repo.downloadErr = tc.err
@@ -478,6 +482,33 @@ func TestFinanceAssetsAuthorizationErrorsCannotBecomeExpiry(t *testing.T) {
 		if strings.Contains(w.Body.String(), `"download_expired"`) || strings.Contains(w.Body.String(), "private artifact") {
 			t.Fatal(w.Body.String())
 		}
+	}
+}
+
+func TestFinanceAssetsMixedExpiryIsUnresolved(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"unknown", errors.New("private storage detail")},
+		{"unavailable", checkout.ErrUnavailable},
+		{"canceled", context.Canceled},
+		{"deadline", context.DeadlineExceeded},
+		{"nested unknown", fmt.Errorf("storage: %w", errors.Join(finance.ErrDownloadExpired, errors.New("private storage detail")))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAssetHTTPFixture()
+			f.repo.downloadErr = fmt.Errorf("content: %w", errors.Join(finance.ErrDownloadExpired, tc.err))
+			w := f.request("GET", "/v1/downloads/"+financeTestKey, "")
+			out := financeResponse(t, w, 503)
+			var problem struct {
+				Code string `json:"code"`
+			}
+			_ = json.Unmarshal(out["error"], &problem)
+			if out["data"] != nil || problem.Code != "finance_unavailable" || strings.Contains(w.Body.String(), "private") || w.Header().Get("Content-Disposition") != "" || w.Header().Get("Content-Type") != "application/json" || strings.Join(f.repo.calls, ",") != "content" {
+				t.Fatal(w.Header(), w.Body.String(), f.repo.calls)
+			}
+		})
 	}
 }
 
