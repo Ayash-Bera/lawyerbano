@@ -52,6 +52,9 @@ func (j *liveTestJournal) Verify(ctx context.Context, _ int64, want []recovery.E
 	return nil
 }
 func (j *liveTestJournal) Record(ctx context.Context, r recovery.Evidence) error {
+	if len(r.Body) > 128<<10 || !json.Valid(r.Body) {
+		return recovery.ErrConflict
+	}
 	j.mu.Lock()
 	hook := j.record
 	j.mu.Unlock()
@@ -196,6 +199,64 @@ func TestDisposableLiveCriticalReplayAndEvidence(t *testing.T) {
 			}
 			if calls != 1 {
 				t.Fatal("reapplied without evidence")
+			}
+		})
+	}
+}
+
+func TestDisposableLiveCompleteReceiptLimit(t *testing.T) {
+	for _, extra := range []int{0, 1} {
+		t.Run([]string{"boundary", "one_byte_over"}[extra], func(t *testing.T) {
+			f := newLiveTestFixture(t)
+			c := f.command()
+			base := liveOperation{Epoch: 1, Result: []byte(`{"data":""}`)}
+			n := (128 << 10) - len(liveReceipt(base)) + extra
+			value := strings.Repeat("x", n)
+			candidate, err := json.Marshal(liveResult{Data: json.RawMessage(`"` + value + `"`)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			base.Result = candidate
+			if got := len(liveReceipt(base)); got != (128<<10)+extra {
+				t.Fatal("incorrect boundary fixture", got)
+			}
+			calls := 0
+			apply := func(ctx context.Context, tx pgx.Tx) (any, error) {
+				calls++
+				_, err := tx.Exec(ctx, "UPDATE app.accounts SET name='Receipt boundary applied' WHERE id=$1", f.session.Account.ID)
+				return value, err
+			}
+			for i := 0; i < 2; i++ {
+				result, err := f.store.critical(f.ctx, c, f.auth, nil, apply)
+				if extra == 0 && (err != nil || len(result) != n+2) {
+					t.Fatal("fitting receipt did not confirm/replay", err)
+				}
+				if extra == 1 && (!errors.Is(err, live.ErrValidation) || result != nil) {
+					t.Fatal("oversized receipt did not reject safely", err)
+				}
+			}
+			if calls != 1 {
+				t.Fatal("replay repeated domain work", calls)
+			}
+			var name, state string
+			if err = f.owner.QueryRow(f.ctx, "SELECT name FROM app.accounts WHERE id=$1", f.session.Account.ID).Scan(&name); err != nil {
+				t.Fatal(err)
+			}
+			wantName := "Receipt boundary applied"
+			if extra == 1 {
+				wantName = "Local staff"
+			}
+			if name != wantName {
+				t.Fatal("domain rollback boundary", name)
+			}
+			if err = f.owner.QueryRow(f.ctx, "SELECT state FROM app.live_operations WHERE id=$1", c.ID).Scan(&state); err != nil || state != "confirmed" {
+				t.Fatal("unconfirmable operation", state, err)
+			}
+			if err = f.store.ReconcileLive(f.ctx); err != nil {
+				t.Fatal("receipt recovery", err)
+			}
+			if _, err = f.store.critical(f.ctx, f.command(), f.auth, nil, func(context.Context, pgx.Tx) (any, error) { return "successor", nil }); err != nil {
+				t.Fatal("successor fenced after terminal result", err)
 			}
 		})
 	}

@@ -263,25 +263,30 @@ func (s *LiveStore) critical(ctx context.Context, c liveCommand, auth liveAuthor
 			err = checkLiveAuthority(ctx, domain, auth, authority)
 		}
 		result := liveResult{}
+		if err == nil {
+			result.Data, err = json.Marshal(value)
+			if err == nil {
+				o.Result, err = json.Marshal(result)
+			}
+			if err == nil && len(liveReceipt(o)) > 128<<10 {
+				err = live.ErrValidation
+			}
+		}
 		if err != nil {
 			if e := domain.Rollback(ctx); e != nil {
 				return o, errors.Join(err, e)
 			}
-			result.Error = liveCode(err)
+			result = liveResult{Error: liveCode(err)}
 			if result.Error == "" {
 				return o, err
 			}
 		} else {
-			result.Data, err = json.Marshal(value)
-			if err != nil {
-				return o, err
-			}
 			if err = domain.Commit(ctx); err != nil {
 				return o, err
 			}
 		}
 		o.Result, err = json.Marshal(result)
-		if err != nil || len(o.Result) > 128<<10 {
+		if err != nil || len(liveReceipt(o)) > 128<<10 {
 			return o, live.ErrValidation
 		}
 		_, err = tx.Exec(ctx, "UPDATE app.live_operations SET state='applied',result_body=$2 WHERE id=$1", o.ID, o.Result)
