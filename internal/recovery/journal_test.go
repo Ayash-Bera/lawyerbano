@@ -55,6 +55,33 @@ func TestFinancialJournalNamespace(t *testing.T) {
 	}
 }
 
+func TestLiveJournalNamespace(t *testing.T) {
+	m := &memoryObjects{objects: map[string][]byte{}}
+	security := testJournal(t, m)
+	config := R2Config{AccountID: strings.Repeat("a", 32), AccessKeyID: "local", SecretAccessKey: "local", Bucket: "local-journal", KeyID: "local-key", EncryptionKey: bytes.Repeat([]byte{1}, 32)}
+	live, err := NewLiveR2Journal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.client = m
+	e := Evidence{OperationID: "a85d9161-56ac-48e4-9928-9092d31dcf9a", Stage: "intent", Kind: "schedule", Body: []byte(`{"epoch":1}`)}
+	if err := live.Record(context.Background(), e); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(*m.last.Key, "live/v1/") {
+		t.Fatal("live namespace escaped")
+	}
+	if err := security.Verify(context.Background(), 1, nil); err != nil {
+		t.Fatal("live receipt polluted security namespace", err)
+	}
+	if err := live.Verify(context.Background(), 1, []Evidence{e}); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Verify(context.Background(), 1, nil); !errors.Is(err, ErrHeld) {
+		t.Fatal("live rollback accepted", err)
+	}
+}
+
 func TestRetainedJournalRejectsRolledBackLocalHistory(t *testing.T) {
 	m := &memoryObjects{objects: map[string][]byte{}}
 	j := testJournal(t, m)

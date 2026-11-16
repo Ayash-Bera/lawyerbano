@@ -140,6 +140,15 @@ func NewFinancialR2Journal(c R2Config) (*ObjectJournal, error) {
 	j.prefix = "finance/v1/"
 	return j, nil
 }
+
+func NewLiveR2Journal(c R2Config) (*ObjectJournal, error) {
+	j, err := NewR2Journal(c)
+	if err != nil {
+		return nil, err
+	}
+	j.prefix = "live/v1/"
+	return j, nil
+}
 func newObjectJournal(client objectAPI, bucket, keyID string, key []byte) (*ObjectJournal, error) {
 	if client == nil || !journalName.MatchString(bucket) || !journalName.MatchString(keyID) || len(key) != 32 {
 		return nil, ErrUnavailable
