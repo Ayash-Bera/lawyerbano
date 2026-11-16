@@ -151,6 +151,36 @@ func TestRegistrationServiceLosingClaimOnlyReconciles(t *testing.T) {
 	}
 }
 
+func TestRegistrationServiceAlternativeReadbackIdentity(t *testing.T) {
+	for name, test := range serviceAlternativeReadbacks() {
+		t.Run(name, func(t *testing.T) {
+			r := &registrationRepoFixture{work: registrationWork(), winner: true}
+			r.work.ExpectedMeeting.AlternativeHosts = []string{"staff-2", "staff-3"}
+			r.work.AlternativeHostEmails = []string{"staff@example.com", "other@example.com"}
+			p := registrationProvider()
+			p.meeting.Settings.AlternativeHosts = test.values
+			if err := NewRegistrationService(r, p, func() time.Time { return serviceTime }).Process(context.Background(), serviceRequest); err != nil {
+				t.Fatal(err)
+			}
+			if len(r.results) != 1 {
+				t.Fatal("missing single durable result")
+			}
+			if !test.allowed {
+				if r.results[0].Outcome != "held" || r.results[0].ReasonCode != "binding_conflict" || r.claims != 0 || len(p.calls) != 1 {
+					t.Fatal("unbound alternatives dispatched registration")
+				}
+				return
+			}
+			if r.results[0] != (RegistrationResult{Outcome: "pending", RegistrantID: "reg-1", Email: "learner@example.com", Status: "pending", ObservedAt: serviceTime}) || r.claims != 1 {
+				t.Fatal("bound alternatives denied registration")
+			}
+			if strings.Join(p.calls, "|") != "meeting:98765432101|create:98765432101:learner@example.com:Test:Learner|read:98765432101:reg-1" {
+				t.Fatal("mutation/readback sequence changed")
+			}
+		})
+	}
+}
+
 func TestRegistrationServiceUnknownMutationDoesNotRetry(t *testing.T) {
 	r := &registrationRepoFixture{work: registrationWork(), winner: true}
 	p := registrationProvider()

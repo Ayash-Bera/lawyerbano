@@ -159,7 +159,7 @@ func TestJoinServiceRejectsMalformedTrustedWorkBeforeProvider(t *testing.T) {
 		"email_unicode":        func(w *CredentialWork) { w.Email = "ক@example.com" },
 		"email_quoted":         func(w *CredentialWork) { w.Email = `"a b"@example.com` },
 		"name_control":         func(w *CredentialWork) { w.DisplayName = "Test\u0085Name" },
-		"name_astral_overflow": func(w *CredentialWork) { w.DisplayName = strings.Repeat("𐐀", 101) },
+		"name_astral_overflow": func(w *CredentialWork) { w.DisplayName = strings.Repeat("𐐀", 201) },
 		"alternative_missing":  func(w *CredentialWork) { w.AlternativeHostEmails = nil },
 		"alternative_owner":    func(w *CredentialWork) { w.ExpectedMeeting.AlternativeHosts = []string{"owner-1"} },
 		"alternative_duplicate": func(w *CredentialWork) {
@@ -475,6 +475,82 @@ func TestJoinServiceValidatesUserInputDependenciesAndSignerWireShape(t *testing.
 }
 func serviceSigner() *credentialSignerFixture {
 	return &credentialSignerFixture{token: SDKToken{Value: "private-signature", Key: "public-key", ExpiresAt: serviceTime.Add(30 * time.Minute)}}
+}
+
+func serviceAlternativeReadbacks() map[string]struct {
+	values  []string
+	allowed bool
+} {
+	return map[string]struct {
+		values  []string
+		allowed bool
+	}{
+		"exact_ids":          {[]string{"staff-2", "staff-3"}, true},
+		"mixed_case_emails":  {[]string{"STAFF@example.com", "Other@EXAMPLE.COM"}, true},
+		"changed_id_case":    {[]string{"STAFF-2", "staff-3"}, false},
+		"foreign_email":      {[]string{"foreign@example.com", "other@example.com"}, false},
+		"duplicate_email":    {[]string{"STAFF@example.com", "staff@EXAMPLE.COM"}, false},
+		"duplicate_identity": {[]string{"staff-2", "STAFF@example.com"}, false},
+		"extra_identity":     {[]string{"staff-2", "staff-3", "extra@example.com"}, false},
+	}
+}
+
+func TestJoinServiceAlternativeReadbackIdentity(t *testing.T) {
+	for _, purpose := range []string{"join", "start"} {
+		for name, test := range serviceAlternativeReadbacks() {
+			t.Run(purpose+"/"+name, func(t *testing.T) {
+				r := &credentialRepoFixture{work: serviceWork()}
+				r.work.ExpectedMeeting.AlternativeHosts = []string{"staff-2", "staff-3"}
+				r.work.AlternativeHostEmails = []string{"staff@example.com", "other@example.com"}
+				if purpose == "start" {
+					r.work.Purpose, r.work.ProviderUserID, r.work.RegistrantID, r.work.Email = "start", "staff-2", "", "staff@example.com"
+				}
+				p, signer := credentialProvider(), serviceSigner()
+				p.meeting.Settings.AlternativeHosts = test.values
+				got, err := NewJoinService(r, p, signer, func() time.Time { return serviceTime }).Redeem(context.Background(), serviceIdentity(), servicePermit)
+				if !test.allowed {
+					if err != ErrJoinUnavailable || got != (JoinCredentials{}) || len(signer.calls) != 0 {
+						t.Fatalf("unbound alternatives released credentials: %v", err)
+					}
+					return
+				}
+				if err != nil || got.ClassID != serviceClass || len(signer.calls) != 1 || r.consumes != 1 {
+					t.Fatalf("bound alternatives denied: %v", err)
+				}
+				if purpose == "join" && (got.Role != "student" || got.RegistrantToken == nil || got.ZAK != nil) || purpose == "start" && (got.Role != "host" || got.ZAK == nil || got.RegistrantToken != nil) {
+					t.Fatal("role credential isolation changed")
+				}
+			})
+		}
+	}
+}
+
+func TestJoinServiceDisplayNameCodePointBoundary(t *testing.T) {
+	for _, test := range []struct {
+		name, value string
+		allowed     bool
+	}{
+		{"supplementary_101", strings.Repeat("𐐀", 101), true},
+		{"supplementary_200", strings.Repeat("𐐀", 200), true},
+		{"supplementary_201", strings.Repeat("𐐀", 201), false},
+		{"mixed_201", strings.Repeat("𐐀", 100) + strings.Repeat("A", 101), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r := &credentialRepoFixture{work: serviceWork()}
+			r.work.DisplayName = test.value
+			p, signer := credentialProvider(), serviceSigner()
+			got, err := NewJoinService(r, p, signer, func() time.Time { return serviceTime }).Redeem(context.Background(), serviceIdentity(), servicePermit)
+			if !test.allowed {
+				if err != ErrRecovery || got != (JoinCredentials{}) || len(p.calls) != 0 || len(signer.calls) != 0 {
+					t.Fatalf("oversized name released credentials: %v", err)
+				}
+				return
+			}
+			if err != nil || got.UserName != test.value || len(signer.calls) != 1 {
+				t.Fatalf("valid name rejected or altered: %v", err)
+			}
+		})
+	}
 }
 
 func TestJoinServiceReleasesOnlyRoleBoundCredentials(t *testing.T) {

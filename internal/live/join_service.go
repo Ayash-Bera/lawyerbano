@@ -255,17 +255,7 @@ func serviceWireText(value string, limit int, empty bool) bool {
 }
 
 func serviceName(value string) bool {
-	if !serviceWireText(value, 800, false) {
-		return false
-	}
-	units := 0
-	for _, r := range value {
-		units++
-		if r > 65535 {
-			units++
-		}
-	}
-	return units <= 200
+	return serviceWireText(value, 800, false) && utf8.RuneCountInString(value) <= 200
 }
 
 var serviceEmailPattern = regexp.MustCompile(`^[A-Za-z0-9_'+\-](?:[A-Za-z0-9_'+.\-]*[A-Za-z0-9_'+\-])?@(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$`)
@@ -371,9 +361,10 @@ func serviceAlternatives(actual, ids, emails []string) bool {
 	}
 	seen := map[int]bool{}
 	for _, value := range actual {
+		email, isEmail := zoomEmail(value)
 		found := -1
 		for i, id := range ids {
-			if value == id || value == emails[i] {
+			if value == id || (isEmail && email == emails[i]) {
 				found = i
 				break
 			}
