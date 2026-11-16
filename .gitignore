@@ -5,3 +5,4 @@
 .superpowers/
 bin/
 coverage.out
+web/public/live-sdk/
