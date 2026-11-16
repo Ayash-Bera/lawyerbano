@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -71,7 +72,7 @@ func TestDisposableCatalogue(t *testing.T) {
 		}
 		return v
 	}
-	sa, admin, instructor := makeActor("super_admin"), makeActor("admin"), makeActor("instructor")
+	sa, admin, instructor, otherSA := makeActor("super_admin"), makeActor("admin"), makeActor("instructor"), makeActor("super_admin")
 	change := catalog.Change{OperationID: uuid.NewString(), Kind: "course_create", Reason: "Local catalogue test", Course: catalog.StaffCourse{Slug: "catalogue-" + uuid.NewString(), Title: "Local draft", Summary: "Summary", Description: "Description", ContentApprovalRef: "local-test-approval"}}
 	if _, err := repo.CatalogueChange(ctx, admin, change); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatal("admin wrote catalogue", err)
@@ -189,6 +190,35 @@ func TestDisposableCatalogue(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	batch := catalog.StaffBatch{Title: "Local batch", StartsAt: now.Add(48 * time.Hour), SalesOpenAt: now.Add(-time.Hour), SalesCloseAt: now.Add(24 * time.Hour), ScheduleDisclosure: "Local test, 10:00 Asia/Kolkata", ScheduleApprovalRef: "local-schedule-evidence"}
 	batchID := apply(catalog.Change{Kind: "batch_create", Batch: batch}).ResourceID
+	for _, field := range []string{"price_version_id", "policy_version_id", "account_id", "scope"} {
+		v := catalog.Change{OperationID: uuid.NewString(), Kind: "batch_edit", CourseID: c.ID, BatchID: batchID, Batch: batch, ExpectedRevision: 1, Reason: "Reject invalid UUID before intent"}
+		invalid := "urn:uuid:" + uuid.NewString()
+		switch field {
+		case "price_version_id":
+			v.Batch.PriceVersionID = &invalid
+		case "policy_version_id":
+			v.Batch.PolicyVersionID = &invalid
+		default:
+			v.Kind, v.BatchID = "assignment_create", ""
+			v.Assignment = catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: c.ID}, StartsAt: now}
+			if field == "account_id" {
+				v.Assignment.AccountID = invalid
+			} else {
+				v.Assignment.Scope.ID = invalid
+			}
+		}
+		var validation *catalog.ValidationError
+		if _, e := repo.CatalogueChange(ctx, sa, v); !errors.As(e, &validation) {
+			t.Fatal("invalid UUID reached intent", field, e)
+		}
+		var count int
+		if e := owner.QueryRow(ctx, "SELECT count(*) FROM app.security_operations WHERE id=$1", v.OperationID).Scan(&count); e != nil || count != 0 {
+			t.Fatal("invalid input left operation", field, count, e)
+		}
+		if e := repo.CheckHistory(ctx); e != nil {
+			t.Fatal("invalid input held history", field, e)
+		}
+	}
 	policyID := apply(catalog.Change{Kind: "policy_create", Policy: catalog.PolicyVersion{Terms: "Local manual review terms", ApprovalRef: "local-policy-evidence"}}).ResourceID
 	priceID := apply(catalog.Change{Kind: "price_create", BatchID: batchID, Price: catalog.PriceVersion{TotalPaise: 12345, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "local-tax-evidence"}}).ResourceID
 	assignmentID := apply(catalog.Change{Kind: "assignment_create", Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "batch", ID: batchID}, StartsAt: now.Add(-time.Hour)}}).ResourceID
@@ -237,7 +267,29 @@ func TestDisposableCatalogue(t *testing.T) {
 	if e := repo.CheckHistory(ctx); e != nil {
 		t.Fatal("catalogue receipts not independently matched", e)
 	}
-	apply(catalog.Change{Kind: "assignment_revoke", AssignmentID: assignmentID})
+	revoke := catalog.Change{OperationID: uuid.NewString(), Kind: "assignment_revoke", CourseID: c.ID, AssignmentID: assignmentID, ExpectedRevision: course().Revision, Reason: "Different admin revokes assignment"}
+	if _, e := repo.CatalogueChange(ctx, otherSA, revoke); e != nil {
+		t.Fatal(e)
+	}
+	j.mu.Lock()
+	evidence := j.records[revoke.OperationID+"applied"]
+	j.mu.Unlock()
+	var receipt struct {
+		Result struct {
+			Catalogue struct {
+				Resource struct {
+					GrantorID string `json:"grantor_id"`
+				} `json:"resource"`
+			} `json:"catalogue"`
+		} `json:"result"`
+	}
+	if e := json.Unmarshal([]byte(evidence), &receipt); e != nil || receipt.Result.Catalogue.Resource.GrantorID != sa.Account.ID {
+		t.Fatal("revocation changed original receipt grantor", e)
+	}
+	var storedGrantor, revoker string
+	if e := owner.QueryRow(ctx, "SELECT i.grantor_id,o.actor_id FROM app.instructor_assignments i JOIN app.security_operations o ON o.id=i.operation_id WHERE i.id=$1", assignmentID).Scan(&storedGrantor, &revoker); e != nil || storedGrantor != sa.Account.ID || revoker != otherSA.Account.ID {
+		t.Fatal("grantor and revoker identity mismatch", e)
+	}
 	page, e = repo.CatalogueList(ctx, instructor, catalog.StaffQuery{Limit: 20, Status: "all"}, true)
 	if e != nil || len(page.Courses) != 0 {
 		t.Fatal("revoked instructor inventory", page, e)

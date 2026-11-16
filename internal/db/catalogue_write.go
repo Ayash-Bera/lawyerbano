@@ -57,7 +57,7 @@ func validateCatalogue(c catalog.Change) error {
 		text("schedule_approval_ref", v.ScheduleApprovalRef, 0, 500)
 		for field, id := range map[string]*string{"price_version_id": v.PriceVersionID, "policy_version_id": v.PolicyVersionID} {
 			if id != nil {
-				if _, err := uuid.Parse(*id); err != nil {
+				if parsed, err := uuid.Parse(*id); err != nil || parsed.String() != *id {
 					fields[field] = "Select a version UUID."
 				}
 			}
@@ -77,10 +77,10 @@ func validateCatalogue(c catalog.Change) error {
 		}
 		text("tax_approval_ref", c.Price.TaxApprovalRef, 0, 500)
 	case "assignment_create":
-		if _, err := uuid.Parse(c.Assignment.AccountID); err != nil {
+		if parsed, err := uuid.Parse(c.Assignment.AccountID); err != nil || parsed.String() != c.Assignment.AccountID {
 			fields["account_id"] = "Select an instructor account."
 		}
-		if _, err := uuid.Parse(c.Assignment.Scope.ID); err != nil {
+		if parsed, err := uuid.Parse(c.Assignment.Scope.ID); err != nil || parsed.String() != c.Assignment.Scope.ID {
 			fields["scope"] = "Select a course or batch UUID."
 		}
 		if c.Assignment.Scope.Kind != "course" && c.Assignment.Scope.Kind != "batch" {
@@ -104,7 +104,7 @@ func validateCatalogue(c catalog.Change) error {
 }
 func catalogConstraint(err error) error {
 	var pg *pgconn.PgError
-	if errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "23503" || pg.Code == "23514" || pg.Code == "22021") {
+	if errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "23503" || pg.Code == "23514" || pg.Code == "22021" || pg.Code == "22P02") {
 		return ErrOperation
 	}
 	return err
@@ -352,14 +352,14 @@ func (s *IdentityStore) applyCatalogue(ctx context.Context, tx pgx.Tx, session i
 	if err != nil {
 		return operationResult{}, err
 	}
-	snapshot, err := catalogueEvidence(c, f, id, a.ID, revision)
+	snapshot, err := catalogueEvidence(c, f, id, revision)
 	if err != nil {
 		return operationResult{}, err
 	}
 	return operationResult{ResourceType: typ, ResourceID: id, Revision: revision, Catalogue: snapshot}, nil
 }
 
-func catalogueEvidence(c catalog.Change, f courseFacts, id, grantor string, revision uint64) (json.RawMessage, error) {
+func catalogueEvidence(c catalog.Change, f courseFacts, id string, revision uint64) (json.RawMessage, error) {
 	var value any
 	switch c.Kind {
 	case "course_create", "course_edit":
@@ -401,6 +401,10 @@ func catalogueEvidence(c catalog.Change, f courseFacts, id, grantor string, revi
 	case "assignment_create", "assignment_revoke":
 		for _, a := range f.course.Assignments {
 			if a.ID == id {
+				grantor := f.grantors[id]
+				if grantor == "" {
+					return nil, ErrOperation
+				}
 				value = struct {
 					Assignment catalog.InstructorAssignment `json:"assignment"`
 					GrantorID  string                       `json:"grantor_id"`

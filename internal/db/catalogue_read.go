@@ -20,6 +20,7 @@ type courseFacts struct {
 	course      catalog.StaffCourse
 	instructors []catalog.InstructorFacts
 	held        map[string]bool
+	grantors    map[string]string
 }
 
 func courseInput(c catalog.StaffCourse) catalog.CourseInput {
@@ -43,7 +44,7 @@ func publicationInput(c courseFacts, b catalog.StaffBatch) catalog.PublicationIn
 	return v
 }
 func readCourse(ctx context.Context, tx pgx.Tx, id string) (courseFacts, error) {
-	f := courseFacts{held: map[string]bool{}}
+	f := courseFacts{held: map[string]bool{}, grantors: map[string]string{}}
 	c := &f.course
 	err := tx.QueryRow(ctx, "SELECT "+courseColumns+" FROM app.courses WHERE id=$1", id).Scan(&c.ID, &c.Slug, &c.Title, &c.Summary, &c.Description, &c.ImageURL, &c.ContentApprovalRef, &c.Published, &c.EverPublished, &c.Revision)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -72,16 +73,16 @@ func readCourse(ctx context.Context, tx pgx.Tx, id string) (courseFacts, error) 
 	if err != nil {
 		return f, err
 	}
-	rows, err = tx.Query(ctx, `SELECT i.id,i.account_id,a.name,i.batch_id,i.starts_at,i.expires_at,i.revoked_at,a.role,a.blocked,(a.security_pending IS NOT NULL),o.state FROM app.instructor_assignments i JOIN app.accounts a ON a.id=i.account_id JOIN app.security_operations o ON o.id=i.operation_id WHERE i.course_id=$1 ORDER BY i.id`, id)
+	rows, err = tx.Query(ctx, `SELECT i.id,i.account_id,a.name,i.batch_id,i.starts_at,i.expires_at,i.revoked_at,a.role,a.blocked,(a.security_pending IS NOT NULL),o.state,i.grantor_id FROM app.instructor_assignments i JOIN app.accounts a ON a.id=i.account_id JOIN app.security_operations o ON o.id=i.operation_id WHERE i.course_id=$1 ORDER BY i.id`, id)
 	if err != nil {
 		return f, err
 	}
 	for rows.Next() {
 		var a catalog.InstructorAssignment
 		var bid *string
-		var role, state string
+		var role, state, grantor string
 		var blocked, pending bool
-		if err := rows.Scan(&a.ID, &a.AccountID, &a.DisplayName, &bid, &a.StartsAt, &a.ExpiresAt, &a.RevokedAt, &role, &blocked, &pending, &state); err != nil {
+		if err := rows.Scan(&a.ID, &a.AccountID, &a.DisplayName, &bid, &a.StartsAt, &a.ExpiresAt, &a.RevokedAt, &role, &blocked, &pending, &state, &grantor); err != nil {
 			rows.Close()
 			return f, err
 		}
@@ -92,6 +93,7 @@ func readCourse(ctx context.Context, tx pgx.Tx, id string) (courseFacts, error) 
 			b = *bid
 		}
 		c.Assignments = append(c.Assignments, a)
+		f.grantors[a.ID] = grantor
 		v := catalog.InstructorFacts{AccountID: a.AccountID, CourseID: id, BatchID: b, Role: role, Exists: true, Blocked: blocked || pending || state != "confirmed", StartsAt: a.StartsAt}
 		if a.ExpiresAt != nil {
 			v.EndsAt = *a.ExpiresAt
