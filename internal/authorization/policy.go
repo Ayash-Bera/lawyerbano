@@ -12,7 +12,7 @@ type Role string
 const (
 	SuperAdmin Role = "super_admin"
 	Admin      Role = "admin"
-	Moderator  Role = "moderator"
+	Moderator  Role = Admin // Display label, not a separate stored role.
 	Instructor Role = "instructor"
 	Student    Role = "student"
 )
@@ -164,7 +164,7 @@ func Authorize(p Principal, action Action, resource Resource, now time.Time) Dec
 	if p.Role == SuperAdmin {
 		return allow()
 	}
-	if (p.Role == Admin || p.Role == Moderator) && r&adminRead != 0 {
+	if p.Role == Admin && r&adminRead != 0 {
 		return allow()
 	}
 	if p.Role == Student && r&studentQuestion != 0 && resource.BatchID != "" && resource.LearningAccess {
@@ -214,7 +214,7 @@ func ValidateGrant(grantor, grantee Principal, grant Grant, now time.Time) error
 }
 
 func knownRole(role Role) bool {
-	return role == SuperAdmin || role == Admin || role == Moderator || role == Instructor || role == Student
+	return role == SuperAdmin || role == Admin || role == Instructor || role == Student
 }
 
 func delegable(role Role, r rule, scope Scope) bool {
@@ -225,7 +225,7 @@ func delegable(role Role, r rule, scope Scope) bool {
 	} else if (scope.Kind != CourseScope && scope.Kind != BatchScope) || scope.ID == "" {
 		return false
 	}
-	return ((role == Admin || role == Moderator) && r&grantAdmin != 0) || (role == Instructor && r&grantInstructor != 0)
+	return (role == Admin && r&grantAdmin != 0) || (role == Instructor && r&grantInstructor != 0)
 }
 
 func activeWindow(start, end, revoked, now time.Time) bool {

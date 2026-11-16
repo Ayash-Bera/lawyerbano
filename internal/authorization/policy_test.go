@@ -28,11 +28,11 @@ func TestRoleMatrix(t *testing.T) {
 		{ManageCertificate, false, false}, {ManagePolicies, false, false},
 	}
 	for _, tc := range tests {
-		for _, role := range []Role{SuperAdmin, Admin, Moderator, Instructor, Student} {
+		for _, role := range []Role{SuperAdmin, Admin, Instructor, Student} {
 			t.Run(string(tc.action)+"/"+string(role), func(t *testing.T) {
 				p := Principal{ID: "person", Role: role, Active: true, Revision: 7,
 					Assignments: []Assignment{{Scope: Scope{Kind: BatchScope, ID: "batch"}, StartsAt: policyNow.Add(-time.Hour)}}}
-				want := role == SuperAdmin || ((role == Admin || role == Moderator) && tc.admin) || (role == Instructor && tc.instructor)
+				want := role == SuperAdmin || (role == Admin && tc.admin) || (role == Instructor && tc.instructor)
 				got := Authorize(p, tc.action, resource, policyNow)
 				if got.Allowed != want || got.Revision != 7 {
 					t.Fatalf("got %+v, want allowed=%v revision=7", got, want)
@@ -52,7 +52,7 @@ func TestGrantsCannotEscapeScopeOrReservedActions(t *testing.T) {
 		want   bool
 	}{
 		{"scoped admin grade", Admin, GradeSubmission, nil, true},
-		{"moderator explicit grade", Moderator, GradeSubmission, nil, true},
+		{"admin moderator label explicit grade", Moderator, GradeSubmission, nil, true},
 		{"other batch", Admin, GradeSubmission, func(g *Grant) { g.Scope.ID = "other" }, false},
 		{"other grantee", Admin, GradeSubmission, func(g *Grant) { g.GranteeID = "other" }, false},
 		{"revoked", Admin, GradeSubmission, func(g *Grant) { g.RevokedAt = policyNow }, false},
@@ -181,11 +181,37 @@ func TestStudentLearningReadsRequireScopeAndEntitlement(t *testing.T) {
 func TestEveryReservedActionRejectsGrantInjection(t *testing.T) {
 	for _, action := range []Action{ManagePermissions, ManageCourses, ManageSchedule, ModerateQuestion, ManageRecording, ManageRefund, CorrectAttendance, FinalizeBatch, ManageCertificate, ManagePolicies} {
 		g := Grant{Action: action, Scope: Scope{Kind: PlatformScope}, GrantorID: "super", GranteeID: "staff", StartsAt: policyNow}
-		for _, role := range []Role{Admin, Moderator, Instructor, Student} {
+		for _, role := range []Role{Admin, Instructor, Student} {
 			got := Authorize(Principal{ID: "staff", Role: role, Active: true, Grants: []Grant{g}}, action, Resource{}, policyNow)
 			if got.Allowed {
 				t.Errorf("reserved %s delegated to %s", action, role)
 			}
 		}
+	}
+}
+
+func TestOnlyCanonicalStoredRolesAuthorizePrivateActions(t *testing.T) {
+	for _, tc := range []struct {
+		stored string
+		want   bool
+	}{
+		{"super_admin", true}, {"admin", true}, {"instructor", true}, {"student", true},
+		{"moderator", false}, {"admin/moderator", false}, {"ADMIN", false},
+		{" admin", false}, {"unknown", false}, {"", false},
+	} {
+		t.Run(tc.stored, func(t *testing.T) {
+			p := Principal{ID: "person", Role: Role(tc.stored), Active: true}
+			got := Authorize(p, ViewOwnProfile, Resource{OwnerID: "person"}, policyNow)
+			if got.Allowed != tc.want {
+				t.Errorf("stored role %q: got %+v, want allowed=%v", tc.stored, got, tc.want)
+			}
+			if tc.want {
+				return
+			}
+			g := Grant{Action: GradeSubmission, Scope: Scope{Kind: BatchScope, ID: "batch"}, GrantorID: "super", GranteeID: "person", StartsAt: policyNow}
+			if err := ValidateGrant(Principal{ID: "super", Role: SuperAdmin, Active: true}, p, g, policyNow); !errors.Is(err, ErrInvalidGrant) {
+				t.Errorf("noncanonical grantee %q: got error %v", tc.stored, err)
+			}
+		})
 	}
 }
