@@ -28,6 +28,8 @@ type ProviderConfig struct {
 	RedirectURL            string
 	ManagementClientID     string
 	ManagementClientSecret string
+	// Auth0 keeps this identifier on the canonical tenant domain with custom issuers.
+	ManagementAudience string
 }
 
 type Auth0 struct {
@@ -40,6 +42,12 @@ type Auth0 struct {
 func NewAuth0(ctx context.Context, config ProviderConfig, client *http.Client) (*Auth0, error) {
 	issuer, err := url.Parse(config.Issuer)
 	redirect, redirectErr := url.Parse(config.RedirectURL)
+	managementAudience, audienceErr := url.Parse(config.ManagementAudience)
+	if audienceErr != nil || managementAudience.Scheme != "https" || managementAudience.Hostname() == "" ||
+		managementAudience.User != nil || managementAudience.Path != "/api/v2/" || managementAudience.RawPath != "" ||
+		managementAudience.RawQuery != "" || managementAudience.ForceQuery || managementAudience.Fragment != "" {
+		return nil, ErrConfiguration
+	}
 	if err != nil || issuer.Scheme != "https" || issuer.Host == "" ||
 		issuer.User != nil || issuer.Path != "/" || issuer.RawQuery != "" ||
 		issuer.Fragment != "" || issuer.RawPath != "" || redirectErr != nil ||
@@ -72,7 +80,7 @@ func NewAuth0(ctx context.Context, config ProviderConfig, client *http.Client) (
 		return nil, fmt.Errorf("initialize access validator: %w", ErrConfiguration)
 	}
 	managementContext := context.WithValue(ctx, oauth2.HTTPClient, &transport)
-	admin := management.NewWithOptions(option.WithBaseURL(config.Issuer+"api/v2"), option.WithHTTPClient(&transport), option.WithClientCredentials(managementContext, config.ManagementClientID, config.ManagementClientSecret), option.WithoutRetries())
+	admin := management.NewWithOptions(option.WithBaseURL(config.Issuer+"api/v2"), option.WithHTTPClient(&transport), option.WithClientCredentialsAndAudience(managementContext, config.ManagementClientID, config.ManagementClientSecret, config.ManagementAudience), option.WithoutRetries())
 	return &Auth0{config: config, auth: auth, management: admin, validator: access}, nil
 }
 

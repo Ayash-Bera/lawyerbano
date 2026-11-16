@@ -20,12 +20,13 @@ import (
 )
 
 type oidcFixture struct {
-	server    *httptest.Server
-	key       jwk.Key
-	mode      string
-	nonce     string
-	exchanges atomic.Int32
-	last      url.Values
+	server             *httptest.Server
+	key                jwk.Key
+	mode               string
+	nonce              string
+	managementAudience string
+	exchanges          atomic.Int32
+	last               url.Values
 }
 
 func newOIDCFixture(t *testing.T) *oidcFixture {
@@ -52,7 +53,7 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	if err := keys.AddKey(public); err != nil {
 		t.Fatal(err)
 	}
-	f := &oidcFixture{key: key, nonce: "nonce"}
+	f := &oidcFixture{key: key, nonce: "nonce", managementAudience: "https://tenant.eu.auth0.com/api/v2/"}
 	f.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -61,6 +62,11 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 		case "/oauth/token":
 			_ = r.ParseForm()
 			if r.Form.Get("grant_type") == "client_credentials" {
+				if r.Form.Get("audience") != f.managementAudience {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"error":"invalid_target"}`))
+					return
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "local-management", "token_type": "Bearer", "expires_in": 600})
 				return
 			}
@@ -94,6 +100,10 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": f.token(t, "local-api", "auth0|learner", "", time.Now().Add(15*time.Minute)), "id_token": id, "refresh_token": "local-rotated", "token_type": "Bearer"})
 		case "/api/v2/users/auth0|learner":
+			if r.Header.Get("Authorization") != "Bearer local-management" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			if f.mode == "deleted" {
 				w.WriteHeader(404)
 				_, _ = w.Write([]byte(`{"statusCode":404,"error":"Not Found"}`))
@@ -133,11 +143,54 @@ func (f *oidcFixture) provider(t *testing.T) *Auth0 {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	p, err := NewAuth0(ctx, ProviderConfig{Issuer: f.server.URL + "/", ClientID: "local-client", ClientSecret: "local-test-secret", Audience: "local-api", RedirectURL: "https://app.example.test/auth/callback", ManagementClientID: "local-management-client", ManagementClientSecret: "local-management-secret"}, f.server.Client())
+	p, err := NewAuth0(ctx, f.config(), f.server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+func (f *oidcFixture) config() ProviderConfig {
+	return ProviderConfig{Issuer: f.server.URL + "/", ClientID: "local-client", ClientSecret: "local-test-secret", Audience: "local-api", RedirectURL: "https://app.example.test/auth/callback", ManagementClientID: "local-management-client", ManagementClientSecret: "local-management-secret", ManagementAudience: f.managementAudience}
+}
+
+func TestAuth0ManagementAudienceValidation(t *testing.T) {
+	f := newOIDCFixture(t)
+	for _, audience := range []string{"", "tenant.eu.auth0.com/api/v2/", "http://tenant.eu.auth0.com/api/v2/", "https://tenant.eu.auth0.com/", "https://tenant.eu.auth0.com/api/v2", "https://tenant.eu.auth0.com/api/v2/?", "https://tenant.eu.auth0.com/api/v2/?query=1", "https://tenant.eu.auth0.com/api/v2/#fragment", "https://user@tenant.eu.auth0.com/api/v2/", "https://tenant.eu.auth0.com/api/%76%32/"} {
+		t.Run(audience, func(t *testing.T) {
+			config := f.config()
+			config.ManagementAudience = audience
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if _, err := NewAuth0(ctx, config, f.server.Client()); !errors.Is(err, ErrConfiguration) {
+				t.Fatalf("invalid audience configuration accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestAuth0ManagementUsesCanonicalAudienceOnIssuerDomain(t *testing.T) {
+	f := newOIDCFixture(t)
+	for _, canonical := range []bool{false, true} {
+		config := f.config()
+		if !canonical {
+			config.ManagementAudience = config.Issuer + "api/v2/"
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		provider, err := NewAuth0(ctx, config, f.server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, err := provider.Security(ctx, Key{Issuer: config.Issuer, Subject: "auth0|learner"})
+		if canonical {
+			if err != nil || !state.Exists {
+				t.Fatalf("canonical audience rejected: %v", err)
+			}
+		} else if !errors.Is(err, ErrProviderUnavailable) {
+			t.Fatalf("derived audience accepted: %v", err)
+		}
+	}
 }
 
 func TestAuth0CodeFlow(t *testing.T) {
