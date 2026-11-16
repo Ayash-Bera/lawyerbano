@@ -146,6 +146,54 @@ func TestDisposableExternalFullRefundRevokesWithoutInventedTreatment(t *testing.
 	}
 }
 
+func TestDisposableBoundRefundRejectsContradictoryReceipt(t *testing.T) {
+	f := newFinanceFixture(t)
+	sa, o, id, _ := f.approvedRefund(t, payments.RefundRevoke)
+	claim := uuid.NewString()
+	if _, err := f.store.ClaimRefundDispatch(f.ctx, sa, id, claim, finance.RevisionRequest{ExpectedRevision: 2}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := f.store.AuthorizeRefundDispatch(f.ctx, sa, id, claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := payments.RefundDetails{Refund: payments.ProviderRefund{ID: "rfnd_bound", PaymentID: d.Request.PaymentID, Status: "pending", Total: d.Request.Total}, Receipt: id, MerchantContext: d.MerchantContext}
+	if err = f.store.RecordRefundSubmission(f.ctx, id, claim, detail); err != nil {
+		t.Fatal(err)
+	}
+	detail.Refund.Status = "processed"
+	v := capturedObservation(o)
+	v.Refunds = []payments.ProviderRefund{detail.Refund}
+	v.ProcessedRefundPaise, v.Payment.AmountRefundedPaise = 5000, 5000
+	wrong := detail
+	wrong.Receipt = uuid.NewString()
+	if err = f.store.ObserveRefunds(f.ctx, o.Order.ID, v, []payments.RefundDetails{wrong}); !errors.Is(err, checkout.ErrConflict) {
+		t.Fatal("contradictory current receipt accepted", err)
+	}
+	r, err := f.store.Refund(f.ctx, sa, id)
+	if err != nil || r.ExecutionStatus != "pending" || r.EffectiveAccess != "unchanged" || r.ProcessedAt != nil {
+		t.Fatal("contradiction changed case", r, err)
+	}
+	current, err := f.store.Order(f.ctx, f.session, o.Order.ID)
+	if err != nil || string(current.State.Access.EnrollmentState) != "active" || current.State.Financial.ProcessedRefundPaise != 0 {
+		t.Fatal("contradiction changed access/money", current.State, err)
+	}
+	var count int
+	if err = f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.refund_outbox").Scan(&count); err != nil || count != 0 {
+		t.Fatal("contradiction emitted effects", count, err)
+	}
+	if err = f.store.CheckHistory(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.store.ObserveRefunds(f.ctx, o.Order.ID, v, []payments.RefundDetails{detail}); err != nil {
+		t.Fatal(err)
+	}
+	r, err = f.store.Refund(f.ctx, sa, id)
+	if err != nil || r.ExecutionStatus != "processed" || r.EffectiveAccess != "revoked" {
+		t.Fatal("matching receipt rejected", r, err)
+	}
+}
+
 func TestDisposableRefundProcessedTreatmentAndImmutablePurchase(t *testing.T) {
 	for _, access := range []payments.RefundAccessDecision{payments.RefundRetain, payments.RefundRevoke} {
 		t.Run(string(access), func(t *testing.T) {

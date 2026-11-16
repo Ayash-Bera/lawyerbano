@@ -72,6 +72,10 @@ func applyObservedRefunds(ctx context.Context, tx pgx.Tx, o checkout.StoredOrder
 	for _, fact := range v.Refunds {
 		facts[fact.ID] = fact
 	}
+	provided := map[string]payments.RefundDetails{}
+	for _, detail := range details {
+		provided[detail.Refund.ID] = detail
+	}
 	changes := []refundChange{}
 	treatments := []payments.RefundTreatment{}
 	for _, id := range ids {
@@ -97,6 +101,13 @@ func applyObservedRefunds(ctx context.Context, tx pgx.Tx, o checkout.StoredOrder
 		if r.ProviderRefundID != nil {
 			if fact, ok := facts[*r.ProviderRefundID]; ok {
 				copy := payments.RefundDetails{Refund: fact, Receipt: id, MerchantContext: d.MerchantContext}
+				if details != nil {
+					var found bool
+					copy, found = provided[*r.ProviderRefundID]
+					if !found || !refundMatches(d, copy) {
+						return nil, checkout.ErrConflict
+					}
+				}
 				selected = &copy
 			}
 		}
