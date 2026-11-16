@@ -20,6 +20,8 @@ import (
 
 type liveHTTPRepo struct {
 	calls                                          []string
+	lookupKeys                                     []string
+	evidenceCalls                                  []liveEvidenceCall
 	key, id, original                              string
 	input                                          any
 	contexts                                       []context.Context
@@ -29,6 +31,11 @@ type liveHTTPRepo struct {
 	op                                             live.Operation
 	readErr, historyErr, mutationErr, operationErr error
 	onHistory, onMutation                          func()
+}
+
+type liveEvidenceCall struct {
+	classID, requestID, operationID string
+	input                           live.RemovalEvidence
 }
 
 func (f *liveHTTPRepo) note(ctx context.Context, call string) {
@@ -44,6 +51,7 @@ func (f *liveHTTPRepo) CheckHistory(ctx context.Context) error {
 }
 func (f *liveHTTPRepo) Operation(ctx context.Context, _ identity.Session, key string) (live.Operation, error) {
 	f.note(ctx, "operation")
+	f.lookupKeys = append(f.lookupKeys, key)
 	f.key = key
 	return f.op, f.operationErr
 }
@@ -73,10 +81,10 @@ func (f *liveHTTPRepo) mutate(ctx context.Context, call, id, key string, in any)
 	}
 	return live.Operation{OperationID: "private-stale-result"}, f.mutationErr
 }
-func (f *liveHTTPRepo) ChangeTeaching(ctx context.Context, _ identity.Session, id, key string, in live.TeachingRequest) (live.Operation, error) {
+func (f *liveHTTPRepo) ChangeTeaching(ctx context.Context, _ identity.Session, key, id string, in live.TeachingRequest) (live.Operation, error) {
 	return f.mutate(ctx, "teaching", id, key, in)
 }
-func (f *liveHTTPRepo) RequestRemoval(ctx context.Context, _ identity.Session, id, key string, in live.RemovalRequest) (live.Operation, error) {
+func (f *liveHTTPRepo) RequestRemoval(ctx context.Context, _ identity.Session, key, id string, in live.RemovalRequest) (live.Operation, error) {
 	return f.mutate(ctx, "removal", id, key, in)
 }
 func (f *liveHTTPRepo) AuthorizeRemoval(ctx context.Context, _ identity.Session, id, original string) (live.RemovalAuthorization, error) {
@@ -85,6 +93,7 @@ func (f *liveHTTPRepo) AuthorizeRemoval(ctx context.Context, _ identity.Session,
 	return f.authorization, f.readErr
 }
 func (f *liveHTTPRepo) RecordRemovalEvidence(ctx context.Context, _ identity.Session, id, original, key string, in live.RemovalEvidence) (live.Operation, error) {
+	f.evidenceCalls = append(f.evidenceCalls, liveEvidenceCall{id, original, key, in})
 	f.original = original
 	return f.mutate(ctx, "evidence", id, key, in)
 }
@@ -188,9 +197,13 @@ func TestLiveHTTPThreeRemovalIdentifiersAndReplay(t *testing.T) {
 	body := `{"expected_revision":2,"participant_id":"` + scheduleFourth + `","outcome":"sdk_acknowledged"}`
 	for i := 0; i < 2; i++ {
 		liveHTTPResponse(t, liveHTTPRequest(f.router, "POST", path, body), 200)
-		if f.repo.id != scheduleID || f.repo.original != scheduleOther || f.repo.key != scheduleKey || f.repo.input != (live.RemovalEvidence{ExpectedRevision: 2, ParticipantID: scheduleFourth, Outcome: "sdk_acknowledged"}) {
-			t.Fatal(f.repo.id, f.repo.original, f.repo.key, f.repo.input)
-		}
+	}
+	want := liveEvidenceCall{scheduleID, scheduleOther, scheduleKey, live.RemovalEvidence{ExpectedRevision: 2, ParticipantID: scheduleFourth, Outcome: "sdk_acknowledged"}}
+	if !reflect.DeepEqual(f.repo.evidenceCalls, []liveEvidenceCall{want, want}) {
+		t.Fatalf("evidence arguments: got %+v want %+v twice", f.repo.evidenceCalls, want)
+	}
+	if !reflect.DeepEqual(f.repo.lookupKeys, []string{scheduleKey, scheduleKey}) {
+		t.Fatal("receipt lookup changed operation key", f.repo.lookupKeys)
 	}
 	if !reflect.DeepEqual(f.repo.calls, []string{"history", "evidence", "operation", "history", "evidence", "operation"}) {
 		t.Fatal(f.repo.calls)
@@ -219,6 +232,30 @@ func TestLiveHTTPTeachingRemovalAuthorization(t *testing.T) {
 		f = newLiveHTTPFixture(true)
 		mutate(&f.repo.authorization)
 		liveHTTPResponse(t, liveHTTPRequest(f.router, "POST", "/v1/classes/"+scheduleID+"/removals/"+scheduleOther+"/authorize", `{}`), 503)
+	}
+}
+
+func TestLiveHTTPTeachingAndRemovalBindOriginalKey(t *testing.T) {
+	for _, tc := range []struct{ action, kind, resource, target, body string }{
+		{"teaching", "teaching_change", "class", scheduleID, `{"expected_revision":2,"action":"start","reason":"teaching"}`},
+		{"removals", "removal_request", "participant", scheduleFourth, `{"expected_revision":2,"participant_id":"` + scheduleFourth + `","reason":"reviewed"}`},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			f := newLiveHTTPFixture(true)
+			f.repo.op = testLiveOperation(tc.kind, tc.resource, tc.target)
+			var mutations [][2]string
+			f.repo.onMutation = func() { mutations = append(mutations, [2]string{f.repo.key, f.repo.id}) }
+			for i := 0; i < 2; i++ {
+				liveHTTPResponse(t, liveHTTPRequest(f.router, "POST", "/v1/classes/"+scheduleID+"/"+tc.action, tc.body), 200)
+			}
+			want := [][2]string{{scheduleKey, scheduleID}, {scheduleKey, scheduleID}}
+			if !reflect.DeepEqual(mutations, want) {
+				t.Fatalf("mutation key/class before receipt read: got %v want %v", mutations, want)
+			}
+			if f.repo.key != scheduleKey || !reflect.DeepEqual(f.repo.calls, []string{"history", strings.TrimSuffix(tc.action, "s"), "operation", "history", strings.TrimSuffix(tc.action, "s"), "operation"}) {
+				t.Fatal(f.repo.calls, f.repo.key)
+			}
+		})
 	}
 }
 func TestLiveHTTPRedemptionPrivateAndOneShot(t *testing.T) {

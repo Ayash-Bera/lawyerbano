@@ -531,7 +531,7 @@ func (o *LiveOptions) teaching(w http.ResponseWriter, r *http.Request) {
 	if !liveContext(w, r) {
 		return
 	}
-	_, err := o.Repository.ChangeTeaching(r.Context(), liveSession(r), id, key, in)
+	_, err := o.Repository.ChangeTeaching(r.Context(), liveSession(r), key, id, in)
 	liveOperationResponse(w, r, o.Repository.Operation, key, "teaching_change", "class", id, 200, err)
 }
 func (o *LiveOptions) removal(w http.ResponseWriter, r *http.Request) {
@@ -554,7 +554,7 @@ func (o *LiveOptions) removal(w http.ResponseWriter, r *http.Request) {
 	if !liveContext(w, r) {
 		return
 	}
-	_, err := o.Repository.RequestRemoval(r.Context(), liveSession(r), id, key, in)
+	_, err := o.Repository.RequestRemoval(r.Context(), liveSession(r), key, id, in)
 	liveOperationResponse(w, r, o.Repository.Operation, key, "removal_request", "participant", in.ParticipantID, 200, err)
 }
 func (o *LiveOptions) authorizeRemoval(w http.ResponseWriter, r *http.Request) {
