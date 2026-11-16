@@ -1,4 +1,7 @@
-import { attachBridge, recordingState, sdkSucceeded } from "./bridge.js";
+import { attachBridge, installSDKStorage, recordingState, sdkSucceeded } from "./bridge.js";
+
+// The pinned SDK persists join credentials unless both storage globals are isolated before loading it.
+const storage = installSDKStorage(window);
 
 const status = document.getElementById("live-status");
 const root = document.getElementById("meeting-root");
@@ -58,6 +61,7 @@ const adapter = {
     notify = emit;
     status.textContent = "Preparing the classroom view.";
     try {
+      if (!storage) throw new Error("Storage containment unavailable");
       const style = document.createElement("link");
       style.rel = "stylesheet";
       style.href = asset("ui/zoom-meetingsdk.css");
@@ -126,6 +130,7 @@ const adapter = {
   async dispose() {
     active = false;
     notify = undefined;
+    storage?.dispose();
     for (const cancel of [...loads]) cancel();
     try {
       if (view === "component" && client) for (const [name, handler] of listeners) client.off(name, handler);

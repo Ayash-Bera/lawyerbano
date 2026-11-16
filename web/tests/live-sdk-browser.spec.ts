@@ -4,13 +4,25 @@ type BridgeEvent = { version: number; nonce?: string; seq?: number; type: string
 type TestWindow = Window & { liveTest?: { port: MessagePort; frame: HTMLIFrameElement; events: BridgeEvent[]; seq: number; ready: boolean } };
 const nonce = "bc".repeat(32);
 
-async function mount(page: Page) {
+async function mount(page: Page, holdSDKNetwork = false) {
   const blocked: string[] = [];
   const missing: string[] = [];
   const errors: string[] = [];
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let reusedPriorCredential = false;
+  let currentCredentialForwarded = false;
   page.on("pageerror", (error) => errors.push(error.message));
   await page.context().route("**/*", async (route) => {
     const url = new URL(route.request().url());
+    const sdkRequest = route.request().frame().url().includes("/live-sdk/");
+    if (sdkRequest && holdSDKNetwork && !(url.origin === "http://127.0.0.1:3104" && url.pathname.startsWith("/live-sdk/"))) {
+      blocked.push(url.origin);
+      reusedPriorCredential ||= (route.request().postData() ?? "").includes("prior-sdk-credential") || url.href.includes("prior-sdk-credential");
+      currentCredentialForwarded ||= /synthetic-(registrant|host)-sdk1/.test((route.request().postData() ?? "") + url.href);
+      await held;
+      return route.abort("blockedbyclient");
+    }
     if (["http://127.0.0.1:3104", "http://127.0.0.1:8080"].includes(url.origin)) return route.continue();
     blocked.push(url.origin);
     return route.abort("blockedbyclient");
@@ -45,7 +57,8 @@ async function mount(page: Page) {
   }, { nonce });
   await expect(page.frameLocator("iframe[title='Isolated classroom SDK']").getByRole("status")).toContainText("Waiting for the classroom connection");
   await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.ready)).toBe(true);
-  return { blocked, missing, errors };
+  return { blocked, missing, errors, release, reusedPriorCredential: () => reusedPriorCredential,
+    currentCredentialForwarded: () => currentCredentialForwarded };
 }
 
 async function command(page: Page, type: string, payload = {}) {
@@ -139,3 +152,87 @@ test("wrong channel nonce never loads the SDK", async ({ page }) => {
   expect(blocked).toEqual([]);
   await command(page, "dispose");
 });
+
+for (const view of ["component", "client"] as const) {
+  for (const role of ["student", "host"] as const) {
+    test(`actual ${view} ${role} join keeps credentials outside native browser storage`, async ({ page }) => {
+      const network = await mount(page, true);
+      await page.evaluate(() => {
+        for (const key of ["WEB_CLIENT_TK", "WEB_CLIENT_ZSK", "WEB_CLIENT_ZTK", "WEB-CLIENT_ZAK"]) {
+          sessionStorage.setItem(key, "prior-sdk-credential");
+        }
+        localStorage.setItem("unrelated-preference", "preserve");
+      });
+      const nativeSnapshot = await page.evaluate(() => JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)]));
+      await command(page, "initialize", { view });
+      await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type), { timeout: 20000 }).toBe("initialized");
+      const frame = page.frames().find((f) => f.url().endsWith("/live-sdk/frame.html"))!;
+      const now = Math.floor(Date.now() / 1000);
+      const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const signature = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ appKey: "local-sdk-key", mn: "12345678901", role: role === "host" ? 1 : 0, iat: now - 30, exp: now + 1800, tokenExp: now + 1800 })}.local-test-only`;
+      const token = role === "student" ? "synthetic-registrant-sdk1" : "synthetic-host-sdk1";
+      await command(page, "join", { credentials: {
+        class_id: "4193dfba-7c14-4322-821d-a590ce05d74b", class_revision: 2, role,
+        meeting_number: "12345678901", sdk_key: "local-sdk-key", signature,
+        password: "local-password", user_name: "Local storage check", user_email: "local@example.invalid",
+        registrant_token: role === "student" ? token : null, zak: role === "host" ? token : null,
+        expires_at: new Date((now + 1800) * 1000).toISOString(), registration_status: role === "student" ? "approved" : "not_required",
+      } });
+      if (view === "client" && role === "student") {
+        await expect.poll(network.currentCredentialForwarded).toBe(true);
+      } else {
+        await expect.poll(() => frame.evaluate((token) => [sessionStorage, localStorage]
+          .some((storage) => Object.keys(storage).some((key) => storage.getItem(key)?.includes(token))), token)).toBe(true);
+      }
+      const nativeContainsCredential = await page.evaluate(({ token, signature }) => [sessionStorage, localStorage]
+        .some((storage) => Object.keys(storage).some((key) => {
+          const value = storage.getItem(key) ?? "";
+          return value.includes(token) || value.includes(signature);
+        })), { token, signature });
+      expect(nativeContainsCredential).toBe(false);
+      expect(network.reusedPriorCredential()).toBe(false);
+      expect(await frame.evaluate(() => [sessionStorage, localStorage].some((storage) => Object.keys(storage)
+        .some((key) => storage.getItem(key)?.includes("prior-sdk-credential"))))).toBe(false);
+      expect(await page.evaluate((snapshot) => JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)]) === snapshot, nativeSnapshot)).toBe(true);
+      await command(page, "dispose");
+      await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("left");
+      expect(await frame.evaluate(() => sessionStorage.length === 0 && localStorage.length === 0)).toBe(true);
+      await frame.evaluate(() => { sessionStorage.setItem("late", "synthetic-late"); localStorage.setItem("late", "synthetic-late"); });
+      expect(await frame.evaluate(() => sessionStorage.length === 0 && localStorage.length === 0)).toBe(true);
+      network.release();
+      await page.evaluate(() => { const current = (window as TestWindow).liveTest; current?.port.close(); current?.frame.remove(); });
+      await mount(page);
+      const nextFrame = page.frames().find((f) => f.url().endsWith("/live-sdk/frame.html"))!;
+      expect(await nextFrame.evaluate(() => sessionStorage.length === 0 && localStorage.length === 0)).toBe(true);
+      await command(page, "initialize", { view });
+      await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type), { timeout: 20000 }).toBe("initialized");
+      expect(await nextFrame.evaluate(() => [sessionStorage, localStorage].some((storage) => Object.keys(storage)
+        .some((key) => /synthetic-(registrant|host)-sdk1|prior-sdk-credential/.test(storage.getItem(key) ?? ""))))).toBe(false);
+      expect(await page.evaluate(() => localStorage.getItem("unrelated-preference"))).toBe("preserve");
+      expect(await page.evaluate(() => sessionStorage.getItem("WEB_CLIENT_ZTK") === "prior-sdk-credential")).toBe(true);
+      expect(await page.evaluate((snapshot) => JSON.stringify([Object.entries(sessionStorage), Object.entries(localStorage)]) === snapshot, nativeSnapshot)).toBe(true);
+      await command(page, "dispose");
+      await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("left");
+    });
+  }
+}
+
+for (const locked of ["sessionStorage", "localStorage"] as const) {
+  test(`locked ${locked} fails closed before any SDK asset loads`, async ({ page }) => {
+    await page.addInitScript((locked) => {
+      if (location.pathname !== "/live-sdk/frame.html") return;
+      Object.defineProperty(window, locked, { configurable: false, get() { throw new Error("Storage unavailable"); } });
+    }, locked);
+    const network = await mount(page);
+    const scripts: string[] = [];
+    page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/live-sdk/sdk/")) scripts.push(request.url()); });
+    await command(page, "initialize", { view: "component" });
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.code)).toBe("initialize_failed");
+    const frame = page.frames().find((f) => f.url().endsWith("/live-sdk/frame.html"))!;
+    expect(await frame.evaluate(() => "React" in window || "ZoomMtgEmbedded" in window)).toBe(false);
+    expect(scripts).toEqual([]);
+    expect(network.blocked).toEqual([]);
+    await command(page, "dispose");
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("left");
+  });
+}

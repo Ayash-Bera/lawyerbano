@@ -36,6 +36,56 @@ const telemetrySchema = z.discriminatedUnion("type", [
 
 export const sdkSucceeded = (result) => result === "";
 
+export function installSDKStorage(win) {
+  let active = true;
+  const stores = [];
+  const dispose = () => { active = false; for (const values of stores) values.clear(); };
+  function memoryStorage() {
+    const values = new Map();
+    stores.push(values);
+    const target = Object.create(null);
+    Object.defineProperties(target, {
+      length: { get: () => values.size },
+      getItem: { value: (key) => values.get(String(key)) ?? null },
+      setItem: { value: (key, value) => { if (active) values.set(String(key), String(value)); } },
+      removeItem: { value: (key) => { values.delete(String(key)); } },
+      clear: { value: () => values.clear() },
+      key: { value: (index) => [...values.keys()][Number(index) >>> 0] ?? null },
+    });
+    return new Proxy(target, {
+      get: (object, key) => Reflect.has(object, key) ? Reflect.get(object, key) : values.get(key),
+      set(object, key, value) {
+        if (typeof key !== "string" || Reflect.has(object, key)) return false;
+        if (active) values.set(key, String(value));
+        return true;
+      },
+      deleteProperty(object, key) {
+        if (Reflect.has(object, key)) return false;
+        values.delete(key);
+        return true;
+      },
+      has: (object, key) => Reflect.has(object, key) || values.has(key),
+      ownKeys: (object) => [...Reflect.ownKeys(object), ...[...values.keys()].filter((key) => !Reflect.has(object, key))],
+      getOwnPropertyDescriptor: (object, key) => Reflect.getOwnPropertyDescriptor(object, key)
+        ?? (values.has(key) ? { value: values.get(key), writable: true, enumerable: true, configurable: true } : undefined),
+      defineProperty: () => false,
+    });
+  }
+  try {
+    const names = ["sessionStorage", "localStorage"];
+    if (names.some((name) => Object.getOwnPropertyDescriptor(win, name)?.configurable === false)) return null;
+    for (const name of names) {
+      const value = memoryStorage();
+      Object.defineProperty(win, name, { value, writable: false, configurable: false });
+      if (Object.getOwnPropertyDescriptor(win, name)?.value !== value) throw new Error("Storage containment unavailable");
+    }
+    return { dispose };
+  } catch {
+    dispose();
+    return null;
+  }
+}
+
 export function recordingState(view, payload) {
   const value = view === "component" ? payload : payload?.recording;
   if (value === "Recording" && view === "component" || value === "recording" && view === "client") return "recording";

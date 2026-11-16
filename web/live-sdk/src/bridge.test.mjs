@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { attachBridge } from "./bridge.js";
+import * as bridgeModule from "./bridge.js";
 
 const origin = "https://local.example";
 const nonce = "ac".repeat(32);
@@ -329,4 +330,63 @@ test("recording normalization uses only the pinned SDK status and never forwards
   for (const value of [null, "Recording", {}, { recording: true }, { recording: "constructor" }]) {
     assert.equal(bridge.recordingState?.("client", value), "unknown");
   }
+});
+
+
+test("SDK storage is document-local, string-valued and never reads native stores", () => {
+  const native = new Map([["prior", "outside"]]);
+  const win = {};
+  for (const key of ["sessionStorage", "localStorage"]) {
+    Object.defineProperty(win, key, { configurable: true, get() { throw new Error("Native storage accessed"); } });
+  }
+  const installed = bridgeModule.installSDKStorage(win);
+  assert.ok(installed);
+  const session = win.sessionStorage;
+  const local = win.localStorage;
+  assert.equal(session.getItem("prior"), null);
+  session.setItem("credential", "synthetic-current");
+  session.setItem("__proto__", "safe");
+  session.named = 42;
+  assert.equal(session.named, "42");
+  assert.equal(session.getItem("named"), "42");
+  assert.equal(session.length, 3);
+  assert.equal(session.key(0), "credential");
+  assert.equal(session.key(9), null);
+  assert.deepEqual(Object.keys(session), ["credential", "__proto__", "named"]);
+  assert.equal(local.getItem("credential"), null);
+  local.setItem("local-credential", "synthetic-local");
+  assert.equal(native.get("prior"), "outside");
+  assert.equal(Reflect.set(win, "sessionStorage", {}), false);
+  assert.equal(Reflect.deleteProperty(win, "localStorage"), false);
+  delete session.named;
+  session.removeItem("__proto__");
+  assert.equal(session.length, 1);
+  installed.dispose();
+  session.setItem("late", "synthetic-late");
+  local.late = "synthetic-late";
+  assert.equal(session.length, 0);
+  assert.equal(local.length, 0);
+  assert.equal(session.getItem("credential"), null);
+  assert.deepEqual(Object.keys(session), []);
+  const next = {};
+  assert.ok(bridgeModule.installSDKStorage(next));
+  assert.equal(next.sessionStorage.length, 0);
+  assert.equal(next.localStorage.length, 0);
+});
+
+test("SDK storage containment fails closed for locked or rejected Window properties", () => {
+  for (const key of ["sessionStorage", "localStorage"]) {
+    const win = {};
+    Object.defineProperty(win, key, { configurable: false, get() { throw new Error("Native storage accessed"); } });
+    assert.equal(bridgeModule.installSDKStorage(win), null);
+  }
+  assert.equal(bridgeModule.installSDKStorage(Object.preventExtensions({})), null);
+  const partiallyInstalled = new Proxy({}, {
+    defineProperty(target, key, descriptor) {
+      return key === "localStorage" ? false : Reflect.defineProperty(target, key, descriptor);
+    },
+  });
+  assert.equal(bridgeModule.installSDKStorage(partiallyInstalled), null);
+  partiallyInstalled.sessionStorage.setItem("late", "discard");
+  assert.equal(partiallyInstalled.sessionStorage.length, 0);
 });
