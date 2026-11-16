@@ -129,9 +129,12 @@ WHERE p.merchant_context=$1 AND f.state='confirmed' AND p.observed_at>=$2 AND p.
 		return exportRowsResult{}, err
 	}
 	defer rows.Close()
-	count, rawBytes, textBytes := 0, 0, 0
+	count, remaining := 0, finance.ExportMaxBytes
 	for _, h := range out.headers {
-		textBytes += len(h)
+		if len(h) > remaining {
+			return exportRowsResult{}, csvexport.ErrLimit
+		}
+		remaining -= len(h)
 	}
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
@@ -145,10 +148,10 @@ WHERE p.merchant_context=$1 AND f.state='confirmed' AND p.observed_at>=$2 AND p.
 		if err := rows.Scan(&r.id, &r.order, &r.payment, &r.at, &r.raw, &r.kind, &r.operationOrder, &r.actor, &r.result, &r.quoteID, &r.student, &r.batch, &r.merchant, &r.providerOrder, &r.receipt, &r.course, &r.quoteBatch, &r.quoteStudent, &r.quoteMerchant, &r.snapshot, &r.hash); err != nil {
 			return exportRowsResult{}, err
 		}
-		if len(r.raw) > 96<<10 || len(r.raw) > finance.ExportMaxBytes-rawBytes {
+		if len(r.raw) > 96<<10 || len(r.raw) > remaining {
 			return exportRowsResult{}, csvexport.ErrLimit
 		}
-		rawBytes += len(r.raw)
+		remaining -= len(r.raw)
 		observation, err := r.validate(s.options.MerchantContext)
 		if err != nil {
 			return exportRowsResult{}, err
@@ -162,10 +165,10 @@ WHERE p.merchant_context=$1 AND f.state='confirmed' AND p.observed_at>=$2 AND p.
 				if !utf8.ValidString(cell.Value) || strings.ContainsRune(cell.Value, 0) {
 					return checkout.ErrRecovery
 				}
-				if len(cell.Value) > 16384 || len(cell.Value) > finance.ExportMaxBytes-textBytes {
+				if len(cell.Value) > 16384 || len(cell.Value) > remaining {
 					return csvexport.ErrLimit
 				}
-				textBytes += len(cell.Value)
+				remaining -= len(cell.Value)
 			}
 			out.rows = append(out.rows, cells)
 			return nil

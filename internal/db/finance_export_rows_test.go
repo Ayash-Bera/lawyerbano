@@ -301,6 +301,74 @@ func TestDisposableExportRowsByteLimits(t *testing.T) {
 	}
 }
 
+func TestDisposableExportRowsCombinedByteBudget(t *testing.T) {
+	for _, excess := range []int{0, 1} {
+		t.Run(fmt.Sprint(excess), func(t *testing.T) {
+			f, o, actor := exportRowsFixture(t)
+			v := exportObservation(o)
+			v.CaptureTiming.Reference = ""
+			at := time.Now().UTC().Truncate(time.Second)
+			headers := strings.Split("observation_id,observed_at,order_id,course_id,batch_id,provider_order_id,provider_payment_id,status,currency,amount_paise,refunded_paise,captured", ",")
+			cells := []string{uuid.Nil.String(), at.Format(time.RFC3339Nano), o.Order.ID, o.Order.Quote.CourseID, o.Order.Quote.BatchID, v.Order.ID, v.Payment.ID, "captured", "INR", "11800", "0", "true"}
+			headerBytes, rowBytes := 0, 0
+			for _, value := range headers {
+				headerBytes += len(value)
+			}
+			for _, value := range cells {
+				rowBytes += len(value)
+			}
+			const count = 180
+			textBytes := headerBytes + count*rowBytes
+			rawBudget := finance.ExportMaxBytes - textBytes + excess
+			base, err := json.Marshal(v)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawBytes := 0
+			for i := range count {
+				size := rawBudget / count
+				if i < rawBudget%count {
+					size++
+				}
+				if size <= len(base) || size > 96<<10 {
+					t.Fatal("invalid source size", size)
+				}
+				v.CaptureTiming.Reference = strings.Repeat("r", size-len(base))
+				raw, err := json.Marshal(v)
+				if err != nil || len(raw) != size {
+					t.Fatal("invalid source fixture", len(raw), size, err)
+				}
+				rawBytes += len(raw)
+				insertExportObservation(t, f, o, v, at, nil)
+			}
+			if rawBytes >= finance.ExportMaxBytes || textBytes >= finance.ExportMaxBytes || rawBytes+textBytes != finance.ExportMaxBytes+excess {
+				t.Fatal("invalid combined fixture", rawBytes, textBytes)
+			}
+			w := exportRowsWork(t, f, actor, "payments", finance.ExportScope{Kind: "platform"})
+			if excess != 0 {
+				requireExportRowsError(t, f, f.ctx, w, csvexport.ErrLimit)
+				return
+			}
+			h, rows, err := f.store.ExportRows(f.ctx, w)
+			if err != nil || !reflect.DeepEqual(h, headers) || len(rows) != count {
+				t.Fatal("exact combined limit", h, len(rows), err)
+			}
+			actualBytes := rawBytes
+			for _, value := range h {
+				actualBytes += len(value)
+			}
+			for _, row := range rows {
+				for _, cell := range row {
+					actualBytes += len(cell.Value)
+				}
+			}
+			if actualBytes != finance.ExportMaxBytes {
+				t.Fatal("boundary projection differs", actualBytes)
+			}
+		})
+	}
+}
+
 func TestDisposableExportRowsScopeExcludesOtherCourseAndBatch(t *testing.T) {
 	f, o, actor := exportRowsFixture(t)
 	v := exportObservation(o)
