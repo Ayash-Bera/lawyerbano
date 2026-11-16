@@ -441,27 +441,38 @@ test("controlled contract: exact original document lookup and actor-bound PDF do
   expect((await download).suggestedFilename()).toBe(`invoice-${original}.pdf`);
   expect(downloadPosts).toBe(1);
 });
-test("controlled contract: locally reviewed dispute remains separate from provider status", async ({
-  page,
-}) => {
-  await contract(page, "admin", () => ({
-    data: {
-      dispute: {
-        ...disputeFixture(),
-        review_status: "reviewed",
-        provider_status: "under_review",
-        amount_paise: "9223372036854775807",
+for (const [currency, amount] of [
+  ["INR", "₹92,23,37,20,36,85,47,758.07"],
+  ["USD", "92,23,37,20,36,85,47,75,807 minor units (USD)"],
+] as const) {
+  test(`controlled contract: locally reviewed ${currency} dispute preserves supplied currency and provider status`, async ({
+    page,
+  }) => {
+    await contract(page, "admin", () => ({
+      data: {
+        dispute: {
+          ...disputeFixture(),
+          review_status: "reviewed",
+          provider_status: "under_review",
+          amount_paise: "9223372036854775807",
+          currency,
+        },
       },
-    },
-  }));
-  await page.goto(`/staff/disputes/${ids.dispute}`);
-  await expect(page.getByText("under review", { exact: true })).toBeVisible();
-  await expect(page.getByText("reviewed", { exact: true })).toBeVisible();
-  await expect(page.getByText("₹92,23,37,20,36,85,47,758.07")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Mark reviewed" })).toHaveCount(
-    0,
-  );
-});
+    }));
+    await page.goto(`/staff/disputes/${ids.dispute}`);
+    await expect(page.getByText("under review", { exact: true })).toBeVisible();
+    await expect(page.getByText("reviewed", { exact: true })).toBeVisible();
+    await expect(page.getByText(amount)).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Mark reviewed" }),
+    ).toHaveCount(0);
+    if (currency === "USD")
+      await page.screenshot({
+        path: "/tmp/lawyerbano-t06-controlled-dispute-currency.png",
+        fullPage: true,
+      });
+  });
+}
 test("controlled contract: restored export hold survives failed tuple rechecks until original receipt resolution", async ({
   page,
 }) => {

@@ -181,7 +181,10 @@ export const disputeSchema = z
     provider_status: z.string(),
     reason_code: z.string(),
     amount_paise: nonnegativeReportMoney,
-    currency: z.literal("INR"),
+    currency: z
+      .string()
+      .length(3)
+      .regex(/^[A-Z]{3}$/),
     respond_by: time.nullable(),
     created_at: time,
     observed_at: time,

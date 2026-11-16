@@ -212,6 +212,25 @@ it("rejects pending resource records with no recoverable original operation", ()
     }).success,
   ).toBe(false);
 });
+it.each(["USD", "JPY"])(
+  "preserves a supplied %s dispute currency without changing refund currency",
+  (currency) => {
+    expect(
+      disputeSchema.parse({ ...disputeFixture(), currency }).currency,
+    ).toBe(currency);
+    expect(
+      refundSchema.safeParse({ ...refundFixture(), currency }).success,
+    ).toBe(false);
+  },
+);
+it.each(["usd", "US", "USDD", "U1D", " USD", "USD\n", null])(
+  "rejects malformed dispute currency %j",
+  (currency) => {
+    expect(
+      disputeSchema.safeParse({ ...disputeFixture(), currency }).success,
+    ).toBe(false);
+  },
+);
 it("does not allow a replacement export while its current operation is pending", () => {
   expect(
     exportAttemptSchema.safeParse({

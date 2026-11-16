@@ -16,13 +16,15 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-function setup() {
+function setup(disputeCurrency = "INR") {
   vi.stubGlobal("fetch", async (url: URL) => {
     if (url.pathname === "/v1/me") return jsonReply(sessionFixture("admin"));
     if (url.pathname === "/v1/capabilities")
       return jsonReply(financeCapabilities);
     if (url.pathname.includes("/disputes/"))
-      return jsonReply({ dispute: disputeFixture() });
+      return jsonReply({
+        dispute: { ...disputeFixture(), currency: disputeCurrency },
+      });
     if (url.pathname.endsWith("reconciliation"))
       return jsonReply({
         id: null,
@@ -94,3 +96,13 @@ it("separates local dispute review from provider resolution without admin mutati
     screen.queryByRole("button", { name: "Suspend access for this case" }),
   ).not.toBeInTheDocument();
 });
+it.each(["USD", "JPY"])(
+  "renders a supplied %s dispute in exact minor units without an inferred rupee value",
+  async (currency) => {
+    setup(currency)(<Disputes id={ids.dispute} />);
+    expect(
+      await screen.findByText(`10,000 minor units (${currency})`),
+    ).toBeVisible();
+    expect(screen.queryByText("₹100.00")).not.toBeInTheDocument();
+  },
+);
