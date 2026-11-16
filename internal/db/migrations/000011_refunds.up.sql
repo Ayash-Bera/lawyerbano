@@ -86,6 +86,20 @@ CREATE TABLE app.refund_dispatches (
  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX refund_dispatch_payment ON app.refund_dispatches(merchant_context,payment_id,refund_id);
+CREATE FUNCTION app.check_refund_dispatch_approval() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,app AS $$
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM app.refund_decisions d
+  WHERE d.id=NEW.approval_operation_id AND d.refund_id=NEW.refund_id AND d.decision='approve'
+   AND d.revision=NEW.approval_revision AND d.amount_paise=NEW.amount_paise
+   AND d.access_treatment=NEW.access_treatment
+ ) THEN
+  RAISE EXCEPTION 'refund dispatch approval mismatch' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+CREATE TRIGGER refund_dispatch_approval BEFORE INSERT ON app.refund_dispatches FOR EACH ROW EXECUTE FUNCTION app.check_refund_dispatch_approval();
 CREATE TRIGGER refund_dispatch_immutable BEFORE UPDATE OR DELETE ON app.refund_dispatches FOR EACH ROW EXECUTE FUNCTION app.immutable_catalog_version();
 
 CREATE TABLE app.refund_observations (
