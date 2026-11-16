@@ -6,6 +6,9 @@ import { SessionGate, roleNames, SignOutButton } from "./account";
 import { useSession } from "./session-provider";
 import { StaffList, StaffPermissions, UnavailableFeature } from "./staff";
 import { CatalogueAdmin } from "./catalogue-admin";
+import { StaffRefunds } from "./finance-refunds";
+import { FinanceReports, Disputes } from "./finance-reports";
+import { Documents } from "./finance-documents";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -43,6 +46,11 @@ const spaces = {
       ["Courses", "/courses"],
       ["Schedule", "/schedule"],
       ["Permissions", "/permissions"],
+      ["Refunds", "/refunds"],
+      ["Finance", "/finance"],
+      ["Disputes", "/disputes"],
+      ["Documents", "/documents"],
+      ["Exports", "/exports"],
     ],
   },
 };
@@ -90,6 +98,9 @@ export function WorkspaceShell({
             aria-label={`${role} workspace navigation`}
             className="workspace-nav"
           >
+            {role === "instructor" && (
+              <Link href="/staff/exports">Financial exports</Link>
+            )}
             {space.links
               .filter(
                 ([, path]) =>
@@ -108,7 +119,21 @@ export function WorkspaceShell({
               ))}
           </nav>
           <div className="min-w-0">
-            {role === "staff" && current === "/students" ? (
+            {role === "staff" &&
+            section[0] === "refunds" &&
+            section.length <= 2 ? (
+              <StaffRefunds id={section[1]} />
+            ) : role === "staff" && current === "/finance" ? (
+              <FinanceReports />
+            ) : role === "staff" &&
+              section[0] === "disputes" &&
+              section.length <= 2 ? (
+              <Disputes id={section[1]} />
+            ) : role === "staff" &&
+              section[0] === "documents" &&
+              section.length <= 2 ? (
+              <Documents documentId={section[1]} />
+            ) : role === "staff" && current === "/students" ? (
               <StaffList kind="students" />
             ) : role === "staff" && current === "/leads" ? (
               <StaffList kind="leads" />

@@ -675,6 +675,14 @@ function OwnedOrder({ id }: { id: string }) {
         }}
       />
       <QuoteSummary quote={order.quote} />
+      <div className="flex flex-wrap gap-4">
+        <Link className="text-link" href={`/orders/${id}/refunds`}>
+          Refund requests
+        </Link>
+        <Link className="text-link" href={`/orders/${id}/documents`}>
+          Invoices and credit notes
+        </Link>
+      </div>
       <Link className="text-link" href="/account#orders">
         Your order history
       </Link>

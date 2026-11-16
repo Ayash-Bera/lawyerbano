@@ -1,9 +1,10 @@
 import { isCanonicalId } from "./identifiers";
 
 function paymentDestination(value: string): boolean {
+  const order = /^\/orders\/([^/]+)(?:\/(?:refunds|documents))?$/.exec(value);
   return (
     (value.startsWith("/checkout?batch=") && isCanonicalId(value.slice(16))) ||
-    (value.startsWith("/orders/") && isCanonicalId(value.slice(8)))
+    (!!order && isCanonicalId(order[1]))
   );
 }
 

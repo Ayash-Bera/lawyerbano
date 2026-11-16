@@ -39,6 +39,18 @@ it("drops arbitrary query values and fragments from the return destination", () 
 
 const batch = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const order = "11111111-2222-3333-4444-555555555555";
+it.each(["refunds", "documents"])(
+  "preserves the owned %s continuation without extra query or nesting",
+  (section) => {
+    const path = `/orders/${order}/${section}`;
+    expect(safeReturnPath(path)).toBe(path);
+    expect(safeReturnPath(completeProfilePath(path))).toBe(
+      completeProfilePath(path),
+    );
+    expect(safeReturnPath(path + "?token=x")).toBe("/account");
+    expect(safeReturnPath(path + "/other")).toBe("/account");
+  },
+);
 it("keeps an already wrapped one-level profile return during managed sign-in", () => {
   const target = `/account/complete-profile?return_to=${encodeURIComponent(`/orders/${order}`)}`;
   expect(completeProfilePath(target)).toBe(target);

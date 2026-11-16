@@ -20,6 +20,23 @@ import {
 } from "./checkout-contract";
 import { canonicalIdSchema } from "./identifiers";
 import {
+  financeOperationSchema,
+  refundSchema,
+  refundViewSchema,
+  reconciliationSchema,
+  settlementSchema,
+  disputeSchema,
+  documentSchema,
+  downloadGrantSchema,
+  exportScopesSchema,
+  exportSchema,
+  exportAttemptSchema,
+  type FinanceOperation,
+  type RefundDecision,
+  type DownloadGrant,
+  type ExportInput,
+} from "./finance-contract";
+import {
   staffCourseSchema,
   staffBatchSchema,
   catalogueReceiptSchema,
@@ -79,6 +96,10 @@ const capabilitiesSchema = z.object({
   instructor_roster: z.boolean().optional(),
   staff_catalogue: z.boolean().optional(),
   instructor_catalogue: z.boolean().optional(),
+  refunds: z.boolean().default(false),
+  finance_reports: z.boolean().default(false),
+  documents: z.boolean().default(false),
+  payment_exports: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 const errorSchema = z.object({
@@ -219,7 +240,309 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       throw new ApiError("invalid_response", result.status);
     return { ...result.data, pending: result.status === 202 };
   }
+  async function financeRequest(
+    path: string,
+    key: string,
+    kind?: FinanceOperation["resource_kind"],
+    resourceId?: string,
+    init?: RequestInit,
+  ) {
+    const result = await request(path, financeOperationSchema, init);
+    if (
+      result.operation_id !== key ||
+      (kind && result.resource_kind !== kind) ||
+      (resourceId &&
+        result.resource_id !== null &&
+        result.resource_id !== resourceId)
+    )
+      throw new ApiError("invalid_response");
+    return result;
+  }
+  function exportParams(body: ExportInput) {
+    return new URLSearchParams({
+      dataset: body.dataset,
+      scope_kind: body.scope.kind,
+      scope_id: body.scope.id,
+      from: body.from,
+      to: body.to,
+    });
+  }
   return {
+    financeOperation(key: string) {
+      return financeRequest(
+        `/v1/finance/operations/${encodeURIComponent(key)}`,
+        key,
+      );
+    },
+    async orderRefunds(id: string, cursor?: string) {
+      const result = await request(
+        `/v1/orders/${encodeURIComponent(id)}/refunds?${listQuery({ cursor })}`,
+        refundViewSchema,
+      );
+      if (
+        result.order_id !== id ||
+        result.refunds.some((item) => item.order_id !== id)
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    requestRefund(
+      csrf: string,
+      orderId: string,
+      body: { reason: string },
+      key: string,
+    ) {
+      return financeRequest(
+        `/v1/orders/${encodeURIComponent(orderId)}/refunds`,
+        key,
+        "refund",
+        key,
+        mutation("POST", csrf, body, key),
+      );
+    },
+    async refund(id: string) {
+      const result = await request(
+        `/v1/refunds/${encodeURIComponent(id)}`,
+        z.object({ refund: refundSchema }),
+      );
+      if (result.refund.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    staffRefunds(cursor?: string, approval_status?: string) {
+      const params = listQuery({ cursor });
+      if (approval_status) params.set("approval_status", approval_status);
+      return request(
+        `/v1/staff/refunds?${params}`,
+        z.object({
+          refunds: z.array(refundSchema),
+          next_cursor: canonicalIdSchema.nullable(),
+        }),
+      );
+    },
+    decideRefund(csrf: string, id: string, body: RefundDecision, key: string) {
+      return financeRequest(
+        `/v1/staff/refunds/${encodeURIComponent(id)}/decision`,
+        key,
+        "refund",
+        id,
+        mutation("POST", csrf, body, key),
+      );
+    },
+    refundAction(
+      csrf: string,
+      id: string,
+      action: "cancel" | "execute" | "reconcile",
+      body: { expected_revision: number; reason?: string },
+      key: string,
+    ) {
+      return financeRequest(
+        `/v1/staff/refunds/${encodeURIComponent(id)}/${action}`,
+        key,
+        "refund",
+        id,
+        mutation("POST", csrf, body, key),
+      );
+    },
+    async reconciliation(date: string) {
+      const result = await request(
+        `/v1/staff/finance/reconciliation?${new URLSearchParams({ date })}`,
+        reconciliationSchema,
+      );
+      if (result.date !== date) throw new ApiError("invalid_response");
+      return result;
+    },
+    reconcileFinance(csrf: string, date: string, key: string) {
+      return financeRequest(
+        "/v1/staff/finance/reconciliation",
+        key,
+        "reconciliation",
+        undefined,
+        mutation("POST", csrf, { date }, key),
+      );
+    },
+    settlements(cursor?: string) {
+      return request(
+        `/v1/staff/finance/settlements?${listQuery({ cursor })}`,
+        z.object({
+          settlements: z.array(settlementSchema),
+          next_cursor: canonicalIdSchema.nullable(),
+        }),
+      );
+    },
+    disputes(cursor?: string) {
+      return request(
+        `/v1/staff/disputes?${listQuery({ cursor })}`,
+        z.object({
+          disputes: z.array(disputeSchema),
+          next_cursor: canonicalIdSchema.nullable(),
+        }),
+      );
+    },
+    async dispute(id: string) {
+      const result = await request(
+        `/v1/staff/disputes/${encodeURIComponent(id)}`,
+        z.object({ dispute: disputeSchema }),
+      );
+      if (result.dispute.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    disputeAction(
+      csrf: string,
+      id: string,
+      action: "review" | "access" | "reconcile",
+      body: {
+        expected_revision: number;
+        reason?: string;
+        decision?: "suspend" | "release_suspension";
+      },
+      key: string,
+    ) {
+      return financeRequest(
+        `/v1/staff/disputes/${encodeURIComponent(id)}/${action}`,
+        key,
+        "dispute",
+        id,
+        mutation("POST", csrf, body, key),
+      );
+    },
+    async orderDocuments(id: string) {
+      const result = await request(
+        `/v1/orders/${encodeURIComponent(id)}/documents`,
+        z.object({ documents: z.array(documentSchema) }),
+      );
+      if (result.documents.some((doc) => doc.order_id !== id))
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    staffDocuments(cursor?: string) {
+      return request(
+        `/v1/staff/documents?${listQuery({ cursor })}`,
+        z.object({
+          documents: z.array(documentSchema),
+          next_cursor: canonicalIdSchema.nullable(),
+        }),
+      );
+    },
+    async financeDocument(id: string) {
+      const result = await request(
+        `/v1/documents/${encodeURIComponent(id)}`,
+        z.object({ document: documentSchema }),
+      );
+      if (result.document.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    renderDocument(
+      csrf: string,
+      id: string,
+      expected_revision: number,
+      key: string,
+    ) {
+      return financeRequest(
+        `/v1/staff/documents/${encodeURIComponent(id)}/render`,
+        key,
+        "document",
+        id,
+        mutation("POST", csrf, { expected_revision }, key),
+      );
+    },
+    documentDownload(
+      csrf: string,
+      id: string,
+      expected_revision: number,
+      key: string,
+    ) {
+      return request(
+        `/v1/documents/${encodeURIComponent(id)}/download`,
+        downloadGrantSchema,
+        mutation("POST", csrf, { expected_revision }, key),
+      );
+    },
+    exportScopes() {
+      return request("/v1/finance/export-scopes", exportScopesSchema);
+    },
+    exportAttempt(body: ExportInput) {
+      return request(
+        `/v1/finance/export-attempt?${exportParams(body)}`,
+        exportAttemptSchema,
+      );
+    },
+    createExport(csrf: string, body: ExportInput, key: string) {
+      return financeRequest(
+        "/v1/finance/exports",
+        key,
+        "export",
+        key,
+        mutation("POST", csrf, body, key),
+      );
+    },
+    exports(cursor?: string) {
+      return request(
+        `/v1/finance/exports?${listQuery({ cursor })}`,
+        z.object({
+          exports: z.array(exportSchema),
+          next_cursor: canonicalIdSchema.nullable(),
+        }),
+      );
+    },
+    async financeExport(id: string) {
+      const result = await request(
+        `/v1/finance/exports/${encodeURIComponent(id)}`,
+        z.object({ export: exportSchema }),
+      );
+      if (result.export.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    exportDownload(csrf: string, id: string, key: string) {
+      return request(
+        `/v1/finance/exports/${encodeURIComponent(id)}/download`,
+        downloadGrantSchema,
+        mutation("POST", csrf, {}, key),
+      );
+    },
+    async downloadContent(
+      value: DownloadGrant,
+      mime: "application/pdf" | "text/csv",
+    ) {
+      const parsed = downloadGrantSchema.safeParse(value);
+      if (!parsed.success) throw new ApiError("invalid_response");
+      let response: Response;
+      try {
+        response = await fetch(endpoint(parsed.data.content_path), {
+          credentials: "include",
+          cache: "no-store",
+          signal: AbortSignal.timeout(30000),
+          headers: { Accept: mime },
+        });
+      } catch {
+        throw new ApiError("unreachable");
+      }
+      if (!response.ok) {
+        let body: unknown;
+        try {
+          body = await response.json();
+        } catch {
+          throw new ApiError("invalid_response", response.status);
+        }
+        const error = errorSchema.safeParse(body);
+        if (error.success)
+          throw new ApiError(
+            error.data.error.code,
+            response.status,
+            error.data.request_id,
+            error.data.error.fields,
+          );
+        throw new ApiError("invalid_response", response.status);
+      }
+      if (
+        response.headers
+          .get("Content-Type")
+          ?.split(";")[0]
+          .trim()
+          .toLowerCase() !== mime
+      )
+        throw new ApiError("invalid_response", response.status);
+      return response.blob();
+    },
     purchaseAttempt(batchId: string) {
       return request(
         `/v1/me/purchase-attempts/${encodeURIComponent(batchId)}`,

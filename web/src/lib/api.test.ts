@@ -169,6 +169,10 @@ describe("public API boundary", () => {
       authentication: false,
       checkout: false,
       callbacks: true,
+      refunds: false,
+      finance_reports: false,
+      documents: false,
+      payment_exports: false,
     });
   });
 });
