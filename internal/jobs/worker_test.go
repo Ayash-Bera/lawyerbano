@@ -122,7 +122,7 @@ func TestDecodeCannotReplaceTrustedQueueID(t *testing.T) {
 }
 
 func TestPaymentJobsRequireCanonicalOperationIdentity(t *testing.T) {
-	for _, kind := range []string{"payment_event", "payment_reconcile"} {
+	for _, kind := range []string{"payment_event", "payment_reconcile", "finance_report", "document_render", "export_csv"} {
 		for _, tc := range []struct {
 			key   string
 			valid bool
