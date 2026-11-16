@@ -309,6 +309,9 @@ func (s *PaymentStore) Dispute(ctx context.Context, session identity.Session, id
 		if err = s.disputeActions(ctx, tx, &d, ready, confirmed, a.Role == "super_admin"); err != nil {
 			return d, err
 		}
+		if _, err = s.reportActor(ctx, tx, session, false); err != nil {
+			return finance.Dispute{}, err
+		}
 		if !ready {
 			d.OperationStatus = "pending"
 		}
