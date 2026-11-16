@@ -21,7 +21,8 @@ func (s *Store) EnqueueCleanup(ctx context.Context) error {
 func (s *Store) Next(ctx context.Context) (*jobs.Message, error) {
 	var id int64
 	var raw []byte
-	err := s.pool.QueryRow(ctx, "SELECT msg_id,message FROM app.read_job()").Scan(&id, &raw)
+	var readCount int
+	err := s.pool.QueryRow(ctx, "SELECT msg_id,read_count,message FROM app.read_job()").Scan(&id, &readCount, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -29,10 +30,8 @@ func (s *Store) Next(ctx context.Context) (*jobs.Message, error) {
 		return nil, fmt.Errorf("read queue: %w", err)
 	}
 	msg, err := jobs.Decode(id, raw)
-	if err != nil {
-		return nil, err
-	}
-	return &msg, nil
+	msg.ReadCount = readCount
+	return &msg, err
 }
 func (s *Store) Archive(ctx context.Context, id int64) error {
 	var archived bool
@@ -108,4 +107,15 @@ func (s *Store) HandleJob(ctx context.Context, msg jobs.Message) error {
 		return nil
 	}
 	return s.CompleteCleanup(ctx, msg.OperationKey, revision)
+}
+
+func (s *Store) Fail(ctx context.Context, msg jobs.Message, reason string, terminal bool) error {
+	var recorded bool
+	if err := s.pool.QueryRow(ctx, "SELECT app.fail_job($1,$2,$3,$4)", msg.ID, msg.ReadCount, reason, terminal).Scan(&recorded); err != nil {
+		return fmt.Errorf("record job failure: %w", err)
+	}
+	if !recorded {
+		return ErrStaleAttempt
+	}
+	return nil
 }

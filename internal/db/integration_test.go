@@ -11,6 +11,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/Ayash-Bera/lawyerbano/internal/leads"
 	"github.com/jackc/pgx/v5"
 )
@@ -160,6 +161,63 @@ func TestDisposableDatabase(t *testing.T) {
 	}
 	if err := store.Archive(ctx, message.ID); err != nil {
 		t.Fatal(err)
+	}
+
+	var poisonID int64
+	if err := owner.QueryRow(ctx, `SELECT pgmq.send('lawyerbano_jobs','{"kind":"unknown"}'::jsonb)`).Scan(&poisonID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnqueueCleanup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	poison, err := store.Next(ctx)
+	if !errors.Is(err, jobs.ErrInvalidContract) || poison == nil || poison.ID != poisonID || poison.ReadCount != 1 {
+		t.Fatalf("poison metadata lost: %+v %v", poison, err)
+	}
+	if err := store.Fail(ctx, *poison, "invalid_contract", true); err != nil {
+		t.Fatal(err)
+	}
+	valid, err := store.Next(ctx)
+	if err != nil || valid == nil || valid.Kind != "prune_rate_windows" {
+		t.Fatalf("poison blocked valid delivery: %+v %v", valid, err)
+	}
+	if err := store.HandleJob(ctx, *valid); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Archive(ctx, valid.ID); err != nil {
+		t.Fatal(err)
+	}
+	var retryID int64
+	if err := owner.QueryRow(ctx, `SELECT pgmq.send('lawyerbano_jobs','{"kind":"prune_rate_windows","operation_key":"retry-test"}'::jsonb)`).Scan(&retryID); err != nil {
+		t.Fatal(err)
+	}
+	var previous *jobs.Message
+	for delivery := 1; delivery <= jobs.MaxDeliveries; delivery++ {
+		msg, err := store.Next(ctx)
+		if err != nil || msg == nil || msg.ID != retryID || msg.ReadCount != delivery {
+			t.Fatalf("retry metadata: %+v %v", msg, err)
+		}
+		if previous != nil {
+			if err := store.Fail(ctx, *previous, "handler_failed", true); !errors.Is(err, db.ErrStaleAttempt) {
+				t.Fatalf("stale delivery archived current job: %v", err)
+			}
+		}
+		if err := store.Fail(ctx, *msg, "handler_failed", delivery == jobs.MaxDeliveries); err != nil {
+			t.Fatal(err)
+		}
+		previous = msg
+		if _, err := owner.Exec(ctx, "UPDATE pgmq.q_lawyerbano_jobs SET vt=now()-interval '1 second' WHERE msg_id=$1", retryID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if msg, err := store.Next(ctx); err != nil || msg != nil {
+		t.Fatalf("exhausted delivery remains live: %+v %v", msg, err)
+	}
+	if err := owner.QueryRow(ctx, "SELECT count(*) FROM app.job_failures WHERE terminal AND ((msg_id=$1 AND reason='invalid_contract' AND read_count=1) OR (msg_id=$2 AND reason='handler_failed' AND read_count=5))", poisonID, retryID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("durable failure receipts: %d %v", count, err)
+	}
+	if _, err := pool.Exec(ctx, "SELECT * FROM app.job_failures"); err == nil {
+		t.Fatal("runtime reads private failure archive")
 	}
 	state, err := store.State(ctx)
 	if err != nil || !state.Held {
