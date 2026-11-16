@@ -462,3 +462,201 @@ test("controlled contract: locally reviewed dispute remains separate from provid
     0,
   );
 });
+test("controlled contract: restored export hold survives failed tuple rechecks until original receipt resolution", async ({
+  page,
+}) => {
+  let lookups = 0,
+    settled = false;
+  const posts: string[] = [];
+  const operation = {
+    operation_id: ids.operation,
+    status: "pending",
+    resource_kind: "export",
+    resource_id: null,
+    error_code: null,
+  };
+  await contract(page, "instructor", (url, method, _body, headers) => {
+    if (url.pathname.endsWith("export-scopes"))
+      return {
+        data: {
+          scopes: [{ kind: "batch", id: ids.order }],
+          datasets: ["payments", "refunds"],
+          max_rows: 10000,
+          max_days: 31,
+        },
+      };
+    if (url.pathname.endsWith("export-attempt")) {
+      lookups++;
+      if (settled)
+        return {
+          data: {
+            attempt: {
+              ...operation,
+              status: "rejected",
+              error_code: "generation_aborted",
+            },
+            allowed_actions: { create_new: true },
+          },
+        };
+      if (lookups > 1)
+        return {
+          status: lookups === 2 ? 404 : 503,
+          error: {
+            code: "recovery_unavailable",
+            message: "Inconclusive lookup",
+          },
+        };
+      return {
+        data: { attempt: operation, allowed_actions: { create_new: false } },
+      };
+    }
+    if (url.pathname === `/v1/finance/operations/${ids.operation}`) {
+      settled = true;
+      return {
+        data: {
+          ...operation,
+          status: "rejected",
+          error_code: "generation_aborted",
+        },
+      };
+    }
+    if (url.pathname.endsWith("/exports")) {
+      if (method === "POST") {
+        posts.push(headers["idempotency-key"]);
+        return {
+          status: 202,
+          data: { ...operation, operation_id: posts.at(-1) },
+        };
+      }
+      return { data: { exports: [], next_cursor: null } };
+    }
+    return { status: 503, error: { code: "unavailable", message: "Boundary" } };
+  });
+  await page.goto("/staff/exports");
+  await page.getByLabel("Permitted scope").selectOption("0");
+  await page.getByLabel("From date (included)").fill("2027-01-01");
+  await page.getByLabel("To date (excluded)").fill("2027-01-10");
+  const availability = page.getByRole("button", {
+    name: "Check export availability",
+  });
+  await availability.click();
+  await expect(
+    page.getByText(`Request reference: ${ids.operation}`),
+  ).toBeVisible();
+  for (const expected of [2, 3]) {
+    await availability.click();
+    await expect(availability).toBeEnabled();
+    expect(lookups).toBe(expected);
+    await expect(
+      page.getByText(`Request reference: ${ids.operation}`),
+    ).toBeVisible();
+    await expect(page.getByLabel("From date (included)")).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "Check original request" }),
+    ).toBeEnabled();
+    expect(posts).toHaveLength(0);
+  }
+  await page
+    .getByRole("heading", { name: "Protected financial exports", exact: true })
+    .click();
+  await page.screenshot({
+    path: "/tmp/lawyerbano-t06-controlled-export-recovery.png",
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "Check original request" }).click();
+  await expect(
+    page.getByRole("button", { name: "Create export" }),
+  ).toBeEnabled();
+  expect(posts).toHaveLength(0);
+  expect(lookups).toBe(4);
+  await page.getByRole("button", { name: "Create export" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).not.toBe(ids.operation);
+  await expect(page.getByText(`Request reference: ${posts[0]}`)).toBeVisible();
+});
+test("controlled contract: server-expired grant renews only explicitly with a behind-clock browser", async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date(Date.now() - 3600000));
+  await page.setViewportSize({ width: 390, height: 844 });
+  const keys: string[] = [];
+  let reads = 0;
+  await contract(page, "student", (url, method, _body, headers) => {
+    if (url.pathname === `/v1/orders/${ids.order}/documents`)
+      return {
+        data: {
+          documents: [
+            {
+              ...documentFixture(),
+              number: "CONTROLLED-INV-EXPIRY",
+              status: "ready",
+              allowed_actions: { download: true, render: false },
+            },
+          ],
+        },
+      };
+    if (
+      url.pathname === `/v1/documents/${ids.document}/download` &&
+      method === "POST"
+    ) {
+      keys.push(headers["idempotency-key"]);
+      const id = keys.length === 1 ? ids.operation : ids.export;
+      return {
+        data: {
+          download_id: id,
+          expires_at: new Date(
+            Date.now() + (keys.length === 1 ? -1000 : 120000),
+          ).toISOString(),
+          content_path: `/v1/downloads/${id}`,
+        },
+      };
+    }
+    if (url.pathname.startsWith("/v1/downloads/")) {
+      reads++;
+      return url.pathname.endsWith(ids.operation)
+        ? {
+            status: 410,
+            error: { code: "download_expired", message: "Grant expired" },
+          }
+        : {
+            body: "%PDF-1.7\nControlled transport fixture only",
+            mime: "application/pdf",
+          };
+    }
+    return { status: 503, error: { code: "unavailable", message: "Boundary" } };
+  });
+  await page.goto(`/orders/${ids.order}/documents`);
+  await page.getByRole("button", { name: "Download PDF" }).click();
+  const renew = page.getByRole("button", { name: "Request a new download" });
+  await expect(renew).toBeEnabled();
+  expect(keys).toHaveLength(1);
+  expect(reads).toBe(1);
+  await page.getByRole("button", { name: "Retry granted download" }).click();
+  await expect(renew).toBeEnabled();
+  expect(keys).toHaveLength(1);
+  expect(reads).toBe(2);
+  await page
+    .getByRole("heading", { name: "Course tax invoice", exact: true })
+    .click();
+  await page.screenshot({
+    path: "/tmp/lawyerbano-t06-controlled-grant-renewal-mobile.png",
+    fullPage: true,
+  });
+  const download = page.waitForEvent("download");
+  await renew.click();
+  expect((await download).suggestedFilename()).toBe(
+    `invoice-${ids.document}.pdf`,
+  );
+  await expect(
+    page.getByText("Download prepared from the authorized stored file."),
+  ).toBeVisible();
+  expect(keys).toHaveLength(2);
+  expect(keys[0]).not.toBe(keys[1]);
+  expect(reads).toBe(3);
+  await expect(renew).toHaveCount(0);
+  const retry = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download PDF" }).click();
+  await retry;
+  expect(keys).toHaveLength(2);
+  expect(reads).toBe(4);
+});

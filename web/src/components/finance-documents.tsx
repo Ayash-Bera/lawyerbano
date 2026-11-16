@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { DownloadGrant, FinanceDocument } from "@/lib/finance-contract";
+import { ApiError } from "@/lib/api";
 import { isCanonicalId } from "@/lib/identifiers";
 import { formatDate } from "@/lib/format";
 import { RequestError } from "./account";
@@ -43,16 +44,8 @@ export function DownloadButton({
     },
     [],
   );
-  useEffect(() => {
-    if (!grant) return;
-    const timer = window.setTimeout(
-      () => setExpired(true),
-      Math.max(0, Date.parse(grant.expires_at) - Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-  }, [grant]);
   async function download(fresh = false) {
-    if (flight.current || disabled) return;
+    if (flight.current || disabled || (fresh && !expired)) return;
     flight.current = true;
     setWorking(true);
     setError(undefined);
@@ -62,6 +55,7 @@ export function DownloadButton({
       if (fresh) {
         key.current = undefined;
         setGrant(undefined);
+        setExpired(false);
       }
       key.current ??= crypto.randomUUID();
       const access =
@@ -73,10 +67,20 @@ export function DownloadButton({
             });
       assertCurrent();
       setGrant(access);
-      setExpired(Date.parse(access.expires_at) <= Date.now());
-      const blob = await controller.request(() =>
-        controller.client.downloadContent(access, mime),
-      );
+      const blob = await controller.request(async () => {
+        try {
+          return await controller.client.downloadContent(access, mime);
+        } catch (failure) {
+          if (
+            current() &&
+            failure instanceof ApiError &&
+            failure.status === 410 &&
+            failure.code === "download_expired"
+          )
+            setExpired(true);
+          throw failure;
+        }
+      });
       assertCurrent();
       const url = URL.createObjectURL(blob);
       objectUrls.current.add(url);
@@ -113,7 +117,15 @@ export function DownloadButton({
               : "Retry same download request"
             : `Download ${mime === "application/pdf" ? "PDF" : "CSV"}`}
       </Button>
-      {error !== undefined && <RequestError error={error} />}{" "}
+      {error !== undefined &&
+        (expired ? (
+          <p role="alert" className="text-sm text-muted-foreground">
+            This download grant has expired. Request a new download to try
+            again.
+          </p>
+        ) : (
+          <RequestError error={error} />
+        ))}
       {grant && error !== undefined && expired && (
         <Button
           variant="outline"

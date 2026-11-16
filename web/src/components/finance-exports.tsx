@@ -81,7 +81,7 @@ function ExportWorkspace() {
     checkingRef.current = true;
     setChecking(true);
     setError(undefined);
-    setReview(undefined);
+    if (!actions.heldKey) setReview(undefined);
     try {
       const body = exportInputSchema.parse(raw);
       if (!scopes.data?.datasets.includes(body.dataset))

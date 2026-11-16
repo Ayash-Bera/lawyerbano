@@ -129,6 +129,8 @@ export function useFinanceActions(
   const [resolved, setResolved] = useState(() => new Set<string>());
   const serverKey =
     restoredKey && !resolved.has(restoredKey) ? restoredKey : undefined;
+  // A resource reread cannot settle an operation restored from server state.
+  if (serverKey && !heldKey) setHeldKey(serverKey);
   const operationKey = heldKey ?? serverKey;
   const busy = working || !!operationKey || needsReload;
   async function reloadCurrent() {
