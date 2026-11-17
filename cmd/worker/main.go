@@ -45,6 +45,7 @@ func run() error {
 	}
 	defer pool.Close()
 	store := db.NewStore(pool, cfg.RateLimitKey)
+	var accounts *db.IdentityStore
 	var financial *db.PaymentStore
 	var service *checkout.Service
 	financeJobs := financeJobHandler{reports: cfg.Finance.Reports, assets: cfg.Finance.Assets}
@@ -61,7 +62,8 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("initialize payment provider: %w", err)
 		}
-		financial = db.NewPaymentStore(pool, db.NewIdentityStore(pool, securityJournal), financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
+		accounts = db.NewIdentityStore(pool, securityJournal)
+		financial = db.NewPaymentStore(pool, accounts, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
 		service = checkout.NewService(financial, provider)
 		financeJobs.store = financial
 		if cfg.Finance.Reports {
@@ -81,6 +83,17 @@ func run() error {
 				repo := documentTaskRepository{DocumentRepository: financial, id: id, request: request}
 				return finance.NewDocumentService(repo, renderer, objects, cfg.Finance.Renderer.ImageID, cfg.Finance.Renderer.ManifestSHA256).Process(ctx, id)
 			}
+		}
+	}
+	var liveRuntime liveWorkerRuntime
+	if cfg.Live.Configured {
+		journal, err := recovery.NewLiveR2Journal(cfg.Identity.Journal)
+		if err != nil {
+			return fmt.Errorf("initialize live journal: %w", err)
+		}
+		liveRuntime, err = newWorkerLiveRuntime(cfg.Live, pool, accounts, financial, journal)
+		if err != nil {
+			return err
 		}
 	}
 	handle := func(ctx context.Context, message jobs.Message) error {
@@ -125,14 +138,23 @@ func run() error {
 	defer func() { stop(); <-scheduleDone }()
 	go func() {
 		defer close(scheduleDone)
-		ticker := time.NewTicker(time.Minute)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		lastCleanup := time.Now()
+		lastFinance := time.Now()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if liveRuntime.handler.intake {
+					err := cycleLive(ctx, liveRuntime.store.ReconcileLive, func(c context.Context) error {
+						return liveRuntime.store.EnqueueLiveTasks(c, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, 100)
+					})
+					if err != nil && ctx.Err() == nil {
+						log.Warn("live reconciliation or enqueue deferred")
+					}
+				}
 				if time.Since(lastCleanup) >= time.Hour {
 					if err := store.EnqueueCleanup(ctx); err != nil {
 						log.Warn("maintenance enqueue deferred")
@@ -140,7 +162,8 @@ func run() error {
 						lastCleanup = time.Now()
 					}
 				}
-				if financial != nil {
+				if financial != nil && time.Since(lastFinance) >= time.Minute {
+					lastFinance = time.Now()
 					cycle, cancel := context.WithTimeout(ctx, 30*time.Second)
 					if err := financial.ReconcileFinancial(cycle); err != nil {
 						log.Warn("financial receipt reconciliation deferred")
@@ -166,5 +189,6 @@ func run() error {
 		}
 	}()
 	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
-	return (jobs.Worker{Queue: store, Handle: handle, PollInterval: time.Second, Logger: log}).Run(ctx)
+	queue := db.NewLiveQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining)
+	return (jobs.Worker{Queue: queue, Handle: routeLiveJobs(liveRuntime.handler, handle), PollInterval: time.Second, Logger: log}).Run(ctx)
 }
