@@ -218,6 +218,49 @@ func TestScheduleResultRetainsReadbackObservation(t *testing.T) {
 	}
 }
 
+func TestScheduleSubstituteUsesReservationWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind       string
+		from, until      time.Duration
+		reconcile, valid bool
+	}{
+		{"preparation start", "substitute", -PrepareWindow, 0, false, true},
+		{"class start", "substitute", 0, 0, false, true},
+		{"read-only preparation", "substitute", -PrepareWindow, 0, true, true},
+		{"cancel retained interval", "cancel", -PrepareWindow, 0, false, true},
+		{"before preparation", "substitute", -PrepareWindow - time.Minute, 0, false, false},
+		{"after reservation", "substitute", -PrepareWindow, time.Minute, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, p, now := scheduleFixture()
+			r.w.Kind, r.w.ProviderMeetingID = tc.kind, p.meeting.ID
+			r.w.EffectiveFrom = r.w.Proposal.StartsAt.Add(tc.from)
+			r.w.EffectiveUntil = r.w.Proposal.EndsAt.Add(tc.until)
+			r.w.Reconciliation, r.w.Dispatched = tc.reconcile, tc.reconcile
+			err := NewService(r, p, func() time.Time { return *now }).Process(context.Background(), scheduleRequest)
+			if !tc.valid {
+				if !errors.Is(err, live.ErrRecovery) || r.claims != 0 || r.records != 0 || len(p.calls) != 0 {
+					t.Fatal("invalid reservation interval reached an effect")
+				}
+				return
+			}
+			if err != nil || r.records != 1 {
+				t.Fatal("valid reservation interval refused", err)
+			}
+			want, outcome, claims := []string{"update", "read"}, "scheduled", 1
+			if tc.reconcile {
+				want, claims = []string{"read"}, 0
+			}
+			if tc.kind == "cancel" {
+				want, outcome = []string{"read", "delete", "read"}, "canceled"
+			}
+			if !reflect.DeepEqual(p.calls, want) || r.claims != claims || r.results[0].Outcome != outcome {
+				t.Fatal("reservation processing changed dispatch or readback")
+			}
+		})
+	}
+}
+
 func TestScheduleCreateRecoverySearchBoundsAndAmbiguity(t *testing.T) {
 	for _, name := range []string{"zero", "multiple", "repeat_token", "duplicate", "oversize", "unterminated", "unrelated", "two_pages"} {
 		t.Run(name, func(t *testing.T) {

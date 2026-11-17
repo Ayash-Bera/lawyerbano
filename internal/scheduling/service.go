@@ -398,7 +398,8 @@ func validWork(w Work, id string) bool {
 	if !encodedWithinLimit(w) || w.OperationID != id || !canonicalID(w.MutationOperationID) || !canonicalID(w.ClassID) || w.ClassRevision == 0 || !validAuthority(w.Authority) || !canonicalID(w.Proposal.HostAccountID) || !canonicalID(w.Proposal.InstructorID) || !validSubstitute(w.Proposal) || !boundedText(w.Proposal.Title, 1, 200) || !serviceProviderID(w.ProviderOwnerID) || !serviceProviderID(w.ProviderAccountID) || !serviceProviderID(w.ProviderInstructorID) || !serviceEmail(w.ProviderInstructorEmail) || !serviceOpaque(w.CorrelationID, 200, false) {
 		return false
 	}
-	if _, _, err := Occupancy(w.Proposal); err != nil {
+	start, end, err := Occupancy(w.Proposal)
+	if err != nil {
 		return false
 	}
 	if w.DispatchRecovery {
@@ -416,7 +417,7 @@ func validWork(w Work, id string) bool {
 		return false
 	}
 	if !w.EffectiveFrom.IsZero() || !w.EffectiveUntil.IsZero() {
-		if !utcMinute(w.EffectiveFrom) || !utcMinute(w.EffectiveUntil) || !w.EffectiveUntil.After(w.EffectiveFrom) || w.EffectiveFrom.Before(w.Proposal.StartsAt) || w.EffectiveUntil.After(w.Proposal.EndsAt) {
+		if !utcMinute(w.EffectiveFrom) || !utcMinute(w.EffectiveUntil) || !w.EffectiveUntil.After(w.EffectiveFrom) || w.EffectiveFrom.Before(start) || w.EffectiveUntil.After(end) {
 			return false
 		}
 	}
