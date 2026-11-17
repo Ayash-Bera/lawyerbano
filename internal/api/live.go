@@ -322,7 +322,7 @@ func (o *LiveOptions) operation(w http.ResponseWriter, r *http.Request) {
 	respond(w, r, 200, v)
 }
 func validLivePermit(v live.Permit, id string) bool {
-	return v.ID == id && purchaseID(v.ClassID) && v.ClassRevision > 0 && (v.Purpose == "join" || v.Purpose == "start") && (v.Status == "issued" || v.Status == "consumed" || v.Status == "expired") && !v.ExpiresAt.IsZero()
+	return v.ID == id && purchaseID(v.ClassID) && v.ClassRevision > 0 && (v.Purpose == "join" || v.Purpose == "start") && (v.Status == "issued" || v.Status == "consumed" || v.Status == "expired" || v.Status == "pending" || v.Status == "denied") && !v.ExpiresAt.IsZero()
 }
 func (o *LiveOptions) permit(w http.ResponseWriter, r *http.Request) {
 	id, ok := livePathID(w, r, "id")
@@ -386,6 +386,21 @@ func (o *LiveOptions) issuePermit(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validLivePermit(v, key) || v.ClassID != id || v.ClassRevision != in.ExpectedRevision || v.Purpose != in.Purpose {
 		liveError(w, r, live.ErrRecovery)
+		return
+	}
+	var stateError error
+	switch v.Status {
+	case "pending":
+		stateError = live.ErrRecovery
+	case "denied":
+		stateError = identity.ErrForbidden
+	case "consumed":
+		stateError = live.ErrPermitConsumed
+	case "expired":
+		stateError = live.ErrPermitExpired
+	}
+	if stateError != nil {
+		liveError(w, r, stateError)
 		return
 	}
 	respond(w, r, 201, v)

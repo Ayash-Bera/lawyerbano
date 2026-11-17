@@ -1,0 +1,155 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func liveRouterFixture(t *testing.T) (Options, *scheduleHTTPFixture, *liveHTTPFixture, *liveInboxFixture) {
+	t.Helper()
+	s, l, inbox := newScheduleHTTPFixture(true, true), newLiveHTTPFixture(true), &liveInboxFixture{}
+	identity := &IdentityOptions{Service: s.auth, Accounts: s.accounts, FrontendOrigin: scheduleOrigin}
+	identity.SetReady(true)
+	payment := &PaymentOptions{Enabled: true, Service: &paymentServiceFixture{}, Repository: &paymentRepoFixture{}}
+	payment.SetReady(true)
+	webhooks, _ := zoomWebhookHandler(t, inbox)
+	return Options{Origins: []string{scheduleOrigin}, Identity: identity, Payments: payment, Scheduling: s.options, Live: l.options, LiveWebhooks: webhooks}, s, l, inbox
+}
+
+func liveCapabilities(t *testing.T, h http.Handler) map[string]bool {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/capabilities", nil))
+	var body struct{ Data map[string]bool }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, name := range []string{"scheduling", "schedule_changes", "live_classes"} {
+		if _, ok := body.Data[name]; !ok {
+			t.Fatal("missing capability", name)
+		}
+	}
+	return body.Data
+}
+
+func TestLiveRouterMountsMetadataAndEffects(t *testing.T) {
+	o, s, _, _ := liveRouterFixture(t)
+	h := New(o)
+	for _, path := range []string{"/v1/classes", "/v1/classes/" + scheduleID, "/v1/staff/classes", "/v1/staff/live-hosts", "/v1/live/operations/" + scheduleKey, "/v1/live/permits/" + scheduleKey, "/v1/classes/" + scheduleID + "/activity"} {
+		liveHTTPResponse(t, liveHTTPRequest(h, "GET", path, ""), 200)
+	}
+	s.repo.op = testLiveOperation("schedule_change", "class", scheduleKey)
+	liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/staff/batches/"+scheduleOther+"/classes", `{"reason":"Local schedule",`+scheduleProposal+`}`), 201)
+	liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/classes/"+scheduleID+"/permits", `{"expected_revision":2,"purpose":"start"}`), 201)
+	for _, name := range []string{"scheduling", "schedule_changes", "live_classes"} {
+		if !liveCapabilities(t, h)[name] {
+			t.Fatal("configured capability missing", name)
+		}
+	}
+	o.Payments.SetReady(false)
+	caps := liveCapabilities(t, h)
+	if !caps["scheduling"] || caps["schedule_changes"] || caps["live_classes"] {
+		t.Fatal("financial readiness", caps)
+	}
+	o.Identity.SetReady(false)
+	if liveCapabilities(t, h)["scheduling"] {
+		t.Fatal("identity readiness")
+	}
+}
+
+func TestLiveRouterDependenciesClampEffects(t *testing.T) {
+	for _, name := range []string{"schedule release", "join release", "payment release", "payment missing", "intake missing", "intake release", "verifier", "intake repository", "credentials"} {
+		t.Run(name, func(t *testing.T) {
+			o, _, l, _ := liveRouterFixture(t)
+			scheduleEnabled := false
+			switch name {
+			case "schedule release":
+				o.Scheduling.Enabled = false
+			case "join release":
+				o.Live.Enabled = false
+				scheduleEnabled = true
+			case "payment release":
+				o.Payments.Enabled = false
+			case "payment missing":
+				o.Payments = nil
+			case "intake missing":
+				o.LiveWebhooks = nil
+			case "intake release":
+				o.LiveWebhooks.Enabled = false
+			case "verifier":
+				o.LiveWebhooks.Verifier = nil
+			case "intake repository":
+				o.LiveWebhooks.Repository = (*liveInboxFixture)(nil)
+			case "credentials":
+				o.Live.Credentials = nil
+				scheduleEnabled = true
+			}
+			priorSchedule, priorLive := o.Scheduling.Enabled, o.Live.Enabled
+			h := New(o)
+			caps := liveCapabilities(t, h)
+			if !caps["scheduling"] || caps["schedule_changes"] != scheduleEnabled || caps["live_classes"] {
+				t.Fatal(caps)
+			}
+			if o.Scheduling.Enabled != priorSchedule || o.Live.Enabled != priorLive {
+				t.Fatal("router mutated caller configuration")
+			}
+			liveHTTPResponse(t, liveHTTPRequest(h, "GET", "/v1/classes/"+scheduleID, ""), 200)
+			if !scheduleEnabled {
+				liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/staff/batches/"+scheduleOther+"/classes", `{}`), 503)
+			}
+			l.repo.calls = nil
+			liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/classes/"+scheduleID+"/permits", `{}`), 503)
+			if len(l.repo.calls) != 0 || l.redeemer.calls != 0 {
+				t.Fatal("disabled effect reached repository")
+			}
+		})
+	}
+}
+
+func TestLiveRouterIntakeIndependentOfEffectRelease(t *testing.T) {
+	o, _, _, inbox := liveRouterFixture(t)
+	o.Payments.Enabled, o.Scheduling.Enabled, o.Live.Enabled = false, false, false
+	h := New(o)
+	for _, tc := range []struct {
+		event, payload string
+		status         int
+	}{
+		{"meeting.started", `{"account_id":"local-account","object":{}}`, 204},
+		{"endpoint.url_validation", `{"plainToken":"local-challenge"}`, 200},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, zoomWebhookRequest(t, zoomWebhookBody(tc.event, tc.payload)))
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if inbox.calls != 2 {
+		t.Fatal(inbox.calls)
+	}
+}
+
+func TestLiveRouterUnconfiguredRemainsClosed(t *testing.T) {
+	h := New(Options{Origins: []string{scheduleOrigin}})
+	for _, name := range []string{"scheduling", "schedule_changes", "live_classes"} {
+		if liveCapabilities(t, h)[name] {
+			t.Fatal(name)
+		}
+	}
+	for _, path := range []string{"/v1/classes", "/v1/classes/" + scheduleID + "/activity", "/v1/live/operations/" + scheduleKey, "/v1/staff/live-hosts"} {
+		w := liveHTTPRequest(h, "GET", path, "")
+		if w.Code != 503 || !strings.Contains(w.Body.String(), "authentication_unavailable") {
+			t.Fatal(path, w.Code, w.Body.String())
+		}
+	}
+	w := liveHTTPRequest(h, "POST", "/webhooks/zoom", `{}`)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "live_unavailable") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	w = liveHTTPRequest(h, "POST", "/v1/staff/batches/"+scheduleID+"/classes", `{}`)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "authentication_unavailable") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+}

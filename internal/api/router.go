@@ -30,6 +30,9 @@ type Options struct {
 	Finance        *FinanceOptions
 	FinanceReports *FinanceReportOptions
 	FinanceAssets  *FinanceAssetOptions
+	Scheduling     *SchedulingOptions
+	Live           *LiveOptions
+	LiveWebhooks   *LiveWebhookOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -44,6 +47,22 @@ type apiError struct {
 }
 
 func New(o Options) http.Handler {
+	scheduling, live, webhooks := SchedulingOptions{}, LiveOptions{}, LiveWebhookOptions{}
+	if o.Scheduling != nil {
+		scheduling = *o.Scheduling
+	}
+	if o.Live != nil {
+		live = *o.Live
+	}
+	if o.LiveWebhooks != nil {
+		webhooks = *o.LiveWebhooks
+	}
+	scheduleConfigured := liveIdentityReady(o.Identity) && !nilLiveDependency(scheduling.Repository)
+	liveConfigured := liveIdentityReady(o.Identity) && !nilLiveDependency(live.Repository)
+	webhooks.Enabled = webhooks.Enabled && webhooks.Verifier != nil && !nilLiveDependency(webhooks.Repository)
+	effectsConfigured := webhooks.Enabled && o.Payments != nil && o.Payments.Enabled && !nilLiveDependency(o.Payments.Repository) && !nilLiveDependency(o.Payments.Service)
+	scheduling.Enabled = scheduling.Enabled && scheduleConfigured && effectsConfigured
+	live.Enabled = live.Enabled && liveConfigured && scheduling.Enabled && !nilLiveDependency(live.Credentials)
 	r := chi.NewRouter()
 	r.Use(requestID, recoverJSON(o.Logger), requestLog(o.Logger), cors(o.Origins))
 	r.Get("/health/live", func(w http.ResponseWriter, r *http.Request) { respond(w, r, 200, map[string]string{"status": "live"}) })
@@ -65,10 +84,13 @@ func New(o Options) http.Handler {
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
 		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil,
-			"refunds":         available && o.Finance != nil && o.Finance.Repository != nil,
-			"finance_reports": available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
-			"documents":       available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
-			"payment_exports": available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil})
+			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
+			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
+			"documents":        available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
+			"payment_exports":  available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
+			"scheduling":       available && scheduleConfigured,
+			"schedule_changes": checkoutReady && scheduling.Enabled,
+			"live_classes":     checkoutReady && live.Enabled})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -212,6 +234,21 @@ func New(o Options) http.Handler {
 	o.Finance.mount(r, o.Identity)
 	o.FinanceReports.mount(r, o.Identity)
 	o.FinanceAssets.mount(r, o.Identity)
+	scheduling.mount(r, o.Identity, live.Enabled)
+	live.mount(r, o.Identity)
+	webhooks.mount(r)
+	if !scheduleConfigured {
+		r.With(identityUnavailable).Post(staffCreateClassPath, http.NotFound)
+	}
+	for prefix, configured := range map[string]bool{"/v1/live": liveConfigured, "/v1/staff/classes": scheduleConfigured, "/v1/staff/live-hosts": scheduleConfigured} {
+		if !configured {
+			r.Group(func(private chi.Router) {
+				private.Use(identityUnavailable)
+				private.Handle(prefix, http.NotFoundHandler())
+				private.Handle(prefix+"/*", http.NotFoundHandler())
+			})
+		}
+	}
 	for prefix, configured := range map[string]bool{"/v1/refunds": o.Finance != nil && o.Finance.Repository != nil, "/v1/finance": o.Finance != nil && o.Finance.Repository != nil, "/v1/documents": o.FinanceAssets != nil && o.FinanceAssets.Repository != nil, "/v1/downloads": o.FinanceAssets != nil && o.FinanceAssets.Repository != nil} {
 		if o.Identity == nil || !configured {
 			r.Group(func(private chi.Router) {
@@ -222,6 +259,9 @@ func New(o Options) http.Handler {
 		}
 	}
 	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+		if prefix == "/v1/classes" && scheduleConfigured {
+			continue
+		}
 		if o.Identity != nil && o.Payments != nil && o.Payments.Repository != nil && o.Payments.Service != nil && (prefix == "/v1/checkout-quotes" || prefix == "/v1/checkouts" || prefix == "/v1/orders") {
 			continue
 		}

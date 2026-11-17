@@ -135,6 +135,39 @@ func newLiveHTTPFixture(enabled bool) *liveHTTPFixture {
 	return f
 }
 func ptrString(s string) *string { return &s }
+
+func TestLiveHTTPPermitStateProjection(t *testing.T) {
+	for _, tc := range []struct {
+		state  string
+		status int
+		code   string
+	}{
+		{"issued", 201, ""}, {"pending", 503, "recovery_unavailable"}, {"denied", 403, "forbidden"},
+		{"consumed", 409, "permit_consumed"}, {"expired", 410, "permit_expired"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			f := newLiveHTTPFixture(true)
+			f.repo.permit.Status = tc.state
+			expires := f.repo.permit.ExpiresAt
+			out := liveHTTPResponse(t, liveHTTPRequest(f.router, "GET", "/v1/live/permits/"+scheduleKey, ""), 200)
+			var p live.Permit
+			if json.Unmarshal(out["data"], &p) != nil || p.Status != tc.state || !p.ExpiresAt.Equal(expires) || p.ID != scheduleKey {
+				t.Fatal("status projection changed original binding", p)
+			}
+			for range 2 {
+				w := liveHTTPRequest(f.router, "POST", "/v1/classes/"+scheduleID+"/permits", `{"expected_revision":2,"purpose":"start"}`)
+				liveHTTPResponse(t, w, tc.status)
+				if tc.code != "" && !strings.Contains(w.Body.String(), `"code":"`+tc.code+`"`) {
+					t.Fatal(w.Body.String())
+				}
+			}
+			if f.redeemer.calls != 0 || !f.repo.permit.ExpiresAt.Equal(expires) || f.repo.key != scheduleKey {
+				t.Fatal("status caused redemption or allocation drift")
+			}
+		})
+	}
+}
+
 func TestLiveHTTPMetadataAndDisabledEffects(t *testing.T) {
 	for _, tc := range []struct{ path, call string }{{"/v1/live/operations/" + scheduleKey, "operation"}, {"/v1/live/permits/" + scheduleKey, "permit"}, {"/v1/classes/" + scheduleID + "/activity", "activity"}} {
 		f := newLiveHTTPFixture(false)
