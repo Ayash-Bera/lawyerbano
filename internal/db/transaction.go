@@ -27,6 +27,9 @@ func withTx[T any](parent context.Context, pool *pgxpool.Pool, fn func(context.C
 	if _, err := tx.Exec(ctx, "SET LOCAL statement_timeout='15s'; SET LOCAL lock_timeout='5s'"); err != nil {
 		return value, fmt.Errorf("set transaction budgets: %w", err)
 	}
+	if err = checkLiveDelivery(ctx, tx); err != nil {
+		return value, err
+	}
 	if err = checkPaymentDelivery(ctx, tx); err != nil {
 		return value, err
 	}
@@ -35,6 +38,9 @@ func withTx[T any](parent context.Context, pool *pgxpool.Pool, fn func(context.C
 	}
 	value, err = fn(ctx, tx)
 	if err != nil {
+		return value, err
+	}
+	if err = checkLiveDelivery(ctx, tx); err != nil {
 		return value, err
 	}
 	if err = checkPaymentDelivery(ctx, tx); err != nil {

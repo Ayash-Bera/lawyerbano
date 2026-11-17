@@ -104,7 +104,7 @@ func (s *LiveInbox) intakeTx(ctx context.Context, apply func(context.Context, pg
 	if _, err = tx.Exec(ctx, "SET LOCAL statement_timeout='1800ms'; SET LOCAL lock_timeout='1500ms'"); err != nil {
 		return fmt.Errorf("bound live intake: %w", err)
 	}
-	for _, check := range []func(context.Context, pgx.Tx) error{checkPaymentDelivery, checkRefundResultDeadline} {
+	for _, check := range []func(context.Context, pgx.Tx) error{checkLiveDelivery, checkPaymentDelivery, checkRefundResultDeadline} {
 		if err = check(ctx, tx); err != nil {
 			return err
 		}
@@ -112,7 +112,7 @@ func (s *LiveInbox) intakeTx(ctx context.Context, apply func(context.Context, pg
 	if err = apply(ctx, tx); err != nil {
 		return err
 	}
-	for _, check := range []func(context.Context, pgx.Tx) error{checkPaymentDelivery, checkRefundResultDeadline} {
+	for _, check := range []func(context.Context, pgx.Tx) error{checkLiveDelivery, checkPaymentDelivery, checkRefundResultDeadline} {
 		if err = check(ctx, tx); err != nil {
 			return err
 		}

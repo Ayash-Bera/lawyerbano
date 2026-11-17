@@ -80,7 +80,7 @@ func Decode(id int64, raw []byte) (Message, error) {
 	if err := decoder.Decode(&msg); err != nil {
 		return msg, ErrInvalidContract
 	}
-	if msg.Kind == "payment_reconcile" || msg.Kind == "payment_event" || msg.Kind == "finance_report" || msg.Kind == "document_render" || msg.Kind == "export_csv" {
+	if msg.Kind == "payment_reconcile" || msg.Kind == "payment_event" || msg.Kind == "finance_report" || msg.Kind == "document_render" || msg.Kind == "export_csv" || msg.Kind == "live_webhook" || msg.Kind == "live_host" || msg.Kind == "live_schedule" || msg.Kind == "live_registration" || msg.Kind == "live_permit_registration" || msg.Kind == "live_recording" {
 		id, err := uuid.Parse(msg.OperationKey)
 		if err != nil || id == uuid.Nil || id.String() != msg.OperationKey {
 			return msg, ErrInvalidContract

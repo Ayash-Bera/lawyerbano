@@ -1,0 +1,73 @@
+CREATE TABLE app.live_job_schedules (
+ kind text NOT NULL CHECK(kind IN ('live_host','live_schedule','live_registration','live_permit_registration','live_recording')),
+ operation_key uuid NOT NULL,
+ generation bigint NOT NULL CHECK(generation>=0 AND (kind='live_recording' OR generation=0)),
+ message_id bigint UNIQUE NOT NULL CHECK(message_id>0),
+ scheduled_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(kind,operation_key,generation)
+);
+CREATE TRIGGER live_job_schedule_immutable BEFORE UPDATE OR DELETE ON app.live_job_schedules
+ FOR EACH ROW EXECUTE FUNCTION app.immutable_catalog_version();
+CREATE TABLE app.live_delivery_attempts (
+ message_id bigint PRIMARY KEY CHECK(message_id>0),
+ read_count integer NOT NULL CHECK(read_count BETWEEN 1 AND 5),
+ lease_until timestamptz NOT NULL,
+ completed_at timestamptz
+);
+ALTER TABLE app.live_job_schedules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.live_delivery_attempts ENABLE ROW LEVEL SECURITY;
+CREATE POLICY live_job_schedule_backend ON app.live_job_schedules FOR SELECT TO lawyerbano_runtime USING(true);
+CREATE POLICY live_delivery_backend ON app.live_delivery_attempts FOR SELECT TO lawyerbano_runtime USING(true);
+GRANT SELECT ON app.live_job_schedules,app.live_delivery_attempts TO lawyerbano_runtime;
+
+CREATE FUNCTION app.live_delivery_bound(id bigint,kind text,operation text) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ SELECT ($2='live_webhook' AND EXISTS(SELECT 1 FROM app.live_webhook_queue q WHERE q.message_id=$1 AND q.receipt_id::text=$3))
+ OR ($2 IN ('live_host','live_schedule','live_registration','live_permit_registration','live_recording')
+ AND EXISTS(SELECT 1 FROM app.live_job_schedules s WHERE s.message_id=$1 AND s.kind=$2 AND s.operation_key::text=$3));
+$$;
+CREATE FUNCTION app.claim_live_delivery(id bigint,delivery integer,kind text,operation text) RETURNS timestamptz
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE current_delivery integer; until_at timestamptz; body jsonb;
+BEGIN
+ SELECT read_ct,vt,message INTO current_delivery,until_at,body FROM pgmq.q_lawyerbano_jobs WHERE msg_id=id FOR UPDATE;
+ IF NOT FOUND OR delivery IS NULL OR delivery<1 OR delivery>5 OR current_delivery<>delivery OR until_at<=clock_timestamp()
+  OR kind IS NULL OR operation IS NULL OR body<>jsonb_build_object('kind',kind,'operation_key',operation)
+  OR NOT app.live_delivery_bound(id,kind,operation) THEN RETURN NULL; END IF;
+ INSERT INTO app.live_delivery_attempts(message_id,read_count,lease_until) VALUES(id,delivery,until_at)
+ ON CONFLICT(message_id) DO UPDATE SET read_count=EXCLUDED.read_count,lease_until=EXCLUDED.lease_until,completed_at=NULL
+ WHERE app.live_delivery_attempts.read_count<EXCLUDED.read_count;
+ SELECT lease_until INTO until_at FROM app.live_delivery_attempts WHERE message_id=id AND read_count=delivery AND lease_until>clock_timestamp();
+ RETURN until_at;
+END $$;
+CREATE FUNCTION app.check_live_delivery(id bigint,delivery integer,kind text,operation text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE current_delivery integer; until_at timestamptz; body jsonb; attempt_delivery integer; attempt_until timestamptz;
+BEGIN
+ SELECT read_ct,vt,message INTO current_delivery,until_at,body FROM pgmq.q_lawyerbano_jobs WHERE msg_id=id FOR UPDATE;
+ IF NOT FOUND OR current_delivery<>delivery OR kind IS NULL OR operation IS NULL
+  OR body<>jsonb_build_object('kind',kind,'operation_key',operation) OR NOT app.live_delivery_bound(id,kind,operation) THEN RETURN false; END IF;
+ SELECT read_count,lease_until INTO attempt_delivery,attempt_until FROM app.live_delivery_attempts WHERE message_id=id FOR UPDATE;
+ RETURN FOUND AND delivery BETWEEN 1 AND 5 AND attempt_delivery=delivery AND until_at>clock_timestamp() AND attempt_until>clock_timestamp();
+END $$;
+CREATE FUNCTION app.complete_live_delivery(id bigint,delivery integer,kind text,operation text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+ IF NOT app.check_live_delivery(id,delivery,kind,operation) THEN RETURN false; END IF;
+ UPDATE app.live_delivery_attempts SET completed_at=COALESCE(completed_at,clock_timestamp()) WHERE message_id=id AND read_count=delivery;
+ RETURN FOUND;
+END $$;
+REVOKE ALL ON FUNCTION app.live_delivery_bound(bigint,text,text),app.claim_live_delivery(bigint,integer,text,text),app.check_live_delivery(bigint,integer,text,text),app.complete_live_delivery(bigint,integer,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.claim_live_delivery(bigint,integer,text,text),app.check_live_delivery(bigint,integer,text,text),app.complete_live_delivery(bigint,integer,text,text) TO lawyerbano_runtime;
+
+CREATE OR REPLACE FUNCTION app.archive_job(id bigint,delivery integer) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE current_delivery integer; until_at timestamptz; kind text; operation text;
+BEGIN
+ SELECT read_ct,vt,message->>'kind',message->>'operation_key' INTO current_delivery,until_at,kind,operation FROM pgmq.q_lawyerbano_jobs WHERE msg_id=id FOR UPDATE;
+ IF NOT FOUND OR current_delivery<>delivery OR until_at<=clock_timestamp() THEN RETURN false; END IF;
+ IF kind IN ('payment_event','payment_reconcile','finance_report','document_render','export_csv') AND NOT EXISTS(SELECT 1 FROM app.job_attempts WHERE operation_key='payment-delivery:'||id AND revision=delivery AND completed_at IS NOT NULL) THEN RETURN false; END IF;
+ IF kind IN ('live_webhook','live_host','live_schedule','live_registration','live_permit_registration','live_recording') AND
+  (NOT app.check_live_delivery(id,delivery,kind,operation) OR NOT EXISTS(SELECT 1 FROM app.live_delivery_attempts WHERE message_id=id AND read_count=delivery AND completed_at IS NOT NULL)) THEN RETURN false; END IF;
+ RETURN pgmq.archive('lawyerbano_jobs',id);
+END $$;

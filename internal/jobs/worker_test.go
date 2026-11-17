@@ -134,3 +134,14 @@ func TestPaymentJobsRequireCanonicalOperationIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveJobsRequireCanonicalOperationIdentity(t *testing.T) {
+	for _, kind := range []string{"live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording"} {
+		for _, key := range []string{"00000000-0000-4000-8000-000000000001", "", "00000000-0000-0000-0000-000000000000", "urn:uuid:00000000-0000-4000-8000-000000000001"} {
+			_, err := Decode(42, []byte(`{"kind":"`+kind+`","operation_key":"`+key+`"}`))
+			if (err == nil) != (key == "00000000-0000-4000-8000-000000000001") {
+				t.Fatal("live message boundary", kind, key, err)
+			}
+		}
+	}
+}
