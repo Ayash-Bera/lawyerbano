@@ -531,3 +531,142 @@ func TestScheduleDispatchedUpdateOnlyReadsExistingBinding(t *testing.T) {
 		t.Fatalf("update replayed or not recovered: %v", p.calls)
 	}
 }
+
+func TestScheduleDispatchRecoveryWinnerPreservesMutationAndReplay(t *testing.T) {
+	const successor = "10000000-0000-4000-8000-000000000007"
+	for _, tc := range []struct {
+		kind    string
+		initial []string
+		replay  []string
+		outcome string
+	}{
+		{"create", []string{"create", "read"}, []string{"list", "read"}, "scheduled"},
+		{"reschedule", []string{"update", "read"}, []string{"read"}, "scheduled"},
+		{"cancel", []string{"read", "delete", "read"}, []string{"read"}, "canceled"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			r, p, now := scheduleFixture()
+			r.w.OperationID, r.w.DispatchRecovery, r.w.Kind = successor, true, tc.kind
+			if tc.kind != "create" {
+				r.w.ProviderMeetingID = p.meeting.ID
+			}
+			original := freezeWork(r.w)
+			s := NewService(r, p, func() time.Time { return *now })
+			if err := s.Process(context.Background(), successor); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(p.calls, tc.initial) || r.claims != 1 || r.records != 1 || r.results[0].Outcome != tc.outcome {
+				t.Fatalf("successor did not dispatch original mutation once: calls=%v claims=%d results=%+v", p.calls, r.claims, r.results)
+			}
+			original.Dispatched = true
+			if !reflect.DeepEqual(r.w, original) || r.w.MutationOperationID != scheduleRequest {
+				t.Fatal("dispatch changed the original work identity or proposal")
+			}
+			if tc.kind != "cancel" {
+				want := live.MeetingSpec{OwnerID: "owner-1", Topic: "Contract law", Correlation: "lb:original-request", StartsAt: time.Date(2030, 1, 2, 10, 0, 0, 0, time.UTC), DurationMinutes: 120, AlternativeHosts: []string{"teacher-1", "sub-1"}}
+				if len(p.specs) != 1 || !reflect.DeepEqual(p.specs[0], want) {
+					t.Fatalf("successor changed provider spec: %+v", p.specs)
+				}
+			}
+			p.pages = []live.MeetingPage{{Meetings: []live.MeetingSnapshot{p.meeting}, Terminal: true}}
+			if err := s.Process(context.Background(), successor); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(p.calls, append(tc.initial, tc.replay...)) || r.claims != 1 || r.records != 2 || r.results[1].Outcome != tc.outcome {
+				t.Fatalf("successor replay repeated mutation: calls=%v claims=%d results=%+v", p.calls, r.claims, r.results)
+			}
+		})
+	}
+}
+
+func TestScheduleDispatchRecoveryFlagDoesNotGrantDispatch(t *testing.T) {
+	for _, kind := range []string{"create", "reschedule", "cancel"} {
+		for _, mode := range []string{"dispatched", "lost_claim", "lost_claim_dispatched"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				r, p, now := scheduleFixture()
+				r.w.OperationID = "10000000-0000-4000-8000-000000000007"
+				r.w.DispatchRecovery, r.w.Kind = true, kind
+				if kind != "create" {
+					r.w.ProviderMeetingID = p.meeting.ID
+				}
+				r.claim = false
+				r.w.Dispatched = mode == "dispatched"
+				if mode == "lost_claim_dispatched" {
+					r.onClaim = func(r *scheduleRepo) { r.w.Dispatched = true }
+				}
+				p.pages = []live.MeetingPage{{Meetings: []live.MeetingSnapshot{p.meeting}, Terminal: true}}
+				if err := NewService(r, p, func() time.Time { return *now }).Process(context.Background(), r.w.OperationID); err != nil {
+					t.Fatal(err)
+				}
+				wantCalls := []string{"read"}
+				if kind == "create" {
+					wantCalls = []string{"list", "read"}
+				}
+				wantClaims := 1
+				if mode == "dispatched" {
+					wantClaims = 0
+				}
+				if !reflect.DeepEqual(p.calls, wantCalls) || r.claims != wantClaims || r.records != 1 {
+					t.Fatalf("flag authorized mutation without winning claim: calls=%v claims=%d records=%d", p.calls, r.claims, r.records)
+				}
+			})
+		}
+	}
+}
+
+func TestScheduleDispatchRecoveryRejectsInvalidProvenance(t *testing.T) {
+	for _, tc := range []struct {
+		name                        string
+		recovery, reconcile, sameID bool
+	}{
+		{"unflagged_successor", false, false, false},
+		{"flagged_original", true, false, true},
+		{"flagged_reconciliation", true, true, false},
+		{"flagged_original_reconciliation", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, p, now := scheduleFixture()
+			r.w.DispatchRecovery, r.w.Reconciliation = tc.recovery, tc.reconcile
+			if !tc.sameID {
+				r.w.OperationID = "10000000-0000-4000-8000-000000000007"
+			}
+			err := NewService(r, p, func() time.Time { return *now }).Process(context.Background(), r.w.OperationID)
+			if !errors.Is(err, live.ErrRecovery) || r.claims != 0 || len(p.calls) != 0 || r.records != 0 {
+				t.Fatalf("invalid recovery provenance accepted: err=%v claims=%d calls=%v records=%d", err, r.claims, p.calls, r.records)
+			}
+		})
+	}
+}
+
+func TestScheduleDispatchRecoveryFlagCannotChangeAcrossWait(t *testing.T) {
+	for _, stage := range []string{"claim", "before_mutation", "create", "read", "final"} {
+		t.Run(stage, func(t *testing.T) {
+			r, p, now := scheduleFixture()
+			r.w.OperationID = "10000000-0000-4000-8000-000000000007"
+			r.w.DispatchRecovery = true
+			switch stage {
+			case "claim":
+				r.onClaim = func(r *scheduleRepo) { r.w.DispatchRecovery = false }
+			case "before_mutation", "final":
+				r.onLoad = func(r *scheduleRepo) {
+					if (stage == "before_mutation" && r.loads == 2) || (stage == "final" && r.loads == 5) {
+						r.w.DispatchRecovery = false
+					}
+				}
+			default:
+				p.after = func(call string) {
+					if call == stage {
+						r.w.DispatchRecovery = false
+					}
+				}
+			}
+			err := NewService(r, p, func() time.Time { return *now }).Process(context.Background(), r.w.OperationID)
+			if !errors.Is(err, live.ErrConflict) || r.records != 0 {
+				t.Fatalf("changed recovery provenance escaped fence: err=%v records=%d", err, r.records)
+			}
+			if (stage == "claim" || stage == "before_mutation") && len(p.calls) != 0 {
+				t.Fatalf("changed flag authorized dispatch: %v", p.calls)
+			}
+		})
+	}
+}

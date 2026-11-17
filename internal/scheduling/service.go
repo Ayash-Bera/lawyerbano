@@ -398,7 +398,11 @@ func validWork(w Work, id string) bool {
 	if _, _, err := Occupancy(w.Proposal); err != nil {
 		return false
 	}
-	if !w.Reconciliation && w.OperationID != w.MutationOperationID {
+	if w.DispatchRecovery {
+		if w.Reconciliation || w.OperationID == w.MutationOperationID {
+			return false
+		}
+	} else if !w.Reconciliation && w.OperationID != w.MutationOperationID {
 		return false
 	}
 	if w.Proposal.SubstituteID == nil {
