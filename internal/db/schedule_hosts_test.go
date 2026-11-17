@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -357,6 +358,22 @@ func TestDisposableScheduleHostHistoryAndPrivileges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		name := entries[i].Name()
+		if strings.HasSuffix(name, ".down.sql") && name > "000021_zz" {
+			body, err := migrations.ReadFile("migrations/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(f.ctx, string(body)); err != nil {
+				t.Fatal("remove dependent migration in rollback transaction", name, err)
+			}
+		}
+	}
 	for _, path := range []string{"migrations/000021_scheduling.down.sql", "migrations/000021_scheduling.up.sql"} {
 		body, err := migrations.ReadFile(path)
 		if err != nil {

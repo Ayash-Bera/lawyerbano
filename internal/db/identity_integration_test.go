@@ -77,6 +77,23 @@ func TestDisposableIdentity(t *testing.T) {
 	if err := db.Migrate(ctx, ownerURL); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		owner, err := pgx.Connect(cleanup, ownerURL)
+		if err != nil {
+			t.Error("connect identity fixture cleanup", err)
+			return
+		}
+		defer func() {
+			if err := owner.Close(cleanup); err != nil {
+				t.Error("close identity fixture cleanup", err)
+			}
+		}()
+		if _, err := owner.Exec(cleanup, "TRUNCATE app.accounts,app.identity_security,app.security_operations,app.login_transactions,app.retired_session_tokens CASCADE; UPDATE app.security_guard SET bootstrap_complete=false WHERE singleton; UPDATE app.recovery_barrier SET held=true,epoch=1 WHERE singleton"); err != nil {
+			t.Error("isolate identity fixture", err)
+		}
+	})
 	pool, err := db.Open(ctx, runtimeURL)
 	if err != nil {
 		t.Fatal(err)
