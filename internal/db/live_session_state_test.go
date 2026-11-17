@@ -32,7 +32,7 @@ func TestLiveSessionProjectionAndWindow(t *testing.T) {
 		{"active beyond scheduled end", []liveAppliedEvent{event("meeting.started", "one", 2)}, true, false},
 		{"ended", []liveAppliedEvent{event("meeting.started", "one", 2), event("meeting.ended", "one", 2)}, false, false},
 		{"end before start delivery", []liveAppliedEvent{event("meeting.ended", "one", 2), event("meeting.started", "one", 2)}, false, false},
-		{"old active revision", []liveAppliedEvent{event("meeting.started", "one", 1)}, false, true},
+		{"old active same meeting", []liveAppliedEvent{event("meeting.started", "one", 1)}, true, false},
 		{"two active occurrences", []liveAppliedEvent{event("meeting.started", "one", 2), event("meeting.started", "two", 2)}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +57,41 @@ func TestLiveSessionProjectionAndWindow(t *testing.T) {
 	}
 	if liveWindowAllows(a, liveSessionState{}, "unknown", now) {
 		t.Fatal("unknown purpose")
+	}
+}
+
+func TestLiveSessionActiveRevisionIdentity(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	start := now.Add(-time.Hour)
+	a := scheduling.ClassAccess{Class: scheduling.Class{ID: uuid.NewString(), Revision: 2, State: scheduling.Scheduled, OperationStatus: "confirmed", StartsAt: start, EndsAt: now.Add(time.Hour)}, ProviderMeetingID: "12345678901", ProviderOwnerID: "owner"}
+	e := liveAppliedEvent{ClassID: a.Class.ID, ClassRevision: 1, Event: live.ProviderEvent{ReceiptID: uuid.NewString(), Event: "meeting.started", Supported: true, MeetingID: a.ProviderMeetingID, OwnerID: a.ProviderOwnerID, OccurrenceID: "original", StartedAt: &start, EventAt: start}}
+	for _, field := range []string{"current", "meeting", "owner", "future revision", "second active"} {
+		t.Run(field, func(t *testing.T) {
+			v := e
+			switch field {
+			case "meeting":
+				v.Event.MeetingID = "98765432101"
+			case "owner":
+				v.Event.OwnerID = "foreign"
+			case "future revision":
+				v.ClassRevision = 3
+			}
+			events := []liveAppliedEvent{v}
+			if field == "second active" {
+				other := e
+				other.Event.OccurrenceID = "second"
+				other.ClassRevision = 2
+				events = append(events, other)
+			}
+			state, err := liveSessionProjection(events, a, now)
+			if field == "current" {
+				if err != nil || state.OccurrenceID != "original" || !liveWindowAllows(a, state, "start", now) {
+					t.Fatal("same occurrence lost", state, err)
+				}
+			} else if !errors.Is(err, live.ErrRecovery) || state != (liveSessionState{}) {
+				t.Fatal("foreign or ambiguous occurrence allowed", state, err)
+			}
+		})
 	}
 }
 

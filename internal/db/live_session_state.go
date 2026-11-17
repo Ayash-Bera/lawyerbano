@@ -65,7 +65,7 @@ func liveSessionProjection(events []liveAppliedEvent, access scheduling.ClassAcc
 	for _, item := range states {
 		if item.state.EndedAt == nil {
 			active++
-			if item.revision != access.Class.Revision || active > 1 {
+			if item.meetingID != access.ProviderMeetingID || item.ownerID != access.ProviderOwnerID || active > 1 {
 				return liveSessionState{}, live.ErrRecovery
 			}
 			out = item.state
