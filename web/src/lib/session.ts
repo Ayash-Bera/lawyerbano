@@ -41,11 +41,12 @@ export function createSessionController({
   let epoch = 0;
   let rotationVersion = 0;
   let boot: Promise<void> | undefined;
-  let rotation: Promise<void> | undefined;
+  let rotation: Promise<boolean> | undefined;
   let active: Promise<void> | undefined;
   let ending: Promise<void> | undefined;
   let lastActivity = -Infinity;
   let lastSentActivity = -Infinity;
+  const activityEnded = new Error("Activity ended");
   let workflow:
     | { binding: WorkflowBinding; epoch: number; until: number }
     | undefined;
@@ -120,7 +121,7 @@ export function createSessionController({
   }
   function bootstrap() {
     if (ending) return ending;
-    if (rotation) return rotation;
+    if (rotation) return rotation.then(() => {});
     if (boot) return boot;
     const version = epoch;
     const tokenVersion = rotationVersion;
@@ -136,30 +137,39 @@ export function createSessionController({
     });
     return boot;
   }
-  function refresh() {
-    if (rotation) return rotation;
-    if (snapshot.status !== "authenticated") return Promise.resolve();
+  async function refresh(valid = () => true): Promise<void> {
+    if (!valid()) return;
+    if (rotation) {
+      const canceledBeforePost = await rotation;
+      if (canceledBeforePost && valid()) await refresh(valid);
+      return;
+    }
+    if (snapshot.status !== "authenticated") return;
     if (expired(snapshot.me)) {
       epoch++;
       set({ status: "reauthentication_required" });
-      return Promise.resolve();
+      return;
     }
     const version = epoch;
     rotationVersion++;
     rotation = withLock(async () => {
-      if (version !== epoch) return;
+      if (version !== epoch) return false;
+      if (!valid()) return true;
       let current: Me;
       try {
         current = await read();
       } catch (error) {
+        if (!valid()) return true;
         failure(error, version);
-        return;
+        return false;
       }
-      if (version !== epoch) return;
+      if (version !== epoch) return false;
+      if (!valid()) return true;
       accept(current, version);
-      if (version !== epoch) return;
+      if (version !== epoch) return false;
       if (expired(current) || Date.parse(current.session.refresh_after) > now())
-        return;
+        return false;
+      if (!valid()) return true;
       try {
         accept(await client.refresh(current.session.csrf_token), version);
       } catch (error) {
@@ -171,30 +181,41 @@ export function createSessionController({
           }
         } else failure(error, version, true);
       }
+      return false;
     })
-      .catch((error) => failure(error, version))
+      .catch((error) => {
+        if (!valid()) return true;
+        failure(error, version);
+        return false;
+      })
       .finally(() => {
         rotation = undefined;
       });
-    return rotation;
+    await rotation;
   }
-  async function ready() {
+  async function ready(valid = () => true) {
     if (snapshot.status === "loading") await bootstrap();
+    if (!valid()) throw activityEnded;
     if (
       snapshot.status === "authenticated" &&
       (expired(snapshot.me) ||
         Date.parse(snapshot.me.session.refresh_after) <= now())
     )
-      await refresh();
+      await refresh(valid);
+    if (!valid()) throw activityEnded;
     const current = snapshot as SessionSnapshot;
     if (current.status !== "authenticated")
       throw new ApiError("authentication_required", 401);
     return current.me;
   }
-  async function request<T>(work: (csrf: string) => Promise<T>): Promise<T> {
+  async function request<T>(
+    work: (csrf: string) => Promise<T>,
+    valid = () => true,
+  ): Promise<T> {
     const version = epoch;
-    const current = await ready();
+    const current = await ready(valid);
     if (version !== epoch) throw new ApiError("session_changed", 401);
+    if (!valid()) throw activityEnded;
     try {
       const result = await work(current.session.csrf_token);
       if (version !== epoch) throw new ApiError("session_changed", 401);
@@ -223,9 +244,9 @@ export function createSessionController({
     active = (async () => {
       try {
         const result = await request((csrf) => {
-          if (!valid()) throw new Error("Activity ended");
+          if (!valid()) throw activityEnded;
           return client.activity(csrf);
-        });
+        }, valid);
         if (!valid()) return;
         lastSentActivity = now();
         if (snapshot.status === "authenticated")
@@ -239,8 +260,8 @@ export function createSessionController({
               },
             },
           });
-      } catch {
-        onError();
+      } catch (error) {
+        if (error !== activityEnded) onError();
       }
     })().finally(() => {
       active = undefined;
@@ -264,14 +285,15 @@ export function createSessionController({
       workflowInstances.add(binding.instance);
       workflow = owner;
     }
-    const valid = () => workflow === owner && matches();
+    const owns = () => workflow === owner && matches();
+    const valid = () => owns() && owner.until > now();
     const dispose = () => {
       if (workflow === owner) workflow = undefined;
     };
     return {
       dispose,
       signal(reason: "interaction" | "media") {
-        if (!valid() || (reason !== "interaction" && reason !== "media"))
+        if (!owns() || (reason !== "interaction" && reason !== "media"))
           return Promise.resolve();
         owner.until = now() + 45_000;
         return recordActivity(valid, dispose);
@@ -285,12 +307,16 @@ export function createSessionController({
       set({ status: "reauthentication_required" });
       return;
     }
-    if (
-      ((visible && now() - lastActivity < 60_000) ||
-        (workflow?.epoch === epoch && workflow.until > now())) &&
-      Date.parse(snapshot.me.session.refresh_after) <= now()
-    )
-      await refresh();
+    if (Date.parse(snapshot.me.session.refresh_after) > now()) return;
+    if (visible && now() - lastActivity < 60_000) await refresh();
+    else {
+      const owner = workflow;
+      if (owner)
+        await refresh(
+          () =>
+            workflow === owner && owner.epoch === epoch && owner.until > now(),
+        );
+    }
   }
   function logout() {
     if (ending) return ending;

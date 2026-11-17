@@ -219,6 +219,221 @@ it("revokes the workflow lease after an activity failure without retrying the mu
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
 
+async function waitingWorkflow(
+  stage: "lock" | "me" | "refresh",
+  trigger: "signal" | "tick",
+) {
+  let clock = now;
+  let waiting = false;
+  let enter = () => {};
+  let release = () => {};
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const posts: { path: string; csrf: string | null }[] = [];
+  const pause = async () => {
+    enter();
+    await gate;
+  };
+  vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
+    if (url.pathname === "/v1/me") {
+      if (waiting && stage === "me") await pause();
+      return reply(me(1 / 60));
+    }
+    posts.push({
+      path: url.pathname,
+      csrf: new Headers(init.headers).get("X-CSRF-Token"),
+    });
+    if (url.pathname === "/auth/refresh") {
+      if (waiting && stage === "refresh") await pause();
+      return reply(me(13, "renewed-csrf"));
+    }
+    return reply({ idle_expires_at: stamp(30) });
+  });
+  const client = createApiClient("http://localhost:8080");
+  const controller = createSessionController({
+    client,
+    now: () => clock,
+    withLock: async (work) => {
+      if (waiting && stage === "lock") await pause();
+      return work();
+    },
+  });
+  await controller.bootstrap();
+  const workflow = controller.beginWorkflow({
+    account_id: "account-1",
+    role: "student",
+    revision: 1,
+    instance: {},
+  });
+  if (trigger === "tick") await workflow.signal("media");
+  posts.length = 0;
+  clock += 1000;
+  waiting = true;
+  const pending =
+    trigger === "tick" ? controller.tick(false) : workflow.signal("media");
+  await entered;
+  return {
+    controller,
+    client,
+    workflow,
+    posts,
+    pending,
+    release,
+    expire: () => {
+      clock = now + 45_000 + (trigger === "signal" ? 1000 : 0);
+    },
+  };
+}
+
+it.each(
+  (["lock", "me"] as const).flatMap((stage) =>
+    (["signal", "tick"] as const).flatMap((trigger) =>
+      (["dispose", "expiry", "live"] as const).map((outcome) => ({
+        stage,
+        trigger,
+        outcome,
+      })),
+    ),
+  ),
+)(
+  "rechecks a $trigger workflow after $stage waits: $outcome",
+  async ({ stage, trigger, outcome }) => {
+    const h = await waitingWorkflow(stage, trigger);
+    if (outcome === "dispose") h.workflow.dispose();
+    if (outcome === "expiry") h.expire();
+    h.release();
+    await h.pending;
+    expect(h.posts.map((post) => post.path)).toEqual(
+      outcome === "live"
+        ? trigger === "signal"
+          ? ["/auth/refresh", "/auth/activity"]
+          : ["/auth/refresh"]
+        : [],
+    );
+    expect(h.controller.getSnapshot().status).toBe("authenticated");
+  },
+);
+
+it.each(
+  (["lock", "me"] as const).flatMap((stage) =>
+    (["dispose", "expiry"] as const).map((outcome) => ({ stage, outcome })),
+  ),
+)(
+  "preserves explicit request renewal after a workflow $stage wait ends in $outcome",
+  async ({ stage, outcome }) => {
+    const h = await waitingWorkflow(stage, "signal");
+    const explicit = h.controller.request((csrf) => h.client.activity(csrf));
+    if (outcome === "dispose") h.workflow.dispose();
+    else h.expire();
+    h.release();
+    await Promise.all([h.pending, explicit]);
+    expect(h.posts).toEqual([
+      { path: "/auth/refresh", csrf: "first-csrf" },
+      { path: "/auth/activity", csrf: "renewed-csrf" },
+    ]);
+  },
+);
+
+it("requires fresh evidence after lease expiry but accepts a later qualified signal", async () => {
+  const h = await waitingWorkflow("me", "signal");
+  h.expire();
+  h.release();
+  await h.pending;
+  expect(h.posts).toEqual([]);
+  await h.controller.tick(false);
+  expect(h.posts).toEqual([]);
+  await h.workflow.signal("media");
+  expect(h.posts.map((post) => post.path)).toEqual([
+    "/auth/refresh",
+    "/auth/activity",
+  ]);
+});
+
+it.each(["dispose", "expiry"])(
+  "does not send activity after a dispatched renewal returns following %s",
+  async (outcome) => {
+    const h = await waitingWorkflow("refresh", "signal");
+    if (outcome === "dispose") h.workflow.dispose();
+    else h.expire();
+    h.release();
+    await h.pending;
+    expect(h.posts).toEqual([{ path: "/auth/refresh", csrf: "first-csrf" }]);
+    expect(h.controller.getSnapshot()).toMatchObject({
+      status: "authenticated",
+      me: { session: { csrf_token: "renewed-csrf" } },
+    });
+  },
+);
+
+it("revokes the handle when a dispatched activity fails after its lease expires", async () => {
+  const h = await workflowSession();
+  const handle = h.controller.beginWorkflow(h.binding());
+  let enter = () => {};
+  let release = () => {};
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fetcher = vi.fn(async () => {
+    enter();
+    await gate;
+    return reply({ code: "identity_unavailable", message: "Unavailable" }, 503);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const pending = handle.signal("media");
+  await entered;
+  h.advance(45_000);
+  release();
+  await pending;
+  await handle.signal("media");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("never retries a dispatched ambiguous renewal after workflow disposal", async () => {
+  let enter = () => {};
+  let release = () => {};
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const posts: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname === "/v1/me") return reply(me());
+    posts.push(url.pathname);
+    enter();
+    await gate;
+    throw new TypeError("Lost response");
+  });
+  const client = createApiClient("http://localhost:8080");
+  const controller = createSessionController({ client, now: () => now });
+  await controller.bootstrap();
+  const workflow = controller.beginWorkflow({
+    account_id: "account-1",
+    role: "student",
+    revision: 1,
+    instance: {},
+  });
+  const pending = workflow.signal("media");
+  await entered;
+  workflow.dispose();
+  const explicit = controller.request((csrf) => client.activity(csrf));
+  const rejected = expect(explicit).rejects.toMatchObject({
+    code: "authentication_required",
+  });
+  release();
+  await Promise.all([pending, rejected]);
+  expect(posts).toEqual(["/auth/refresh"]);
+  expect(controller.getSnapshot().status).toBe("reauthentication_required");
+});
+
 it("bootstraps once with credentials and no-store, sharing the resulting session", async () => {
   const requests: RequestInit[] = [];
   vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {
