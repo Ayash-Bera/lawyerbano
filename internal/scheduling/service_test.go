@@ -181,6 +181,43 @@ func TestScheduleRecoveryNeverRepeatsMutation(t *testing.T) {
 	}
 }
 
+func TestScheduleResultRetainsReadbackObservation(t *testing.T) {
+	for _, mode := range []string{"create", "reschedule", "reconciliation"} {
+		t.Run(mode, func(t *testing.T) {
+			r, p, now := scheduleFixture()
+			if mode == "reschedule" {
+				r.w.Kind, r.w.ProviderMeetingID = "reschedule", p.meeting.ID
+			}
+			if mode == "reconciliation" {
+				r.w.Reconciliation, r.w.Dispatched = true, true
+				r.w.ProviderMeetingID = p.meeting.ID
+			}
+			observed := p.meeting.ObservedAt
+			p.after = func(call string) {
+				if call == "read" {
+					*now = now.Add(time.Second)
+				}
+			}
+			if err := NewService(r, p, func() time.Time { return *now }).Process(context.Background(), scheduleRequest); err != nil {
+				t.Fatal(err)
+			}
+			if r.records != 1 || r.results[0].Outcome != "scheduled" || !r.results[0].ObservedAt.Equal(observed) || !r.results[0].Meeting.ObservedAt.Equal(observed) {
+				t.Fatal("scheduled result replaced readback observation", r.results)
+			}
+			want := []string{"create", "read"}
+			if mode == "reschedule" {
+				want = []string{"update", "read"}
+			}
+			if mode == "reconciliation" {
+				want = []string{"read"}
+			}
+			if !reflect.DeepEqual(p.calls, want) {
+				t.Fatal("unexpected provider calls", p.calls)
+			}
+		})
+	}
+}
+
 func TestScheduleCreateRecoverySearchBoundsAndAmbiguity(t *testing.T) {
 	for _, name := range []string{"zero", "multiple", "repeat_token", "duplicate", "oversize", "unterminated", "unrelated", "two_pages"} {
 		t.Run(name, func(t *testing.T) {

@@ -139,6 +139,9 @@ func (s *Service) Process(ctx context.Context, id string) error {
 		}
 	}
 	result.ObservedAt = now
+	if result.Outcome == "scheduled" {
+		result.ObservedAt = result.Meeting.ObservedAt
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
