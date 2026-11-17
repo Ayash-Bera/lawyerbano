@@ -20,6 +20,30 @@ CREATE POLICY live_job_schedule_backend ON app.live_job_schedules FOR SELECT TO 
 CREATE POLICY live_delivery_backend ON app.live_delivery_attempts FOR SELECT TO lawyerbano_runtime USING(true);
 GRANT SELECT ON app.live_job_schedules,app.live_delivery_attempts TO lawyerbano_runtime;
 
+CREATE FUNCTION app.read_live_job(intake boolean,scheduling boolean,joining boolean)
+RETURNS TABLE(msg_id bigint,read_count integer,message jsonb)
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ WITH available AS (
+  SELECT q.msg_id FROM pgmq.q_lawyerbano_jobs q
+  WHERE q.vt<=clock_timestamp() AND CASE q.message->>'kind'
+   WHEN 'live_webhook' THEN $1 IS TRUE AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
+   WHEN 'live_recording' THEN $1 IS TRUE AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
+   WHEN 'live_host' THEN $1 IS TRUE AND $2 IS TRUE AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
+   WHEN 'live_schedule' THEN $1 IS TRUE AND $2 IS TRUE AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
+   WHEN 'live_registration' THEN $1 IS TRUE AND $2 IS TRUE AND $3 IS TRUE AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
+   WHEN 'live_permit_registration' THEN $1 IS TRUE AND $2 IS TRUE AND $3 IS TRUE AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
+   ELSE true END
+  ORDER BY q.msg_id LIMIT 1 FOR UPDATE SKIP LOCKED
+ ), selected AS (
+  UPDATE pgmq.q_lawyerbano_jobs q SET last_read_at=clock_timestamp(),
+   vt=clock_timestamp()+CASE WHEN q.message->>'kind' IN ('finance_report','document_render','export_csv') THEN interval '90 seconds' ELSE interval '30 seconds' END,
+   read_ct=q.read_ct+1 FROM available a WHERE q.msg_id=a.msg_id
+  RETURNING q.msg_id,q.read_ct,q.message
+ ) SELECT selected.msg_id,selected.read_ct,selected.message FROM selected;
+$$;
+REVOKE ALL ON FUNCTION app.read_live_job(boolean,boolean,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.read_live_job(boolean,boolean,boolean) TO lawyerbano_runtime;
+
 CREATE FUNCTION app.live_delivery_bound(id bigint,kind text,operation text) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
  SELECT ($2='live_webhook' AND EXISTS(SELECT 1 FROM app.live_webhook_queue q WHERE q.message_id=$1 AND q.receipt_id::text=$3))

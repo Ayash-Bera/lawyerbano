@@ -7,5 +7,5 @@ BEGIN
  IF kind IN ('payment_event','payment_reconcile','finance_report','document_render','export_csv') AND NOT EXISTS(SELECT 1 FROM app.job_attempts WHERE operation_key='payment-delivery:'||id AND revision=delivery AND completed_at IS NOT NULL) THEN RETURN false; END IF;
  RETURN pgmq.archive('lawyerbano_jobs',id);
 END $$;
-DROP FUNCTION app.complete_live_delivery(bigint,integer,text,text),app.check_live_delivery(bigint,integer,text,text),app.claim_live_delivery(bigint,integer,text,text),app.live_delivery_bound(bigint,text,text);
+DROP FUNCTION app.read_live_job(boolean,boolean,boolean),app.complete_live_delivery(bigint,integer,text,text),app.check_live_delivery(bigint,integer,text,text),app.claim_live_delivery(bigint,integer,text,text),app.live_delivery_bound(bigint,text,text);
 DROP TABLE app.live_delivery_attempts,app.live_job_schedules;
