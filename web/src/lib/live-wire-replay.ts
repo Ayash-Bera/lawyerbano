@@ -363,7 +363,7 @@ const scenarios: Record<CaseId, Scenario> = {
     code: "forbidden",
   },
   csrf_denied_403: { code: "forbidden" },
-  origin_denied_403: { code: "forbidden" },
+  origin_denied_403: { code: "origin_forbidden" },
 };
 const replayPairs: ReadonlyArray<readonly [CaseId, CaseId]> = [
   ["class_create_confirmed_201", "class_create_same_key_201"],
@@ -456,6 +456,12 @@ export function parseLiveWireRecord(value: unknown): LiveWireRecord {
     )
       fail("wire_record_invalid");
     if (row.method !== (readMethods.has(method) ? "GET" : "POST"))
+      fail("wire_record_invalid");
+    if (
+      row.id === "origin_denied_403" &&
+      (row.request_headers.origin !== "https://foreign.invalid" ||
+        row.headers["cache-control"] !== "no-store")
+    )
       fail("wire_record_invalid");
     const target = new URL(row.path, LIVE_WIRE_ORIGIN);
     if (

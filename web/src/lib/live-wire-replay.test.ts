@@ -63,6 +63,17 @@ function isolatedRecord() {
   ];
   return row;
 }
+function isolatedOriginRejection() {
+  const row = isolatedRecord();
+  row.id = "origin_denied_403";
+  row.request_headers.origin = "https://foreign.invalid";
+  row.body = JSON.stringify({
+    request_id: id,
+    error: { code: "origin_forbidden", message: "This origin is not allowed." },
+  });
+  row.expect.code = "origin_forbidden";
+  return row;
+}
 function isolatedRemovalRecord(occurrence: unknown = "occurrence+/=") {
   const participant = "33333333-3333-4333-8333-333333333333";
   return {
@@ -726,6 +737,68 @@ it("uses the actual client error parser once without a network fallback", async 
     createApiClient(LIVE_WIRE_ORIGIN).createClass(...args),
   ).rejects.toMatchObject({ code: "forbidden", status: 403 });
   transport.verify();
+});
+
+it("replays the isolated CORS rejection with its raw no-store response once", async () => {
+  const input = isolatedOriginRejection();
+  const rawBody = input.body;
+  const row = parseLiveWireRecord(input);
+  expect(row.body).toBe(rawBody);
+  expect(row.headers["cache-control"]).toBe("no-store");
+  const transport = createLiveWireFetch(row);
+  vi.stubGlobal("fetch", transport.fetch);
+  const args = row.consumer.args as Parameters<
+    ReturnType<typeof createApiClient>["createClass"]
+  >;
+  await expect(
+    createApiClient(LIVE_WIRE_ORIGIN).createClass(...args),
+  ).rejects.toMatchObject({ code: "origin_forbidden", status: 403 });
+  transport.verify();
+});
+
+it("rejects a route-auth error relabeled as the CORS rejection", () => {
+  const input = isolatedOriginRejection();
+  input.body = isolatedRecord().body;
+  input.expect.code = "forbidden";
+  expect(() => parseLiveWireRecord(input)).toThrow("wire_record_invalid");
+});
+
+it.each(["private, no-store", "no-store ", "no-store, max-age=0"])(
+  "rejects changed CORS cache metadata %s",
+  (cache) => {
+    const input = isolatedOriginRejection();
+    input.headers["cache-control"] = cache;
+    expect(() => parseLiveWireRecord(input)).toThrow("wire_record_invalid");
+  },
+);
+
+it.each([
+  LIVE_WIRE_ORIGIN,
+  "http://127.0.0.1:3104",
+  "",
+  "https://other.invalid",
+])("rejects changed CORS request Origin %s", (origin) => {
+  const input = isolatedOriginRejection();
+  input.request_headers.origin = origin;
+  expect(() => parseLiveWireRecord(input)).toThrow("wire_record_invalid");
+});
+
+it("requires the captured foreign Origin for the CORS case", () => {
+  const input = isolatedOriginRejection();
+  const headers: Record<string, string> = { ...input.request_headers };
+  delete headers.origin;
+  expect(() =>
+    parseLiveWireRecord({ ...input, request_headers: headers }),
+  ).toThrow("wire_record_invalid");
+});
+
+it("keeps non-CORS error codes and existing no-store validation unchanged", () => {
+  const input = isolatedRecord();
+  expect(input.headers["cache-control"]).toBe("no-store");
+  expect(() => parseLiveWireRecord(input)).not.toThrow();
+  input.body = isolatedOriginRejection().body;
+  input.expect.code = "origin_forbidden";
+  expect(() => parseLiveWireRecord(input)).toThrow("wire_record_invalid");
 });
 
 it.each([
