@@ -385,6 +385,8 @@ type RetentionAnchor struct {
 	ObligationRevision                     uint64
 	State                                  RetentionState
 	ClaimOperationID, ReplacementSourceKey *string
+	// The original durable claim time, never a work reload time.
+	ClaimedAt *time.Time
 }
 
 // A plan is input to guarded SQL authorization, never a deletion permission itself.

@@ -581,6 +581,12 @@ func TestWorkAndResultRequireOneExactBoundStage(t *testing.T) {
 	for _, stage := range stages {
 		t.Run(string(stage), func(t *testing.T) {
 			w := workFixture(stage)
+			if stage == StageRetention {
+				w.Dispatched = true
+				w.CurrentRetention.State = DeletionClaimed
+				w.CurrentRetention.ClaimOperationID = pointer(operationID)
+				w.CurrentRetention.ClaimedAt = pointer(observed)
+			}
 			if err := ValidateWork(w, observed); err != nil {
 				t.Fatalf("valid work: %v", err)
 			}
@@ -647,6 +653,7 @@ func TestDispatchAndLateHoldNeverGrantAnotherMutation(t *testing.T) {
 	r.Dispatched, r.Reconciliation = true, true
 	r.CurrentRetention.State = DeletionUnknown
 	r.CurrentRetention.ClaimOperationID = pointer(operationID)
+	r.CurrentRetention.ClaimedAt = pointer(observed)
 	r.CurrentRetention.HoldRevision++
 	if ValidateWork(r, observed) != nil {
 		t.Fatal("late hold erased original unknown operation")
@@ -656,6 +663,7 @@ func TestDispatchAndLateHoldNeverGrantAnotherMutation(t *testing.T) {
 	}
 	r.Reconciliation, r.Dispatched = false, false
 	r.CurrentRetention.State, r.CurrentRetention.ClaimOperationID = DeletionApproved, nil
+	r.CurrentRetention.ClaimedAt = nil
 	if ValidateWork(r, observed) == nil {
 		t.Fatal("changed hold did not invalidate undispatched plan")
 	}
@@ -709,6 +717,7 @@ func TestRecoveryKeepsSourceGenerationAndOriginalRetentionRequest(t *testing.T) 
 	claimed := w
 	a := *w.CurrentRetention
 	a.State, a.ClaimOperationID = DeletionClaimed, pointer(operationID)
+	a.ClaimedAt = pointer(observed)
 	claimed.CurrentRetention, claimed.Dispatched = &a, true
 	if err := ValidateDispatch(w, Dispatch{Work: claimed, Claimed: true}, observed); err != nil {
 		t.Fatalf("guarded deletion claim: %v", err)
@@ -811,5 +820,133 @@ func TestCappedStreamInventoryCannotClaimCompleteness(t *testing.T) {
 	r.Reconcile.Search.Complete = true
 	if ValidateResult(w, r, observed) == nil {
 		t.Fatal("capped list claimed completeness")
+	}
+}
+
+func deletionAttemptFixture(kind DeletionKind) (Work, Result, time.Time) {
+	w := workFixture(StageRetention)
+	w.Retention.Plan.ApprovedAt = observed.Add(-time.Minute)
+	w.CheckedAt = observed.Add(3 * time.Second)
+	w.Dispatched = true
+	w.CurrentRetention.State = DeletionClaimed
+	w.CurrentRetention.ClaimOperationID = pointer(operationID)
+	w.CurrentRetention.ClaimedAt = pointer(observed)
+	if kind == DeleteSourceObject {
+		source := privateCreate().Source.Object
+		source.Receipt.ObservedAt = observed.Add(-3 * time.Minute)
+		source.VerifiedAt = observed.Add(-2 * time.Minute)
+		w.Retention.Target.Kind, w.Retention.Target.Source = kind, &source
+		w.Retention.Target.AccountID, w.Retention.Target.UID = "", ""
+	}
+	w.RequestSHA256, _ = WorkRequestDigest(w)
+	r := resultFixture(w)
+	r.ObservedAt = observed.Add(4 * time.Second)
+	r.Retention.ObservedAt = observed.Add(time.Second)
+	return w, r, r.ObservedAt
+}
+
+func TestDeletionReadbackUsesOriginalAttempt(t *testing.T) {
+	for _, kind := range []DeletionKind{DeleteStreamAsset, DeleteSourceObject} {
+		t.Run(string(kind), func(t *testing.T) {
+			w, r, now := deletionAttemptFixture(kind)
+			if err := ValidateResult(w, r, now); err != nil {
+				t.Fatalf("current readback before final authority reload: %v", err)
+			}
+			r.Retention.ObservedAt = *w.CurrentRetention.ClaimedAt
+			if err := ValidateResult(w, r, now); err != nil {
+				t.Fatalf("exact claim boundary: %v", err)
+			}
+			for name, earlier := range map[string]time.Time{
+				"before_approval":            w.Retention.Plan.ApprovedAt.Add(-time.Nanosecond),
+				"before_claim":               w.CurrentRetention.ClaimedAt.Add(-time.Nanosecond),
+				"before_source_verification": observed.Add(-2*time.Minute - time.Nanosecond),
+			} {
+				t.Run(name, func(t *testing.T) {
+					w, r, now := deletionAttemptFixture(kind)
+					r.Retention.ObservedAt = earlier
+					if err := ValidateResult(w, r, now); err == nil {
+						t.Fatal("fresh wrapper settled stale deletion absence")
+					}
+					if !r.Retention.ObservedAt.Equal(earlier) {
+						t.Fatal("readback observation was restamped")
+					}
+				})
+			}
+			w, r, _ = deletionAttemptFixture(kind)
+			w.Reconciliation = true
+			w.CurrentRetention.State = DeletionUnknown
+			w.CurrentRetention.HoldRevision++
+			w.CheckedAt = observed.Add(24 * time.Hour)
+			r.ObservedAt = w.CheckedAt.Add(time.Second)
+			actualObservation := r.Retention.ObservedAt
+			if err := ValidateResult(w, r, r.ObservedAt); err != nil {
+				t.Fatalf("original attempt reconciliation: %v", err)
+			}
+			if !r.Retention.ObservedAt.Equal(actualObservation) {
+				t.Fatal("reconciliation rewrote observation")
+			}
+			r.Retention.ObservedAt = w.CheckedAt.Add(500 * time.Millisecond)
+			if err := ValidateResult(w, r, r.ObservedAt); err != nil {
+				t.Fatalf("new readback for original unknown attempt: %v", err)
+			}
+			if ValidateDispatch(w, Dispatch{Work: w, Claimed: true}, r.ObservedAt) == nil {
+				t.Fatal("unknown deletion gained another dispatch")
+			}
+		})
+	}
+}
+
+func TestDeletionClaimBoundaryCannotMove(t *testing.T) {
+	w := workFixture(StageRetention)
+	w.Retention.Plan.ApprovedAt = observed.Add(-time.Minute)
+	w.RequestSHA256, _ = WorkRequestDigest(w)
+	claimed := w
+	a := *w.CurrentRetention
+	a.State, a.ClaimOperationID = DeletionClaimed, pointer(operationID)
+	a.ClaimedAt = pointer(observed.Add(-time.Nanosecond))
+	claimed.CurrentRetention, claimed.Dispatched = &a, true
+	if ValidateWork(claimed, observed) != nil {
+		t.Fatal("old retained claim is not structurally valid")
+	}
+	if ValidateDispatch(w, Dispatch{Work: claimed, Claimed: true}, observed) == nil {
+		t.Fatal("new permission used a claim preceding current authorization")
+	}
+	for name, change := range map[string]func(*Work){
+		"missing": func(w *Work) { w.CurrentRetention.ClaimedAt = nil },
+		"zero":    func(w *Work) { w.CurrentRetention.ClaimedAt = pointer(time.Time{}) },
+		"future":  func(w *Work) { w.CurrentRetention.ClaimedAt = pointer(observed.Add(time.Hour)) },
+		"before_approval": func(w *Work) {
+			w.CurrentRetention.ClaimedAt = pointer(w.Retention.Plan.ApprovedAt.Add(-time.Nanosecond))
+		},
+		"before_source_verification": func(w *Work) { w.Retention.Target.Source.VerifiedAt = observed.Add(2 * time.Second) },
+		"undispatched": func(w *Work) {
+			w.Dispatched = false
+			w.CurrentRetention.State = DeletionApproved
+			w.CurrentRetention.ClaimOperationID = nil
+			w.CurrentRetention.ClaimedAt = nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, r, now := deletionAttemptFixture(DeleteSourceObject)
+			change(&w)
+			w.RequestSHA256, _ = WorkRequestDigest(w)
+			r.RequestSHA256 = w.RequestSHA256
+			if ValidateResult(w, r, now) == nil {
+				t.Fatal("absence accepted without valid original claim boundary")
+			}
+		})
+	}
+}
+
+func TestDeletionFixPreservesImmutableSourceCheckpointReplay(t *testing.T) {
+	w := workFixture(StageVerification)
+	r := resultFixture(w)
+	w.CheckedAt = observed.Add(time.Hour)
+	r.ObservedAt = w.CheckedAt.Add(time.Second)
+	if err := ValidateResult(w, r, r.ObservedAt); err != nil {
+		t.Fatalf("historical verified source/hash checkpoint replay: %v", err)
+	}
+	if !r.Verification.Source.VerifiedAt.Equal(observed) || !r.Verification.Checkpoint.ObservedAt.Equal(observed) {
+		t.Fatal("immutable source/checkpoint observation changed")
 	}
 }

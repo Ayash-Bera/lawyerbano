@@ -657,7 +657,7 @@ func ValidateDispatch(before Work, dispatch Dispatch, now time.Time) error {
 	case StageTransfer, StageEncoding:
 		return nil
 	case StageRetention:
-		if before.CurrentRetention.State != DeletionApproved || dispatch.Work.CurrentRetention.State != DeletionClaimed {
+		if before.CurrentRetention.State != DeletionApproved || dispatch.Work.CurrentRetention.State != DeletionClaimed || dispatch.Work.CurrentRetention.ClaimedAt.Before(before.CheckedAt) {
 			return ErrConflict
 		}
 		return nil
@@ -798,6 +798,12 @@ func ValidateResult(work Work, result Result, now time.Time) error {
 		if result.Retention == nil || !sameTarget(result.Retention.Target, work.Retention.Target) || result.Retention.Exists == nil || !observedBy(result.Retention.ObservedAt, result.ObservedAt) {
 			return ErrValidation
 		}
+		if !work.Dispatched || work.CurrentRetention.ClaimedAt == nil || result.Retention.ObservedAt.Before(*work.CurrentRetention.ClaimedAt) || result.Retention.ObservedAt.Before(work.Retention.Plan.ApprovedAt) {
+			return ErrValidation
+		}
+		if source := work.Retention.Target.Source; source != nil && result.Retention.ObservedAt.Before(source.VerifiedAt) {
+			return ErrValidation
+		}
 	default:
 		return ErrValidation
 	}
@@ -857,7 +863,7 @@ func retentionWork(r RetentionWork, w Work, now time.Time) bool {
 		return false
 	}
 	a, p, target := *w.CurrentRetention, r.Plan, r.Target
-	if r.Anchor.State != DeletionApproved || r.Anchor.ClaimOperationID != nil || r.Anchor.ID != a.ID || r.Anchor.BatchID != a.BatchID || r.Anchor.SourceKey != a.SourceKey || r.Anchor.Generation != a.Generation || r.Anchor.HoldRevision != p.ExpectedHoldRevision || r.Anchor.ObligationRevision != p.ExpectedObligationRevision {
+	if r.Anchor.State != DeletionApproved || r.Anchor.ClaimOperationID != nil || r.Anchor.ClaimedAt != nil || r.Anchor.ID != a.ID || r.Anchor.BatchID != a.BatchID || r.Anchor.SourceKey != a.SourceKey || r.Anchor.Generation != a.Generation || r.Anchor.HoldRevision != p.ExpectedHoldRevision || r.Anchor.ObligationRevision != p.ExpectedObligationRevision {
 		return false
 	}
 	if !canonicalID(a.ID) || a.BatchID != w.BatchID || !hexString(a.SourceKey, 64) || !revision(a.Generation) || !revision(a.HoldRevision) || !revision(a.ObligationRevision) || !canonicalID(p.OperationID) || p.OperationID != w.MutationOperationID || p.AnchorID != a.ID || !hexString(p.EvidenceSHA256, 64) || !authority(p.ApprovedBy) || !observedBy(p.ApprovedAt, now) || !hexString(r.ObligationsSHA256, 64) || !hexString(r.HoldsSHA256, 64) {
@@ -867,6 +873,13 @@ func retentionWork(r RetentionWork, w Work, now time.Time) bool {
 		return false
 	}
 	if a.ReplacementSourceKey != nil && (!hexString(*a.ReplacementSourceKey, 64) || *a.ReplacementSourceKey == a.SourceKey) {
+		return false
+	}
+	if w.Dispatched {
+		if a.ClaimedAt == nil || !observedBy(*a.ClaimedAt, now) || a.ClaimedAt.Before(p.ApprovedAt) {
+			return false
+		}
+	} else if a.ClaimedAt != nil {
 		return false
 	}
 	if w.Reconciliation {
@@ -889,7 +902,7 @@ func retentionWork(r RetentionWork, w Work, now time.Time) bool {
 	case DeleteStreamAsset:
 		return opaque(target.AccountID, 256) && hexString(target.UID, 32) && target.Source == nil
 	case DeleteSourceObject:
-		return target.AccountID == "" && target.UID == "" && target.Source != nil && verifiedSource(*target.Source, now) && objectBinds(*target.Source, target.Binding)
+		return target.AccountID == "" && target.UID == "" && target.Source != nil && verifiedSource(*target.Source, now) && !p.ApprovedAt.Before(target.Source.VerifiedAt) && objectBinds(*target.Source, target.Binding)
 	default:
 		return false
 	}
