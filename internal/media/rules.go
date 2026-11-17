@@ -499,6 +499,46 @@ func PartManifestDigest(object ObjectSpec, parts []PartReceipt) (string, error) 
 	return digest(parts)
 }
 
+func PartPrefixDigest(object ObjectSpec, parts []PartReceipt) (string, error) {
+	if !validObject(object) || len(parts) > partCount(object.Size) {
+		return "", ErrValidation
+	}
+	for i, part := range parts {
+		if part.Number != i+1 || !validPart(object, part) {
+			return "", ErrValidation
+		}
+	}
+	// Empty prefixes have one identity regardless of their slice representation.
+	ordered := make([]PartReceipt, len(parts))
+	copy(ordered, parts)
+	return digest(struct {
+		Object ObjectSpec
+		Parts  []PartReceipt
+	}{object, ordered})
+}
+
+// This normal-path estimate does not reserve the journal shared with other work.
+func EstimateTransferBudget(size int64) (TransferBudget, error) {
+	if size <= 0 || size > MaximumSourceBytes {
+		return TransferBudget{}, ErrValidation
+	}
+	batches := (partCount(size) + MaximumTransferBatchParts - 1) / MaximumTransferBatchParts
+	checkpoints := int((size + ReadbackReceiptBytes - 1) / ReadbackReceiptBytes)
+	operations := 2*batches + checkpoints + TransferSetupOperations
+	return TransferBudget{TransferBatches: batches, ReadbackCheckpoints: checkpoints, SetupOperations: TransferSetupOperations, TotalOperations: operations, JournalRecords: 2 * operations}, nil
+}
+
+// Provisional observations never consume the batch's conclusive result identity.
+func ValidateTransferBatchObservation(work Work, result Result, now time.Time) error {
+	if !resultBound(work, result, now) || work.Transfer == nil || work.Transfer.Step != TransferParts || !work.Dispatched || (result.Outcome != OutcomeUnknown && result.Outcome != OutcomeHeld) || !identifier(result.ReasonCode, 64) || result.ReasonCode == "capacity_blocked" {
+		return ErrValidation
+	}
+	if result.Discovery != nil || result.Transfer != nil || result.Verification != nil || result.Asset != nil || result.Reconcile != nil || result.Probe != nil || result.Retention != nil || result.Capacity != nil {
+		return ErrValidation
+	}
+	return nil
+}
+
 func InspectObject(expected ObjectSpec, inspection ObjectInspection, now time.Time) (*ObjectReceipt, error) {
 	if !validObject(expected) || inspection.Object != expected || !observedBy(inspection.ObservedAt, now) {
 		return nil, ErrValidation
@@ -570,6 +610,9 @@ func ValidateWork(work Work, now time.Time) error {
 		if _, err := SelectParts([]live.RecordingFile{t.File}, t.File.Layout); err != nil || !observedBy(t.File.ObservedAt, now) {
 			return ErrValidation
 		}
+		if t.Step != TransferParts && t.Batch != nil {
+			return ErrValidation
+		}
 		switch t.Step {
 		case TransferBegin:
 			if t.Upload != nil || t.PartNumber != 0 || len(t.RetainedParts) != 0 {
@@ -583,6 +626,15 @@ func ValidateWork(work Work, now time.Time) error {
 				if p.Number != i+1 || !validPart(t.Object, p) {
 					return ErrValidation
 				}
+			}
+		case TransferParts:
+			b := t.Batch
+			if b == nil || t.Upload == nil || !validUpload(*t.Upload) || t.Upload.Object != t.Object || t.PartNumber != 0 || b.FirstPart < 1 || b.LastPart < b.FirstPart || b.LastPart > partCount(t.Object.Size) || b.LastPart-b.FirstPart+1 > MaximumTransferBatchParts || len(t.RetainedParts) != b.FirstPart-1 {
+				return ErrValidation
+			}
+			hash, err := PartPrefixDigest(t.Object, t.RetainedParts)
+			if err != nil || b.PrefixSHA256 != hash {
+				return ErrValidation
 			}
 		case TransferComplete:
 			if t.Upload == nil || !validUpload(*t.Upload) || t.Upload.Object != t.Object || t.PartNumber != 0 {
@@ -674,6 +726,9 @@ func ValidateCheckpoint(work Work, checkpoint TransferCheckpoint, now time.Time)
 	if t.Upload != nil && *t.Upload != checkpoint.Upload {
 		return ErrConflict
 	}
+	if checkpoint.Step != TransferParts && (len(checkpoint.Parts) != 0 || checkpoint.PrefixSHA256 != "") {
+		return ErrValidation
+	}
 	switch checkpoint.Step {
 	case TransferBegin:
 		if checkpoint.Part != nil || checkpoint.Completed != nil || checkpoint.ManifestSHA256 != "" {
@@ -681,6 +736,20 @@ func ValidateCheckpoint(work Work, checkpoint TransferCheckpoint, now time.Time)
 		}
 	case TransferPart:
 		if checkpoint.Part == nil || checkpoint.Completed != nil || checkpoint.ManifestSHA256 != "" || checkpoint.Part.Number != t.PartNumber || !validPart(t.Object, *checkpoint.Part) {
+			return ErrValidation
+		}
+	case TransferParts:
+		b := t.Batch
+		if checkpoint.Part != nil || checkpoint.Completed != nil || checkpoint.ManifestSHA256 != "" || len(checkpoint.Parts) == 0 || len(checkpoint.Parts) > b.LastPart-b.FirstPart+1 {
+			return ErrValidation
+		}
+		for i, part := range checkpoint.Parts {
+			if part.Number != b.FirstPart+i || !validPart(t.Object, part) {
+				return ErrValidation
+			}
+		}
+		hash, err := PartPrefixDigest(t.Object, slices.Concat(t.RetainedParts, checkpoint.Parts))
+		if err != nil || checkpoint.PrefixSHA256 != hash {
 			return ErrValidation
 		}
 	case TransferComplete:
@@ -720,8 +789,12 @@ func ValidateReadback(object ObjectReceipt, manifest string, checkpoint Readback
 	return nil
 }
 
+func resultBound(work Work, result Result, now time.Time) bool {
+	return ValidateWork(work, now) == nil && result.TaskID == work.TaskID && result.OperationID == work.OperationID && result.MutationOperationID == work.MutationOperationID && result.RequestSHA256 == work.RequestSHA256 && result.Stage == work.Stage && observedBy(result.ObservedAt, now) && !result.ObservedAt.Before(work.CheckedAt)
+}
+
 func ValidateResult(work Work, result Result, now time.Time) error {
-	if ValidateWork(work, now) != nil || result.TaskID != work.TaskID || result.OperationID != work.OperationID || result.MutationOperationID != work.MutationOperationID || result.RequestSHA256 != work.RequestSHA256 || result.Stage != work.Stage || !observedBy(result.ObservedAt, now) || result.ObservedAt.Before(work.CheckedAt) {
+	if !resultBound(work, result, now) {
 		return ErrValidation
 	}
 	count := 0
@@ -731,6 +804,9 @@ func ValidateResult(work Work, result Result, now time.Time) error {
 		}
 	}
 	if result.Outcome != OutcomeObserved {
+		if work.Transfer != nil && work.Transfer.Step == TransferParts {
+			return ErrValidation
+		}
 		switch result.Outcome {
 		case OutcomeUnknown, OutcomeHeld, OutcomeRejected:
 		default:
@@ -762,6 +838,9 @@ func ValidateResult(work Work, result Result, now time.Time) error {
 		}
 		if err := ValidateCheckpoint(work, *result.Transfer, result.ObservedAt); err != nil {
 			return err
+		}
+		if work.Transfer.Step == TransferParts && (!work.Dispatched || len(result.Transfer.Parts) != work.Transfer.Batch.LastPart-work.Transfer.Batch.FirstPart+1) {
+			return ErrValidation
 		}
 	case StageVerification:
 		v := result.Verification

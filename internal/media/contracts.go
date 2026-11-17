@@ -24,23 +24,26 @@ var (
 )
 
 const (
-	MaximumPageSize                 = 100
-	MaximumParts                    = 256
-	TransferPartBytes        int64  = 8 << 20
-	MaximumSourceBytes       int64  = 16 << 30
-	MaximumTransferParts            = 2048
-	MaximumListedParts              = 1000
-	MaximumSafeRevision      uint64 = 1<<53 - 1
-	PlaybackLifetime                = 15 * time.Minute
-	SourceURLLifetime               = 15 * time.Minute
-	MaximumRecordingDuration        = 8 * time.Hour
-	ProbePolicyVersion              = "sampled-av-v1"
-	DefaultLayout                   = "shared_screen_with_speaker_view"
-	OperationVisibility             = "media_visibility"
-	OperationRetry                  = "media_retry"
-	OperationRecover                = "media_recover"
-	OperationRemove                 = "media_remove"
-	OperationResource               = "recording"
+	MaximumPageSize                  = 100
+	MaximumParts                     = 256
+	TransferPartBytes         int64  = 8 << 20
+	MaximumSourceBytes        int64  = 16 << 30
+	MaximumTransferParts             = 2048
+	MaximumListedParts               = 1000
+	MaximumTransferBatchParts        = 32
+	ReadbackReceiptBytes      int64  = 64 << 20
+	TransferSetupOperations          = 8
+	MaximumSafeRevision       uint64 = 1<<53 - 1
+	PlaybackLifetime                 = 15 * time.Minute
+	SourceURLLifetime                = 15 * time.Minute
+	MaximumRecordingDuration         = 8 * time.Hour
+	ProbePolicyVersion               = "sampled-av-v1"
+	DefaultLayout                    = "shared_screen_with_speaker_view"
+	OperationVisibility              = "media_visibility"
+	OperationRetry                   = "media_retry"
+	OperationRecover                 = "media_recover"
+	OperationRemove                  = "media_remove"
+	OperationResource                = "recording"
 )
 
 type State string
@@ -450,8 +453,19 @@ type TransferStep string
 const (
 	TransferBegin    TransferStep = "begin"
 	TransferPart     TransferStep = "part"
+	TransferParts    TransferStep = "parts"
 	TransferComplete TransferStep = "complete"
 )
+
+type PartBatch struct {
+	FirstPart, LastPart int
+	PrefixSHA256        string
+}
+
+type TransferBudget struct {
+	TransferBatches, ReadbackCheckpoints, SetupOperations int
+	TotalOperations, JournalRecords                       int
+}
 
 type TransferWork struct {
 	RecordingID, PartID string
@@ -461,6 +475,7 @@ type TransferWork struct {
 	Upload              *UploadCheckpoint
 	PartNumber          int
 	RetainedParts       []PartReceipt
+	Batch               *PartBatch `json:",omitempty"`
 }
 
 type VerificationWork struct {
@@ -571,6 +586,8 @@ type TransferCheckpoint struct {
 	Completed           *ObjectReceipt
 	ManifestSHA256      string
 	ObservedAt          time.Time
+	Parts               []PartReceipt `json:",omitempty"`
+	PrefixSHA256        string        `json:",omitempty"`
 }
 
 type VerificationResult struct {

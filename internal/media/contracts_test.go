@@ -68,3 +68,43 @@ func TestMediaErrorsPreserveRecoveryAndUnknownMutationContracts(t *testing.T) {
 		t.Fatal("structured provider diagnostic exposed detail")
 	}
 }
+
+func TestTransferBatchWirePreservesLegacyShapes(t *testing.T) {
+	for _, value := range []any{TransferWork{Step: TransferBegin}, TransferCheckpoint{Step: TransferBegin}} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"Batch", "Parts", "PrefixSHA256"} {
+			if _, present := fields[name]; present {
+				t.Fatalf("legacy wire acquired %s", name)
+			}
+		}
+	}
+	w := transferBatchFixture(t, 33, 33, 33)
+	cp := transferBatchCheckpoint(t, w, 33)
+	for _, value := range []any{w, cp} {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored any
+		switch value.(type) {
+		case Work:
+			restored = new(Work)
+		case TransferCheckpoint:
+			restored = new(TransferCheckpoint)
+		}
+		if err := json.Unmarshal(raw, restored); err != nil {
+			t.Fatal(err)
+		}
+		again, err := json.Marshal(restored)
+		if err != nil || string(again) != string(raw) {
+			t.Fatal("batch identity changed through private persistence codec")
+		}
+	}
+}

@@ -28,6 +28,360 @@ func sourceFile(id, layout string, start time.Time) live.RecordingFile {
 	return live.RecordingFile{Source: live.RecordingIdentity{AccountID: "zoom-account", OwnerID: "owner", MeetingID: "123456789", OccurrenceID: "occurrence+/=", FileID: id}, Layout: layout, Type: "MP4", Status: "completed", StartsAt: start, EndsAt: start.Add(time.Minute), Size: 1024, ObservedAt: observed}
 }
 
+func TestTransferBudgetCountsSharedJournalOperationsAndRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name                                      string
+		size                                      int64
+		batches, checkpoints, operations, records int
+	}{
+		{"one_byte", 1, 1, 1, 11, 22},
+		{"one_part", 8 << 20, 1, 1, 11, 22},
+		{"readback_boundary", 64 << 20, 1, 1, 11, 22},
+		{"next_readback", (64 << 20) + 1, 1, 2, 12, 24},
+		{"one_batch", 256 << 20, 1, 4, 14, 28},
+		{"next_batch", (256 << 20) + 1, 2, 5, 17, 34},
+		{"maximum", 16 << 30, 64, 256, 392, 784},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EstimateTransferBudget(tc.size)
+			want := TransferBudget{TransferBatches: tc.batches, ReadbackCheckpoints: tc.checkpoints, SetupOperations: 8, TotalOperations: tc.operations, JournalRecords: tc.records}
+			if err != nil || got != want {
+				t.Fatalf("budget: got %+v, err %v, want %+v", got, err, want)
+			}
+		})
+	}
+	for _, size := range []int64{0, -1, MaximumSourceBytes + 1, math.MaxInt64} {
+		if got, err := EstimateTransferBudget(size); !errors.Is(err, ErrValidation) || got != (TransferBudget{}) {
+			t.Fatal("invalid source acquired a budget")
+		}
+	}
+	if MaximumTransferBatchParts != 32 || ReadbackReceiptBytes != 64<<20 || TransferPartBytes != 8<<20 || MaximumTransferParts != 2048 || MaximumSourceBytes != 16<<30 {
+		t.Fatal("bounded preservation policy changed")
+	}
+}
+
+func transferParts(object ObjectSpec, first, last int) []PartReceipt {
+	parts := make([]PartReceipt, 0, max(0, last-first+1))
+	for n := first; n <= last; n++ {
+		offset := int64(n-1) * TransferPartBytes
+		parts = append(parts, PartReceipt{Number: n, Offset: offset, Size: min(TransferPartBytes, object.Size-offset), SHA256: fmt.Sprintf("%064x", n), ETag: fmt.Sprintf("part-%d", n)})
+	}
+	return parts
+}
+
+func transferBatchFixture(t *testing.T, count, first, last int) Work {
+	t.Helper()
+	w := workFixture(StageTransfer)
+	w.Transfer.Object = objectSpec(int64(count)*TransferPartBytes - 1)
+	w.Transfer.File.Size = w.Transfer.Object.Size
+	w.Transfer.Step = TransferParts
+	w.Transfer.Upload = &UploadCheckpoint{Object: w.Transfer.Object, Generation: w.Transfer.Object.Generation, UploadID: "upload-1"}
+	w.Transfer.RetainedParts = transferParts(w.Transfer.Object, 1, first-1)
+	prefix, err := PartPrefixDigest(w.Transfer.Object, w.Transfer.RetainedParts)
+	if err != nil {
+		t.Fatalf("batch prefix: %v", err)
+	}
+	w.Transfer.Batch = &PartBatch{FirstPart: first, LastPart: last, PrefixSHA256: prefix}
+	w.RequestSHA256, err = WorkRequestDigest(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func transferBatchCheckpoint(t *testing.T, w Work, last int) TransferCheckpoint {
+	t.Helper()
+	parts := transferParts(w.Transfer.Object, w.Transfer.Batch.FirstPart, last)
+	prefix := append(append([]PartReceipt{}, w.Transfer.RetainedParts...), parts...)
+	hash, err := PartPrefixDigest(w.Transfer.Object, prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return TransferCheckpoint{TaskID: w.TaskID, OperationID: w.OperationID, Object: w.Transfer.Object, Step: TransferParts, Upload: *w.Transfer.Upload, Parts: parts, PrefixSHA256: hash, ObservedAt: observed}
+}
+
+func TestPartPrefixBindsExactObjectAndContiguousReceipts(t *testing.T) {
+	object := objectSpec(33*TransferPartBytes - 1)
+	empty, err := PartPrefixDigest(object, nil)
+	if err != nil || len(empty) != 64 {
+		t.Fatalf("empty prefix: %v", err)
+	}
+	if explicit, err := PartPrefixDigest(object, []PartReceipt{}); err != nil || explicit != empty {
+		t.Fatal("empty prefix has two identities")
+	}
+	for _, count := range []int{1, 32, 33} {
+		parts := transferParts(object, 1, count)
+		hash, err := PartPrefixDigest(object, parts)
+		if err != nil || hash == empty {
+			t.Fatalf("valid prefix %d: %v", count, err)
+		}
+		parts[count-1].SHA256 = strings.Repeat("e", 64)
+		if changed, err := PartPrefixDigest(object, parts); err != nil || changed == hash {
+			t.Fatal("changed content reused prefix")
+		}
+	}
+	for _, change := range []func(*ObjectSpec){
+		func(o *ObjectSpec) { o.Generation++ },
+		func(o *ObjectSpec) { o.SourceValidator = "other-validator" },
+		func(o *ObjectSpec) { o.Bucket = "other-bucket" },
+		func(o *ObjectSpec) { o.Key = "other-key" },
+		func(o *ObjectSpec) { o.Size-- },
+	} {
+		other := object
+		change(&other)
+		if hash, err := PartPrefixDigest(other, nil); err != nil || hash == empty {
+			t.Fatal("prefix failed to bind exact object")
+		}
+	}
+	for name, change := range map[string]func([]PartReceipt) []PartReceipt{
+		"gap":           func(p []PartReceipt) []PartReceipt { return p[1:] },
+		"duplicate":     func(p []PartReceipt) []PartReceipt { p[1] = p[0]; return p },
+		"order":         func(p []PartReceipt) []PartReceipt { p[0], p[1] = p[1], p[0]; return p },
+		"offset":        func(p []PartReceipt) []PartReceipt { p[1].Offset++; return p },
+		"size":          func(p []PartReceipt) []PartReceipt { p[1].Size--; return p },
+		"hash":          func(p []PartReceipt) []PartReceipt { p[1].SHA256 = ""; return p },
+		"etag":          func(p []PartReceipt) []PartReceipt { p[1].ETag = ""; return p },
+		"beyond_source": func(p []PartReceipt) []PartReceipt { return transferParts(object, 1, 34) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			if hash, err := PartPrefixDigest(object, change(transferParts(object, 1, 2))); !errors.Is(err, ErrValidation) || hash != "" {
+				t.Fatal("malformed prefix accepted")
+			}
+		})
+	}
+	if _, err := PartManifestDigest(object, transferParts(object, 1, 32)); !errors.Is(err, ErrValidation) {
+		t.Fatal("partial prefix became complete manifest")
+	}
+	object.Generation = 0
+	if _, err := PartPrefixDigest(object, nil); !errors.Is(err, ErrValidation) {
+		t.Fatal("invalid object accepted with empty prefix")
+	}
+}
+
+func TestTransferBatchWorkBindsRangePrefixAndOriginalClaim(t *testing.T) {
+	for _, bounds := range [][3]int{{1, 1, 1}, {32, 1, 32}, {33, 33, 33}, {2048, 2017, 2048}} {
+		w := transferBatchFixture(t, bounds[0], bounds[1], bounds[2])
+		if err := ValidateWork(w, observed); err != nil {
+			t.Fatalf("valid batch %v: %v", bounds, err)
+		}
+		claimed := w
+		claimed.Dispatched = true
+		if err := ValidateDispatch(w, Dispatch{Work: claimed, Claimed: true}, observed); err != nil {
+			t.Fatalf("original batch claim: %v", err)
+		}
+		if ValidateDispatch(claimed, Dispatch{Work: claimed, Claimed: true}, observed) == nil {
+			t.Fatal("batch claim repeated")
+		}
+		claimed.Reconciliation = true
+		if hash, err := WorkRequestDigest(claimed); err != nil || hash != w.RequestSHA256 || ValidateDispatch(claimed, Dispatch{Work: claimed}, observed) != nil || ValidateDispatch(claimed, Dispatch{Work: claimed, Claimed: true}, observed) == nil {
+			t.Fatal("restored claim changed identity or permitted writes")
+		}
+	}
+	for name, change := range map[string]func(*TransferWork){
+		"missing_batch":       func(w *TransferWork) { w.Batch = nil },
+		"zero_first":          func(w *TransferWork) { w.Batch.FirstPart = 0 },
+		"reversed":            func(w *TransferWork) { w.Batch.LastPart = 32 },
+		"oversized":           func(w *TransferWork) { w.Batch.LastPart = 65 },
+		"source_end":          func(w *TransferWork) { w.Batch.LastPart = 67 },
+		"single_part_field":   func(w *TransferWork) { w.PartNumber = 33 },
+		"missing_upload":      func(w *TransferWork) { w.Upload = nil },
+		"foreign_upload":      func(w *TransferWork) { w.Upload.Object.Generation++ },
+		"missing_prefix_part": func(w *TransferWork) { w.RetainedParts = w.RetainedParts[1:] },
+		"extra_prefix_part":   func(w *TransferWork) { w.RetainedParts = append(w.RetainedParts, transferParts(w.Object, 33, 33)...) },
+		"changed_receipt":     func(w *TransferWork) { w.RetainedParts[1].SHA256 = strings.Repeat("e", 64) },
+		"wrong_prefix":        func(w *TransferWork) { w.Batch.PrefixSHA256 = strings.Repeat("e", 64) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := transferBatchFixture(t, 66, 33, 64)
+			change(w.Transfer)
+			w.RequestSHA256, _ = WorkRequestDigest(w)
+			if ValidateWork(w, observed) == nil {
+				t.Fatal("invalid bound batch accepted")
+			}
+		})
+	}
+	w := transferBatchFixture(t, 64, 1, 31)
+	w.Transfer.Batch.LastPart = 32
+	if ValidateWork(w, observed) == nil {
+		t.Fatal("batch grew under original request digest")
+	}
+	if hash, err := WorkRequestDigest(w); err != nil || hash == w.RequestSHA256 {
+		t.Fatal("range missing from immutable request")
+	}
+}
+
+func TestTransferBatchCheckpointIsProvisionalUntilFullResult(t *testing.T) {
+	w := transferBatchFixture(t, 66, 33, 64)
+	w.Dispatched = true
+	for _, last := range []int{33, 63, 64} {
+		cp := transferBatchCheckpoint(t, w, last)
+		if err := ValidateCheckpoint(w, cp, observed); err != nil {
+			t.Fatalf("valid provisional prefix through %d: %v", last, err)
+		}
+		r := resultFixture(w)
+		r.Transfer = &cp
+		err := ValidateResult(w, r, observed)
+		if (last == 64) != (err == nil) {
+			t.Fatalf("batch completion at %d: %v", last, err)
+		}
+	}
+	for name, change := range map[string]func(*TransferCheckpoint){
+		"empty":               func(c *TransferCheckpoint) { c.Parts = nil },
+		"missing_first":       func(c *TransferCheckpoint) { c.Parts = c.Parts[1:] },
+		"duplicate":           func(c *TransferCheckpoint) { c.Parts[1] = c.Parts[0] },
+		"extra":               func(c *TransferCheckpoint) { c.Parts = append(c.Parts, transferParts(w.Transfer.Object, 65, 65)...) },
+		"wrong_hash":          func(c *TransferCheckpoint) { c.Parts[0].SHA256 = strings.Repeat("e", 64) },
+		"wrong_prefix":        func(c *TransferCheckpoint) { c.PrefixSHA256 = strings.Repeat("e", 64) },
+		"single_part_payload": func(c *TransferCheckpoint) { c.Part = &c.Parts[0] },
+		"completed_payload":   func(c *TransferCheckpoint) { c.Completed = &ObjectReceipt{} },
+		"full_manifest":       func(c *TransferCheckpoint) { c.ManifestSHA256 = strings.Repeat("e", 64) },
+		"foreign_task":        func(c *TransferCheckpoint) { c.TaskID = partID },
+		"foreign_upload":      func(c *TransferCheckpoint) { c.Upload.UploadID = "other-upload" },
+		"foreign_object":      func(c *TransferCheckpoint) { c.Object.Generation++ },
+		"before_work":         func(c *TransferCheckpoint) { c.ObservedAt = observed.Add(-time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cp := transferBatchCheckpoint(t, w, 64)
+			change(&cp)
+			if ValidateCheckpoint(w, cp, observed) == nil {
+				t.Fatal("invalid provisional prefix accepted")
+			}
+		})
+	}
+}
+
+func TestTransferBatchUnknownDoesNotConsumeConclusiveResult(t *testing.T) {
+	w := transferBatchFixture(t, 32, 1, 32)
+	w.Dispatched = true
+	r := resultFixture(w)
+	r.Transfer, r.Outcome, r.ReasonCode = nil, OutcomeUnknown, "provider_outcome_unknown"
+	for _, outcome := range []Outcome{OutcomeUnknown, OutcomeHeld} {
+		r.Outcome = outcome
+		if err := ValidateTransferBatchObservation(w, r, observed); err != nil {
+			t.Fatalf("provisional observation: %v", err)
+		}
+		if ValidateResult(w, r, observed) == nil {
+			t.Fatal("provisional observation occupied conclusive result")
+		}
+	}
+	for name, change := range map[string]func(*Result){
+		"rejected":                  func(r *Result) { r.Outcome = OutcomeRejected },
+		"observed":                  func(r *Result) { r.Outcome = OutcomeObserved },
+		"unknown_kind":              func(r *Result) { r.Outcome = Outcome("other") },
+		"foreign_task":              func(r *Result) { r.TaskID = partID },
+		"foreign_plan":              func(r *Result) { r.OperationID = partID },
+		"foreign_claim":             func(r *Result) { r.MutationOperationID = partID },
+		"foreign_request":           func(r *Result) { r.RequestSHA256 = strings.Repeat("e", 64) },
+		"foreign_stage":             func(r *Result) { r.Stage = StageVerification },
+		"future":                    func(r *Result) { r.ObservedAt = observed.Add(time.Second) },
+		"old":                       func(r *Result) { r.ObservedAt = observed.Add(-time.Second) },
+		"missing_reason":            func(r *Result) { r.ReasonCode = "" },
+		"capacity":                  func(r *Result) { r.Capacity = &CapacityEvidence{} },
+		"capacity_without_evidence": func(r *Result) { r.ReasonCode = "capacity_blocked" },
+		"success_payload":           func(r *Result) { cp := transferBatchCheckpoint(t, w, 32); r.Transfer = &cp },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := r
+			change(&bad)
+			if ValidateTransferBatchObservation(w, bad, observed) == nil || ValidateResult(w, bad, observed) == nil {
+				t.Fatal("invalid observation gained authority")
+			}
+		})
+	}
+	before, _ := json.Marshal(r)
+	w.Reconciliation = true
+	if err := ValidateTransferBatchObservation(w, r, observed.Add(time.Minute)); err != nil {
+		t.Fatal("original uncertain evidence lost during read-only reconciliation")
+	}
+	full := resultFixture(w)
+	cp := transferBatchCheckpoint(t, w, 32)
+	cp.ObservedAt, full.ObservedAt = observed.Add(time.Minute), observed.Add(time.Minute)
+	full.Transfer = &cp
+	if err := ValidateResult(w, full, full.ObservedAt); err != nil {
+		t.Fatalf("conclusive readback after unknown: %v", err)
+	}
+	if err := ValidateResult(w, full, full.ObservedAt.Add(time.Minute)); err != nil {
+		t.Fatal("exact conclusive evidence cannot be replayed")
+	}
+	after, _ := json.Marshal(r)
+	if string(before) != string(after) || ValidateDispatch(w, Dispatch{Work: w, Claimed: true}, full.ObservedAt) == nil {
+		t.Fatal("reconciliation rewrote observation or repeated dispatch")
+	}
+	w.Dispatched = false
+	if ValidateTransferBatchObservation(w, r, full.ObservedAt) == nil || ValidateResult(w, full, full.ObservedAt) == nil {
+		t.Fatal("unclaimed batch acquired evidence authority")
+	}
+}
+
+func TestTransferBatchFieldsCannotChangeLegacyStages(t *testing.T) {
+	w := workFixture(StageTransfer)
+	w.Transfer.Batch = &PartBatch{FirstPart: 1, LastPart: 1, PrefixSHA256: strings.Repeat("a", 64)}
+	w.RequestSHA256, _ = WorkRequestDigest(w)
+	if ValidateWork(w, observed) == nil {
+		t.Fatal("Begin silently accepted batch identity")
+	}
+	w = workFixture(StageTransfer)
+	for _, change := range []func(*TransferCheckpoint){
+		func(cp *TransferCheckpoint) { cp.Parts = transferParts(w.Transfer.Object, 1, 1) },
+		func(cp *TransferCheckpoint) { cp.PrefixSHA256 = strings.Repeat("a", 64) },
+	} {
+		cp := *resultFixture(w).Transfer
+		change(&cp)
+		if ValidateCheckpoint(w, cp, observed) == nil {
+			t.Fatal("Begin silently accepted batch receipt fields")
+		}
+	}
+	r := resultFixture(w)
+	r.Transfer, r.Outcome, r.ReasonCode = nil, OutcomeUnknown, "upload_unknown"
+	if ValidateResult(w, r, observed) != nil || ValidateTransferBatchObservation(w, r, observed) == nil {
+		t.Fatal("legacy Begin outcome routed through batch path")
+	}
+}
+
+func TestTransferReadbackRetainsProvisionalAndFinalBoundaries(t *testing.T) {
+	object := objectSpec(ReadbackReceiptBytes + 3)
+	parts := transferParts(object, 1, partCount(object.Size))
+	manifest, err := PartManifestDigest(object, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := ObjectReceipt{Object: object, ETag: "whole-object", Size: object.Size, ObservedAt: observed}
+	w := workFixture(StageVerification)
+	w.Verification.Object, w.Verification.Parts, w.Verification.ManifestSHA256 = receipt, parts, manifest
+	w.RequestSHA256, _ = WorkRequestDigest(w)
+	h := sha256.New()
+	buffer := make([]byte, 64<<10)
+	var offset int64
+	for _, boundary := range []int64{TransferPartBytes, ReadbackReceiptBytes, object.Size} {
+		for offset < boundary {
+			n := min(int64(len(buffer)), boundary-offset)
+			_, _ = h.Write(buffer[:n])
+			offset += n
+		}
+		state, err := h.(encoding.BinaryMarshaler).MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stateHash := sha256.Sum256(state)
+		cp := ReadbackCheckpoint{Object: receipt, ManifestSHA256: manifest, VerifiedOffset: offset, StateFormat: ReadbackStateFormat, SHA256State: state, StateSHA256: hex.EncodeToString(stateHash[:]), PrefixSHA256: hex.EncodeToString(h.Sum(nil)), ObservedAt: observed}
+		if err := ValidateReadback(receipt, manifest, cp, observed.Add(time.Hour)); err != nil {
+			t.Fatalf("historical hash checkpoint at %d: %v", offset, err)
+		}
+		r := resultFixture(w)
+		r.Verification = &VerificationResult{Source: SourceObject{Receipt: receipt, SHA256: cp.PrefixSHA256, VerifiedAt: observed}, Checkpoint: cp}
+		if err := ValidateResult(w, r, observed.Add(time.Hour)); (offset == object.Size) != (err == nil) {
+			t.Fatalf("source verification at %d: %v", offset, err)
+		}
+		resumed := w
+		v := *w.Verification
+		v.Checkpoint = &cp
+		resumed.Verification = &v
+		if hash, err := WorkRequestDigest(resumed); err != nil || hash != w.RequestSHA256 {
+			t.Fatal("readback progress rewrote immutable verification task")
+		}
+	}
+}
+
 func TestSourceIdentityAndDeterministicLayoutSelection(t *testing.T) {
 	a := sourceFile("file-a", DefaultLayout, observed.Add(-2*time.Minute))
 	b := sourceFile("file-b", DefaultLayout, observed.Add(-time.Minute))
