@@ -12,6 +12,7 @@ import {
   createClassSchema,
   hostChangeSchema,
   hostReadinessSchema,
+  joinCredentialsSchema,
   permitRequestSchema,
   reasonRequestSchema,
   removalAuthorizationSchema,
@@ -209,6 +210,214 @@ const recordSchema = z.strictObject({
   ]),
 });
 export type LiveWireRecord = z.infer<typeof recordSchema>;
+type Scenario = {
+  args?: Record<number, z.ZodType>;
+  data?: z.ZodType;
+  code?: string;
+};
+const state = (value: string) => z.object({ status: z.literal(value) });
+const receipt = (status: string, kind?: string) =>
+  z.object({
+    status: z.literal(status),
+    ...(kind ? { kind: z.literal(kind) } : {}),
+  });
+const purposeBody = (value: "join" | "start") =>
+  z.object({ purpose: z.literal(value) });
+const populated = (field: string, item: z.ZodType = z.unknown()) =>
+  z.object({ [field]: z.array(item).min(1) });
+const noActions = z.object({
+  reschedule: z.literal(false),
+  cancel: z.literal(false),
+  replace: z.literal(false),
+  substitute: z.literal(false),
+  reconcile: z.literal(false),
+  join: z.literal(false),
+  start: z.literal(false),
+  teach: z.literal(false),
+});
+const closedClass = z.object({ allowed_actions: noActions });
+const staffFilters = z.object({
+  batch_id: id,
+  from: z.iso.datetime(),
+  to: z.iso.datetime(),
+});
+const teaching = (action: "start" | "pause" | "resume" | "end"): Scenario => ({
+  args: { 2: z.object({ action: z.literal(action) }) },
+  data: receipt("confirmed", "teaching_change"),
+});
+const change = (action: string, status = "confirmed"): Scenario => ({
+  args: { 2: z.literal(action) },
+  data: receipt(status, "schedule_change"),
+});
+const redemption = (role: "student" | "host"): Scenario => ({
+  args: { 4: z.literal(role) },
+  data: joinCredentialsSchema.refine((value) => value.role === role),
+});
+const evidence: Scenario = {
+  args: { 3: z.object({ outcome: z.literal("sdk_acknowledged") }) },
+  data: receipt("confirmed", "removal_evidence"),
+};
+const scenarios: Record<CaseId, Scenario> = {
+  hosts_populated_200: { data: populated("hosts") },
+  host_unchecked_200: { data: state("unchecked") },
+  host_ready_200: { data: state("ready") },
+  classes_staff_populated_200: {
+    args: { 0: z.literal(true), 1: staffFilters },
+    data: populated("classes"),
+  },
+  admin_classes_readonly_200: {
+    args: { 0: z.literal(true), 1: staffFilters },
+    data: populated("classes", closedClass),
+  },
+  class_staff_detail_200: { args: { 1: z.literal(true) } },
+  class_effects_closed_200: { args: { 1: z.literal(true) }, data: closedClass },
+  classes_student_populated_200: {
+    args: { 0: z.literal(false), 1: z.object({ batch_id: id }) },
+    data: populated("classes"),
+  },
+  class_instructor_detail_200: { args: { 1: z.literal(false) } },
+  host_create_201: {
+    args: {
+      1: z.object({ expected_revision: z.literal(0) }),
+      3: z.undefined(),
+    },
+    data: receipt("confirmed", "host_change"),
+  },
+  host_update_200: {
+    args: { 1: z.object({ expected_revision: revision }), 3: id },
+    data: receipt("confirmed", "host_change"),
+  },
+  host_readiness_200: { data: receipt("confirmed", "host_readiness") },
+  class_create_confirmed_201: { data: receipt("confirmed", "schedule_change") },
+  class_create_same_key_201: { data: receipt("confirmed", "schedule_change") },
+  class_payload_conflict_409: { code: "operation_conflict" },
+  class_reschedule_pending_202: change("reschedule", "pending"),
+  class_reschedule_recovered_200: change("reschedule"),
+  class_revision_conflict_409: {
+    args: { 2: z.literal("reschedule") },
+    code: "operation_conflict",
+  },
+  class_replace_confirmed_200: change("replace"),
+  class_substitute_confirmed_200: change("substitute"),
+  class_cancel_confirmed_200: change("cancel"),
+  class_reconcile_confirmed_200: change("reconcile"),
+  operation_pending_200: { data: state("pending") },
+  operation_confirmed_200: { data: state("confirmed") },
+  operation_rejected_200: { data: state("rejected") },
+  permit_issue_student_201: {
+    args: { 2: purposeBody("join") },
+    data: state("issued"),
+  },
+  permit_issue_host_201: {
+    args: { 2: purposeBody("start") },
+    data: state("issued"),
+  },
+  permit_issue_substitute_201: {
+    args: { 2: purposeBody("start") },
+    data: state("issued"),
+  },
+  permit_issue_pending_503: { code: "recovery_unavailable" },
+  permit_issue_denied_403: { code: "forbidden" },
+  permit_issue_consumed_409: { code: "permit_consumed" },
+  permit_issue_expired_410: { code: "permit_expired" },
+  permit_get_pending_200: { data: state("pending") },
+  permit_get_issued_200: { data: state("issued") },
+  permit_get_consumed_200: { data: state("consumed") },
+  permit_get_expired_200: { data: state("expired") },
+  permit_get_denied_200: { data: state("denied") },
+  permit_redeem_student_200: redemption("student"),
+  permit_redeem_host_200: redemption("host"),
+  permit_redeem_substitute_200: redemption("host"),
+  permit_redeem_replay_409: {
+    args: { 4: z.literal("student") },
+    code: "permit_consumed",
+  },
+  permit_redeem_unready_503: {
+    args: { 4: z.literal("student") },
+    code: "registration_pending",
+  },
+  teaching_start_200: teaching("start"),
+  teaching_pause_200: teaching("pause"),
+  teaching_resume_200: teaching("resume"),
+  teaching_end_200: teaching("end"),
+  activity_populated_200: {
+    data: z.object({
+      boundaries: z.array(z.unknown()).min(1),
+      participants: z.array(z.unknown()).min(1),
+      incidents: z.array(z.unknown()).min(1),
+    }),
+  },
+  removal_request_200: { data: receipt("confirmed", "removal_request") },
+  removal_authorize_200: {},
+  removal_evidence_200: evidence,
+  removal_evidence_same_key_200: evidence,
+  admin_class_write_403: { code: "forbidden" },
+  student_start_403: { args: { 2: purposeBody("start") }, code: "forbidden" },
+  instructor_staff_list_403: {
+    args: { 0: z.literal(true) },
+    code: "forbidden",
+  },
+  permit_foreign_owner_404: { code: "not_found" },
+  permit_redeem_revoked_403: {
+    args: { 4: z.literal("student") },
+    code: "forbidden",
+  },
+  csrf_denied_403: { code: "forbidden" },
+  origin_denied_403: { code: "forbidden" },
+};
+const replayPairs: ReadonlyArray<readonly [CaseId, CaseId]> = [
+  ["class_create_confirmed_201", "class_create_same_key_201"],
+  ["class_create_confirmed_201", "class_payload_conflict_409"],
+  ["class_reschedule_pending_202", "class_reschedule_recovered_200"],
+  ["removal_evidence_200", "removal_evidence_same_key_200"],
+  ["permit_redeem_student_200", "permit_redeem_replay_409"],
+];
+export function validateLiveWirePair(
+  original: LiveWireRecord,
+  replay: LiveWireRecord,
+) {
+  try {
+    const conflict = replay.id === "class_payload_conflict_409";
+    const comparableArgs = (row: LiveWireRecord) =>
+      row.consumer.args.map((value, index) =>
+        conflict && index === 2 ? null : value,
+      );
+    const samePayload = isDeepStrictEqual(
+      JSON.parse(original.request_body),
+      JSON.parse(replay.request_body),
+    );
+    if (
+      !replayPairs.some(
+        ([first, second]) => original.id === first && replay.id === second,
+      ) ||
+      original.actor !== replay.actor ||
+      original.method !== replay.method ||
+      original.path !== replay.path ||
+      original.consumer.method !== replay.consumer.method ||
+      !isDeepStrictEqual(comparableArgs(original), comparableArgs(replay)) ||
+      !isDeepStrictEqual(original.request_headers, replay.request_headers) ||
+      (conflict
+        ? samePayload ||
+          isDeepStrictEqual(original.consumer.args[2], replay.consumer.args[2])
+        : !samePayload)
+    )
+      fail("wire_pair_invalid");
+    if (original.status < 400 && replay.status < 400) {
+      const before = JSON.parse(original.body).data;
+      const after = JSON.parse(replay.body).data;
+      if (
+        before.operation_id !== after.operation_id ||
+        before.kind !== after.kind ||
+        ["resource_kind", "resource_id"].some(
+          (field) => before[field] !== null && before[field] !== after[field],
+        )
+      )
+        fail("wire_pair_invalid");
+    }
+  } catch {
+    fail("wire_pair_invalid");
+  }
+}
 const captureSchema = z.strictObject({
   format_version: z.literal(1),
   producer_commit: z.string().regex(/^[0-9a-f]{40}$/),
@@ -291,6 +500,14 @@ export function parseLiveWireRecord(value: unknown): LiveWireRecord {
         status: row.status,
       };
     } else if (row.expect.kind !== "success") fail("wire_record_invalid");
+    const scenario = scenarios[row.id];
+    for (const [index, schema] of Object.entries(scenario.args ?? {}))
+      schema.parse(row.consumer.args[Number(index)]);
+    if ("error" in envelope) {
+      if (scenario.code !== envelope.error.code) fail("wire_record_invalid");
+    } else {
+      scenario.data?.parse(envelope.data);
+    }
     return row;
   } catch {
     return fail("wire_record_invalid");
@@ -320,6 +537,11 @@ export function parseLiveWireCapture(
       requiredIds.some((id) => !ids.has(id))
     )
       fail("wire_capture_invalid");
+    for (const [first, second] of replayPairs)
+      validateLiveWirePair(
+        cases.find((row) => row.id === first)!,
+        cases.find((row) => row.id === second)!,
+      );
     return { ...capture, cases };
   } catch {
     return fail("wire_capture_invalid");
