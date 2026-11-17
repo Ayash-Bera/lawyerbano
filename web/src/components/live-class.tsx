@@ -323,9 +323,9 @@ export function LiveConnection({
         if (event.type === "workflow" && next.matches(row.id, row.revision))
           void workflow.current?.signal(event.reason);
         if (event.type === "left" || event.type === "error") {
-          stopWorkflow();
-          notifyFrame.current(null);
-          setPhase("spent");
+          dispose();
+          if (event.type === "error")
+            setError(new ApiError("classroom_unavailable"));
         }
       },
     );
@@ -492,8 +492,9 @@ export function LiveConnection({
   function dispose() {
     generation.current++;
     stopWorkflow();
-    frame.current?.dispose();
+    const previous = frame.current;
     frame.current = null;
+    previous?.dispose();
     notifyFrame.current(null);
     setPhase((previous) =>
       original.current

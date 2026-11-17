@@ -441,6 +441,160 @@ it("allows entry only after an explicit reread changes pending to issued", async
   expect(requests.filter((r) => r.path.endsWith("/redeem"))).toHaveLength(1);
 });
 
+function frameEvent(type: "error" | "left"): FrameEvent {
+  const event = { version: 1 as const, nonce: "ab".repeat(32), seq: 3, type };
+  return type === "error"
+    ? { ...event, type, code: "invalid_state" }
+    : { ...event, type };
+}
+
+it.each(
+  (["error", "left"] as const).flatMap((type) =>
+    (["pending", "unresolved"] as const).map((state) => ({ type, state })),
+  ),
+)(
+  "keeps $state recovery after frame $type and a failed reread",
+  async ({ type, state }) => {
+    const recovery = {
+      status: "pending",
+      error: state === "unresolved" ? 503 : 0,
+    };
+    const { requests } = await setup(false, recovery);
+    fireEvent.change(screen.getByLabelText("Original permit reference"), {
+      target: { value: id },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Recover original permit" }),
+    );
+    if (state === "pending")
+      await screen.findByText(
+        "The original permit request is pending. It cannot be redeemed yet.",
+      );
+    else await screen.findByRole("alert");
+    const emit = vi.mocked(createLiveFrame).mock.calls.at(-1)![2];
+    const frames = vi.mocked(createLiveFrame).mock.calls.length;
+    await act(async () => emit(frameEvent(type)));
+    expect(screen.getByText(`Permit reference: ${id}`)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check original permit" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Request a new permit explicitly" }),
+    ).toBeNull();
+    expect(mocks.dispose).toHaveBeenCalledTimes(1);
+    recovery.error = 503;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check original permit" }),
+    );
+    await waitFor(() =>
+      expect(
+        requests.filter((r) => r.path === `/v1/live/permits/${id}`),
+      ).toHaveLength(2),
+    );
+    expect(createLiveFrame).toHaveBeenCalledTimes(frames + 1);
+    await act(async () => emit(frameEvent(type)));
+    expect(mocks.dispose).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(`Permit reference: ${id}`)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Check original permit" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Request a new permit explicitly" }),
+    ).toBeNull();
+    expect(
+      requests.some(
+        (r) => r.path.endsWith("/permits") || r.path.endsWith("/redeem"),
+      ),
+    ).toBe(false);
+  },
+);
+
+it("keeps the original pending permit when reinitialization times out before a failed reread", async () => {
+  const recovery = { status: "pending", error: 0 };
+  const { requests } = await setup(false, recovery);
+  fireEvent.change(screen.getByLabelText("Original permit reference"), {
+    target: { value: id },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Recover original permit" }),
+  );
+  await screen.findByText(
+    "The original permit request is pending. It cannot be redeemed yet.",
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close local classroom view" }),
+  );
+  let reject!: (error: Error) => void;
+  mocks.ready = new Promise<void>((_resolve, fail) => {
+    reject = fail;
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Check original permit" }),
+  );
+  await waitFor(() => expect(createLiveFrame).toHaveBeenCalledTimes(2));
+  const emit = vi.mocked(createLiveFrame).mock.calls.at(-1)![2];
+  await act(async () => {
+    emit(frameEvent("error"));
+    reject(new Error("Initialization timeout"));
+  });
+  expect(
+    screen.getByRole("button", { name: "Check original permit" }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Request a new permit explicitly" }),
+  ).toBeNull();
+  expect(screen.getByText(`Permit reference: ${id}`)).toBeTruthy();
+  mocks.ready = Promise.resolve();
+  recovery.error = 404;
+  fireEvent.click(
+    screen.getByRole("button", { name: "Check original permit" }),
+  );
+  await waitFor(() =>
+    expect(
+      requests.filter((r) => r.path === `/v1/live/permits/${id}`),
+    ).toHaveLength(2),
+  );
+  expect(createLiveFrame).toHaveBeenCalledTimes(3);
+  expect(screen.getByText(`Permit reference: ${id}`)).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Request a new permit explicitly" }),
+  ).toBeNull();
+  expect(
+    requests.some(
+      (r) => r.path.endsWith("/permits") || r.path.endsWith("/redeem"),
+    ),
+  ).toBe(false);
+});
+
+it.each(["error", "left"] as const)(
+  "retains explicit replacement after a joined frame %s without automatic issuance",
+  async (type) => {
+    const { requests } = await setup();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Prepare student entry" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Enter this class" }),
+    );
+    await screen.findByText("Connected in this browser");
+    const emit = vi.mocked(createLiveFrame).mock.calls.at(-1)![2];
+    await act(async () => emit(frameEvent(type)));
+    const replacement = screen.getByRole("button", {
+      name: "Request a new permit explicitly",
+    });
+    expect(requests.filter((r) => r.path.endsWith("/permits"))).toHaveLength(1);
+    expect(requests.filter((r) => r.path.endsWith("/redeem"))).toHaveLength(1);
+    fireEvent.click(replacement);
+    await screen.findByRole("button", { name: "Enter this class" });
+    const issues = requests.filter((r) => r.path.endsWith("/permits"));
+    expect(issues).toHaveLength(2);
+    expect(
+      new Headers(issues[0].init?.headers).get("Idempotency-Key"),
+    ).not.toBe(new Headers(issues[1].init?.headers).get("Idempotency-Key"));
+    expect(requests.filter((r) => r.path.endsWith("/redeem"))).toHaveLength(1);
+  },
+);
+
 it.each([true, false])(
   "requires explicit action and fresh class permission after denied recovery: allowed=%s",
   async (allowed) => {
