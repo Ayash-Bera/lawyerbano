@@ -367,6 +367,9 @@ func (r *zoomRecordingBody) Read(p []byte) (int, error) {
 	if r.remaining == 0 {
 		var probe [1]byte
 		n, err := r.body.Read(probe[:])
+		if r.ctx.Err() != nil {
+			return 0, r.failure(r.ctx.Err())
+		}
 		if n == 0 && err == io.EOF {
 			r.finished = true
 			if err := r.Close(); err != nil {

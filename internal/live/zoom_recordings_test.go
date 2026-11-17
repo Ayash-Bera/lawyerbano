@@ -452,6 +452,84 @@ func TestZoomRecordingsStreamLengthClosureAndSafeErrors(t *testing.T) {
 	}
 }
 
+type recordingEOFWaiter struct {
+	entered chan struct{}
+	release chan struct{}
+	reads   int
+}
+
+func (r *recordingEOFWaiter) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads == 1 {
+		return copy(p, "hello"), nil
+	}
+	close(r.entered)
+	<-r.release
+	return 0, io.EOF
+}
+
+func TestZoomRecordingsFinalProbeRechecksContext(t *testing.T) {
+	for _, name := range []string{"live", "canceled", "deadline"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			if name == "deadline" {
+				cancel()
+				ctx, cancel = context.WithTimeout(context.Background(), time.Second)
+			}
+			defer cancel()
+			probe := &recordingEOFWaiter{entered: make(chan struct{}), release: make(chan struct{})}
+			defer func() {
+				select {
+				case <-probe.release:
+				default:
+					close(probe.release)
+				}
+			}()
+			body := &recordingTrackedBody{reader: probe}
+			r := &zoomRecordingBody{body: body, ctx: ctx, cancel: cancel, remaining: 5}
+			type result struct {
+				data []byte
+				err  error
+			}
+			completed := make(chan result, 1)
+			go func() { data, err := io.ReadAll(r); completed <- result{data, err} }()
+			select {
+			case <-probe.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("final EOF probe was not reached")
+			}
+			var want error
+			switch name {
+			case "canceled":
+				cancel()
+				want = context.Canceled
+			case "deadline":
+				<-ctx.Done()
+				want = context.DeadlineExceeded
+			}
+			close(probe.release)
+			select {
+			case got := <-completed:
+				if string(got.data) != "hello" || !errors.Is(got.err, want) {
+					t.Fatalf("final probe completion: got %v, want %v", got.err, want)
+				}
+				if want != nil {
+					var failure *ProviderError
+					if !errors.As(got.err, &failure) || !failure.RetryableRead {
+						t.Fatal("safe read classification missing")
+					}
+				}
+				_ = r.Close()
+				if body.closed != 1 || probe.reads != 2 {
+					t.Fatal("unexpected retry or body closure")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("final EOF probe did not complete")
+			}
+		})
+	}
+}
+
 func TestZoomRecordingsURLsRejectCredentialAndAuthorityConfusion(t *testing.T) {
 	for _, raw := range []string{
 		"http://zoom.us/rec/download/id", "https://zoom.us.foreign.invalid/rec/download/id", "https://foreign.invalid/rec/download/id", "https://user@zoom.us/rec/download/id", "https://zoom.us:443/rec/download/id", "https://zoom.us/rec/download/id#fragment", "https://zoom.us/rec/download/../other", "https://zoom.us/rec/download/%2e%2e/other", "https://zoom.us/rec/download/id?access_token=private", "https://zoom.us/rec/download/id?x=1&x=2", "https://zoom.us/oauth/token", "https://127.0.0.1/rec/download/id",
