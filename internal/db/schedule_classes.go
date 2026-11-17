@@ -102,7 +102,8 @@ func scheduleReservationValid(ctx context.Context, tx pgx.Tx, row scheduleReserv
 	if !(op.ID == own && op.State == "prepared") && (op.State != "confirmed" || scheduleApplied(op, body) != nil) {
 		return claim, false, live.ErrRecovery
 	}
-	if body.Result.Outcome == "canceled" || body.Result.Outcome == "scheduled" && request != row.RequestID {
+	if body.Result.Outcome == "canceled" && next.Mutation.Work.ClassRevision >= r.Mutation.Work.ClassRevision ||
+		body.Result.Outcome == "scheduled" && next.Mutation.Work.ClassRevision > r.Mutation.Work.ClassRevision && scheduleCanRetire(body.Result.ObservedAt, claim, scheduleClaims(next.Mutation)) {
 		return claim, true, nil
 	}
 	return claim, false, live.ErrRecovery

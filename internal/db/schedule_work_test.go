@@ -294,6 +294,54 @@ func TestDisposableScheduleWorkActions(t *testing.T) {
 	}
 }
 
+func TestScheduleRetirementBoundary(t *testing.T) {
+	now := time.Date(2026, 11, 17, 10, 0, 0, 0, time.UTC)
+	old := scheduleClaim{Kind: "host", ID: uuid.NewString(), Start: now, End: now.Add(time.Hour)}
+	for _, test := range []struct {
+		name  string
+		clock time.Time
+		next  []scheduleClaim
+		want  bool
+	}{
+		{"before preparation", now.Add(-time.Nanosecond), nil, true},
+		{"at preparation", now, nil, false},
+		{"past scheduled end", old.End.Add(time.Hour), nil, false},
+		{"continuous retained coverage", old.End, []scheduleClaim{old}, true},
+		{"shortened coverage", now, []scheduleClaim{{Kind: old.Kind, ID: old.ID, Start: old.Start.Add(time.Nanosecond), End: old.End}}, false},
+		{"different person", now, []scheduleClaim{{Kind: old.Kind, ID: uuid.NewString(), Start: old.Start, End: old.End}}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := scheduleCanRetire(test.clock, old, test.next); got != test.want {
+				t.Fatalf("retirement=%v want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestDisposableScheduleWorkOldResultCannotReleaseNewGeneration(t *testing.T) {
+	f := newScheduleFixture(t)
+	c := f.change(f.start)
+	scheduleConfirm(t, f, c)
+	var oldResult string
+	if err := f.owner.QueryRow(f.ctx, "SELECT result_id FROM app.classes WHERE id=$1", c.OperationID).Scan(&oldResult); err != nil {
+		t.Fatal(err)
+	}
+	change := f.change(f.start.Add(4 * time.Hour))
+	change.Kind, change.ClassID, change.ExpectedRevision = "reschedule", c.OperationID, 1
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, change); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.pool.Exec(f.ctx, "UPDATE app.schedule_reservations SET released_by=$2 WHERE request_id=$1", change.OperationID, oldResult); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.LoadScheduleWork(f.ctx, change.OperationID); !errors.Is(err, live.ErrRecovery) {
+		t.Fatalf("old result released new work: %v", err)
+	}
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, f.change(change.Proposal.StartsAt)); !errors.Is(err, live.ErrRecovery) {
+		t.Fatalf("old result released calendar: %v", err)
+	}
+}
+
 func scheduleMeeting(t *testing.T, f scheduleFixture, w scheduling.Work) scheduling.Result {
 	t.Helper()
 	no := false

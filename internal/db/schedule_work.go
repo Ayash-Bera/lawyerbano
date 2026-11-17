@@ -320,6 +320,22 @@ func (s *LiveStore) RecordScheduleResult(ctx context.Context, id string, result 
 		if err = validateScheduleResult(r.Mutation.Work, result, now); err != nil {
 			return nil, err
 		}
+		if result.Outcome == "scheduled" {
+			rows, err := scheduleReservationRows(ctx, tx, "SELECT "+scheduleReservationColumns+" FROM app.schedule_reservations WHERE class_id=$1 AND request_id<>$2 AND released_by IS NULL ORDER BY request_id,resource_kind,resource_id LIMIT 2001", r.Mutation.Work.ClassID, id)
+			if err != nil {
+				return nil, err
+			}
+			next := scheduleClaims(r.Mutation)
+			for _, row := range rows {
+				old, _, err := scheduleReservationValid(ctx, tx, row, "")
+				if err != nil {
+					return nil, err
+				}
+				if !scheduleCanRetire(now, old, next) {
+					return nil, live.ErrConflict
+				}
+			}
+		}
 		head, _, err := scheduleResultHead(ctx, tx, r)
 		if err != nil {
 			return nil, err
@@ -416,4 +432,16 @@ func validateScheduleResult(w scheduling.Work, r scheduling.Result, now time.Tim
 	default:
 		return live.ErrValidation
 	}
+}
+
+func scheduleCanRetire(now time.Time, old scheduleClaim, next []scheduleClaim) bool {
+	if old.Start.After(now) {
+		return true
+	}
+	for _, claim := range next {
+		if claim.Kind == old.Kind && claim.ID == old.ID && !claim.Start.After(old.Start) && !claim.End.Before(old.End) {
+			return true
+		}
+	}
+	return false
 }
