@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createApiClient } from "./api";
+import { ApiError, createApiClient } from "./api";
 import {
   classSchema,
   hostSchema,
@@ -103,6 +103,84 @@ const permit = {
   expires_at: at,
 };
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  { label: "one supplementary letter", name: "\u{10400}", bytes: 4 },
+  {
+    label: "200 supplementary letters at 800 bytes",
+    name: "\u{10400}".repeat(200),
+    bytes: 800,
+  },
+  {
+    label: "200 scalar values at 799 bytes",
+    name: "\u{10400}".repeat(199) + "অ",
+    bytes: 799,
+  },
+  { label: "200 BMP letters", name: "অ".repeat(200), bytes: 600 },
+  {
+    label: "decomposed text without normalization",
+    name: "e\u0301".repeat(100),
+    bytes: 300,
+  },
+  {
+    label: "surrounding spaces without trimming",
+    name: " \u{10400} ",
+    bytes: 6,
+  },
+])(
+  "redeems credential name with $label unchanged in one fetch",
+  async ({ name, bytes }) => {
+    const fetch = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>(
+      async () => reply({ ...credentials, user_name: name }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const result = await client().redeemLivePermit(
+      "csrf",
+      key,
+      id,
+      2,
+      "student",
+    );
+    expect(result.user_name).toBe(name);
+    expect(new TextEncoder().encode(result.user_name)).toEqual(
+      new TextEncoder().encode(name),
+    );
+    expect(new TextEncoder().encode(result.user_name)).toHaveLength(bytes);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][0].pathname).toBe(
+      `/v1/live/permits/${key}/redeem`,
+    );
+    expect(fetch.mock.calls[0][1]?.method).toBe("POST");
+  },
+);
+
+it.each([
+  { label: "201 supplementary letters", name: "\u{10400}".repeat(201) },
+  { label: "201 ASCII letters below byte limit", name: "a".repeat(201) },
+  { label: "801-byte text", name: "\u{10400}".repeat(200) + "a" },
+  { label: "empty", name: "" },
+  { label: "blank Unicode whitespace", name: " \u00a0 " },
+  { label: "NUL", name: "Name\0" },
+  { label: "C0 control", name: "Name\u0001" },
+  { label: "DEL", name: "Name\u007f" },
+  { label: "C1 control", name: "Name\u0085" },
+  { label: "unpaired high surrogate", name: "Name\ud800" },
+  { label: "unpaired low surrogate", name: "Name\udc00" },
+  { label: "reversed surrogate pair", name: "Name\udc00\ud800" },
+])("rejects credential name with $label without retry", async ({ name }) => {
+  const fetch = vi.fn(async () => reply({ ...credentials, user_name: name }));
+  vi.stubGlobal("fetch", fetch);
+  let error: unknown;
+  try {
+    await client().redeemLivePermit("csrf", key, id, 2, "student");
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error instanceof ApiError ? error.code : undefined).toBe(
+    "invalid_response",
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
 
 it.each(["pending", "issued", "consumed", "expired", "denied"])(
   "reads original permit metadata with status %s without issuing or redeeming",

@@ -259,7 +259,7 @@ export const joinCredentialsSchema = z
     signature: byteText(16384),
     password: byteText(128, true),
     user_name: prose(1, 200).refine(
-      (s) => !/[\u0000-\u001f\u007f-\u009f]/u.test(s),
+      (s) => !/[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u.test(s),
     ),
     user_email: z
       .email()
