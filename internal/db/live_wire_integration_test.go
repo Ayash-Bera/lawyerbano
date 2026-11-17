@@ -174,6 +174,40 @@ func TestLiveWireRejectsWrongScenario(t *testing.T) {
 	}
 }
 
+func TestLiveWireCORSResponseContract(t *testing.T) {
+	requestID := uuid.NewString()
+	for _, tc := range []struct {
+		name, id, code, cache, origin string
+		valid                         bool
+	}{
+		{"early origin rejection", "origin_denied_403", "origin_forbidden", "no-store", "https://foreign.invalid", true},
+		{"wrong origin code", "origin_denied_403", "forbidden", "no-store", "https://foreign.invalid", false},
+		{"rewritten origin cache", "origin_denied_403", "origin_forbidden", "private, no-store", "https://foreign.invalid", false},
+		{"missing origin cache", "origin_denied_403", "origin_forbidden", "", "https://foreign.invalid", false},
+		{"allowed origin", "origin_denied_403", "origin_forbidden", "no-store", liveWireOrigin, false},
+		{"missing origin", "origin_denied_403", "origin_forbidden", "no-store", "", false},
+		{"other origin", "origin_denied_403", "origin_forbidden", "no-store", "https://other.invalid", false},
+		{"private route control", "csrf_denied_403", "forbidden", "private, no-store", liveWireOrigin, true},
+		{"private route borrowed exception", "csrf_denied_403", "origin_forbidden", "no-store", liveWireOrigin, false},
+		{"private route missing private", "csrf_denied_403", "forbidden", "no-store", liveWireOrigin, false},
+		{"private route wrong code", "csrf_denied_403", "origin_forbidden", "private, no-store", liveWireOrigin, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := liveWireRecord{ID: tc.id, Method: http.MethodPost, Path: "/v1/staff/batches/" + uuid.NewString() + "/classes", Status: 403,
+				Body:        `{"request_id":"` + requestID + `","error":{"code":"` + tc.code + `","message":"Synthetic rejection"}}`,
+				Headers:     map[string]string{"content-type": "application/json", "cache-control": tc.cache, "x-request-id": requestID},
+				RequestBody: "{}", RequestBodySHA256: liveWireDigest("{}"), RequestHeaders: map[string]string{"content-type": "application/json"},
+				Actor: "synthetic-control", Consumer: financeWireConsumer{"createClass", []any{}}, Expect: financeWireExpect{Kind: "error", Code: tc.code, Status: 403}}
+			if tc.origin != "" {
+				c.RequestHeaders["origin"] = tc.origin
+			}
+			if (liveWireValidateRecord(c) == nil) != tc.valid {
+				t.Fatal("CORS response exception boundary changed")
+			}
+		})
+	}
+}
+
 func TestLiveWirePrivateDestination(t *testing.T) {
 	parent := t.TempDir()
 	if err := os.Chmod(parent, 0700); err != nil {
@@ -330,7 +364,11 @@ func liveWireValidateRecord(c liveWireRecord) error {
 		return invalid
 	}
 	cache := strings.ReplaceAll(c.Headers["cache-control"], " ", "")
-	if !strings.Contains(","+cache+",", ",private,") || !strings.Contains(","+cache+",", ",no-store,") {
+	if c.ID == "origin_denied_403" {
+		if c.Headers["cache-control"] != "no-store" || c.RequestHeaders["origin"] != "https://foreign.invalid" {
+			return invalid
+		}
+	} else if !strings.Contains(","+cache+",", ",private,") || !strings.Contains(","+cache+",", ",no-store,") {
 		return invalid
 	}
 	if len(c.Body) > 256<<10 || want == "redeemLivePermit" && len(c.Body) > 64<<10 || !utf8.ValidString(c.Body) || !json.Valid([]byte(c.Body)) {
@@ -379,7 +417,7 @@ func liveWireScenario(c liveWireRecord, raw json.RawMessage) error {
 		"permit_issue_consumed_409": "permit_consumed", "permit_issue_expired_410": "permit_expired",
 		"permit_redeem_replay_409": "permit_consumed", "permit_redeem_unready_503": "registration_pending",
 		"admin_class_write_403": "forbidden", "student_start_403": "forbidden", "instructor_staff_list_403": "forbidden",
-		"permit_foreign_owner_404": "not_found", "permit_redeem_revoked_403": "forbidden", "csrf_denied_403": "forbidden", "origin_denied_403": "forbidden",
+		"permit_foreign_owner_404": "not_found", "permit_redeem_revoked_403": "forbidden", "csrf_denied_403": "forbidden", "origin_denied_403": "origin_forbidden",
 	}
 	if c.Status >= 400 {
 		if codes[c.ID] == "" || c.Expect.Code != codes[c.ID] {
@@ -1142,7 +1180,11 @@ func (b *liveWireBundle) metadataHosts(t *testing.T) {
 		{"origin_denied_403", f.sa, "owner", f.sa.CSRFToken, "https://foreign.invalid"},
 	} {
 		op := uuid.NewString()
-		b.capture(t, f.router(t, row.actor, true), row.actor, row.label, row.id, path, op, create, financeWireConsumer{"createClass", []any{row.csrf, f.request.BatchID, create, op}}, "forbidden", map[string]string{"X-CSRF-Token": row.csrf, "Origin": row.origin})
+		code := "forbidden"
+		if row.id == "origin_denied_403" {
+			code = "origin_forbidden"
+		}
+		b.capture(t, f.router(t, row.actor, true), row.actor, row.label, row.id, path, op, create, financeWireConsumer{"createClass", []any{row.csrf, f.request.BatchID, create, op}}, code, map[string]string{"X-CSRF-Token": row.csrf, "Origin": row.origin})
 	}
 	b.capture(t, f.router(t, f.instructor, true), f.instructor, "instructor", "instructor_staff_list_403", "/v1/staff/classes?limit=20", "", nil, financeWireConsumer{"liveClasses", []any{true}}, "forbidden", nil)
 }
@@ -1318,7 +1360,11 @@ func (b *liveWireBundle) staffPermits(t *testing.T) {
 	for _, row := range []struct {
 		actor       identity.Session
 		label, user string
-	}{{f.sa, "host", "wire-owner"}, {f.substitute, "substitute", "wire-substitute"}} {
+	}{{f.instructor, "host", "wire-instructor"}, {f.substitute, "substitute", "wire-substitute"}} {
+		account, _, err := f.accounts.AccountView(f.ctx, row.actor)
+		if err != nil || account.Role != "instructor" || account.ID == f.sa.Account.ID || row.label == "host" && account.ID != f.instructor.Account.ID || row.label == "substitute" && account.ID != f.substitute.Account.ID {
+			t.Fatal("staff capture must use the assigned instructor identity, distinct from the owner")
+		}
 		key := uuid.NewString()
 		in := live.PermitRequest{ExpectedRevision: 1, Purpose: "start"}
 		router := f.router(t, row.actor, true)
@@ -1326,9 +1372,27 @@ func (b *liveWireBundle) staffPermits(t *testing.T) {
 		if liveWireValue[live.Permit](t, raw).Purpose != "start" {
 			t.Fatal("staff permit purpose changed")
 		}
+		f.control.mu.Lock()
+		before := len(f.control.calls)
+		f.control.mu.Unlock()
 		creds := liveWireValue[live.JoinCredentials](t, b.capture(t, router, row.actor, row.label, "permit_redeem_"+row.label+"_200", "/v1/live/permits/"+key+"/redeem", "", map[string]any{}, financeWireConsumer{"redeemLivePermit", []any{row.actor.CSRFToken, key, f.class, 1, "host"}}, "", nil))
 		if creds.Role != "host" || creds.RegistrantToken != nil || creds.ZAK == nil || *creds.ZAK != "wire-zak-"+row.user {
 			t.Fatal("host credential identity changed")
+		}
+		f.control.mu.Lock()
+		calls := append([]string(nil), f.control.calls[before:]...)
+		f.control.mu.Unlock()
+		zakReads := 0
+		for _, call := range calls {
+			if strings.HasSuffix(call, "/token") {
+				if call != "GET /v2/users/"+row.user+"/token" {
+					t.Fatal("staff redemption requested another provider identity")
+				}
+				zakReads++
+			}
+		}
+		if zakReads != 1 {
+			t.Fatal("staff redemption did not read its own provider credential exactly once")
 		}
 	}
 }
