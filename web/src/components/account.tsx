@@ -1,5 +1,5 @@
 "use client";
-import Link from "next/link";
+import Link from "./document-policy-link";
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";

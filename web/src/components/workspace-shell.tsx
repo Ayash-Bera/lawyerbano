@@ -1,5 +1,5 @@
 "use client";
-import Link from "next/link";
+import Link from "./document-policy-link";
 import { ArrowUpRight } from "lucide-react";
 import { PageHeading } from "./page-heading";
 import { SessionGate, roleNames, SignOutButton } from "./account";

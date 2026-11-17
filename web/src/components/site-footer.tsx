@@ -1,4 +1,4 @@
-import Link from "next/link";
+import Link from "./document-policy-link";
 import { ArrowUpRight } from "lucide-react";
 import { Brand } from "./site-header";
 export function SiteFooter() {

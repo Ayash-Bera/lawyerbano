@@ -3,6 +3,15 @@ import { expect, test, type Page } from "@playwright/test";
 type BridgeEvent = { version: number; nonce?: string; seq?: number; type: string; view?: string; code?: string; reason?: string };
 type TestWindow = Window & { liveTest?: { port: MessagePort; frame: HTMLIFrameElement; events: BridgeEvent[]; seq: number; ready: boolean } };
 const nonce = "bc".repeat(32);
+const networkEnabled = process.env.LIVE_SDK_TEST_NETWORK === "true";
+
+test.beforeEach(async ({ request }) => {
+  const response = await request.get("/live-sdk/frame.html");
+  expect(response.status()).toBe(200);
+  const policy = response.headers()["content-security-policy"];
+  expect(policy).toContain("connect-src 'self'");
+  expect(policy.includes("https://zoom.us")).toBe(networkEnabled);
+});
 
 async function mount(page: Page, holdSDKNetwork = false) {
   const frontendOrigin = new URL(test.info().project.use.baseURL as string).origin;
@@ -217,7 +226,8 @@ test("wrong channel nonce never loads the SDK", async ({ page }) => {
 
 for (const view of ["component", "client"] as const) {
   for (const role of ["student", "host"] as const) {
-    test(`actual ${view} ${role} join keeps credentials outside native browser storage`, async ({ page }) => {
+    test(`@sdk-network actual ${view} ${role} join keeps credentials outside native browser storage`, async ({ page }) => {
+      test.skip(!networkEnabled, "Requires the explicitly enabled scratch policy and blocked outbound transport.");
       const network = await mount(page, true);
       await page.evaluate(() => {
         for (const key of ["WEB_CLIENT_TK", "WEB_CLIENT_ZSK", "WEB_CLIENT_ZTK", "WEB-CLIENT_ZAK"]) {

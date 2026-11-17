@@ -1,8 +1,147 @@
 import { createHash } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { sessionFixture } from "./session-fixture";
 
 const sha = (value: string | Buffer) => createHash("sha256").update(value).digest("base64");
 const networkEnabled = process.env.LIVE_SDK_TEST_NETWORK === "true";
+
+async function navigationFixture(page: Page, baseURL: string) {
+  const origin = new URL(baseURL).origin;
+  const documentPolicies: { path: string; policy: string | undefined }[] = [];
+  const external: string[] = [];
+  const me = sessionFixture();
+  page.on("response", response => {
+    if (response.request().isNavigationRequest() && response.request().frame() === page.mainFrame()) {
+      documentPolicies.push({ path: new URL(response.url()).pathname, policy: response.headers()["content-security-policy"] });
+    }
+  });
+  await page.route("**/*", async route => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin) return route.continue();
+    if (url.origin !== "http://127.0.0.1:8080") {
+      external.push(url.origin);
+      return route.abort("blockedbyclient");
+    }
+    const headers = { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Credentials": "true", "Access-Control-Allow-Headers": "Content-Type,X-CSRF-Token,Idempotency-Key", "Access-Control-Allow-Methods": "GET,POST,OPTIONS" };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    const data = url.pathname === "/v1/me" ? me
+      : url.pathname === "/v1/capabilities" ? { authentication: true, scheduling: true, live_classes: false, checkout: false }
+        : url.pathname === "/auth/activity" ? { idle_expires_at: me.session.idle_expires_at }
+          : { classes: [], next_cursor: null };
+    return route.fulfill({ status: 200, headers, json: { request_id: "11111111-1111-4111-8111-111111111111", data } });
+  });
+  await page.routeWebSocket("**/*", socket => {
+    if (new URL(socket.url()).host === new URL(origin).host) socket.connectToServer();
+    else { external.push(new URL(socket.url()).origin); socket.close(); }
+  });
+  return { documentPolicies, external };
+}
+
+test("workspace schedule entry loads a document with the schedule policy", async ({ page, baseURL }) => {
+  const observed = await navigationFixture(page, baseURL!);
+  await page.goto("/learn");
+  await expect(page.getByRole("navigation", { name: "student workspace navigation" })).toBeVisible();
+  await page.evaluate(() => { (window as Window & { documentMarker?: string }).documentMarker = "outside"; });
+  await page.getByRole("navigation", { name: "student workspace navigation" }).getByRole("link", { name: "Schedule", exact: true }).click();
+  await expect(page).toHaveURL(/\/learn\/schedule$/);
+  await expect.poll(() => observed.documentPolicies.at(-1)?.path).toBe("/learn/schedule");
+  expect(observed.documentPolicies.at(-1)?.policy).toContain("frame-src 'self'");
+  expect(await page.evaluate(() => "documentMarker" in window)).toBe(false);
+  expect(observed.external).toEqual([]);
+});
+
+for (const exit of ["header", "footer", "brand", "account"] as const) {
+  test(`schedule ${exit} exit replaces the restrictive document policy`, async ({ page, baseURL }) => {
+    const observed = await navigationFixture(page, baseURL!);
+    await page.goto("/learn/schedule");
+    await expect(page.getByRole("navigation", { name: "student workspace navigation" })).toBeVisible();
+    await page.evaluate(() => { (window as Window & { documentMarker?: string }).documentMarker = "schedule"; });
+    const path = exit === "brand" ? "/" : exit === "account" ? "/account" : "/courses";
+    const link = exit === "header" ? page.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Courses", exact: true })
+      : exit === "brand" ? page.locator("header").getByRole("link", { name: "LawyerBano home" })
+        : exit === "account" ? page.locator("header").getByRole("link", { name: "My account" })
+          : page.locator("footer").getByRole("link", { name: "Courses", exact: true });
+    await link.click();
+    await expect(page).toHaveURL(new URL(path, baseURL!).href);
+    await expect.poll(() => observed.documentPolicies.at(-1)?.path).toBe(path);
+    expect(observed.documentPolicies.at(-1)?.policy).toBeUndefined();
+    expect(await page.evaluate(() => "documentMarker" in window)).toBe(false);
+    let attempted = false;
+    await page.route("https://api.razorpay.com/local-document-policy-check", route => {
+      attempted = true;
+      return route.fulfill({ status: 200, contentType: "text/html", body: "<title>Controlled document policy check</title>" });
+    });
+    await page.evaluate(() => {
+      const frame = document.createElement("iframe");
+      frame.src = "https://api.razorpay.com/local-document-policy-check";
+      document.body.append(frame);
+    });
+    await expect.poll(() => attempted).toBe(true);
+    expect(observed.external).toEqual([]);
+  });
+}
+
+test("sign-in continuation enters the schedule document and browser history preserves both policies", async ({ page, baseURL }) => {
+  const observed = await navigationFixture(page, baseURL!);
+  const login = "/login?return_to=%2Flearn%2Fschedule";
+  await page.goto(login);
+  await page.getByRole("link", { name: "Continue to your account" }).click();
+  await expect(page).toHaveURL(/\/learn\/schedule$/);
+  await expect.poll(() => observed.documentPolicies.at(-1)?.path).toBe("/learn/schedule");
+  expect(observed.documentPolicies.at(-1)?.policy).toContain("frame-src 'self'");
+  await page.goBack();
+  await expect(page).toHaveURL(new URL(login, baseURL!).href);
+  await expect(page.getByRole("link", { name: "Continue to your account" })).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(/\/learn\/schedule$/);
+  const blocked = await page.evaluate(async () => {
+    const frame = document.createElement("iframe");
+    const violation = new Promise<boolean>(resolve => {
+      document.addEventListener("securitypolicyviolation", event => { if (event.effectiveDirective === "frame-src") resolve(true); }, { once: true });
+    });
+    frame.src = "https://api.razorpay.com/local-history-policy-check";
+    document.body.append(frame);
+    return Promise.race([violation, new Promise<boolean>(resolve => setTimeout(() => resolve(false), 1000))]);
+  });
+  expect(blocked).toBe(true);
+  expect(observed.external).toEqual([]);
+});
+
+test("same-policy profile continuation to checkout preserves ordinary frame loading", async ({ page, baseURL }) => {
+  const observed = await navigationFixture(page, baseURL!);
+  const checkout = "/checkout?batch=11111111-1111-4111-8111-111111111111";
+  await page.goto(`/account/complete-profile?return_to=${encodeURIComponent(checkout)}`);
+  await page.evaluate(() => { (window as Window & { documentMarker?: string }).documentMarker = "ordinary"; });
+  await page.getByRole("link", { name: "Continue to your purchase" }).click();
+  await expect(page).toHaveURL(new URL(checkout, baseURL!).href);
+  expect(await page.evaluate(() => (window as Window & { documentMarker?: string }).documentMarker)).toBe("ordinary");
+  let attempted = false;
+  await page.route("https://api.razorpay.com/local-checkout-policy-check", route => {
+    attempted = true;
+    return route.fulfill({ contentType: "text/html", body: "<title>Controlled checkout frame policy</title>" });
+  });
+  await page.evaluate(() => {
+    const frame = document.createElement("iframe");
+    frame.src = "https://api.razorpay.com/local-checkout-policy-check";
+    document.body.append(frame);
+  });
+  await expect.poll(() => attempted).toBe(true);
+  expect(observed.external).toEqual([]);
+});
+
+test.describe("mobile document boundary", () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  test("mobile menu exits the schedule policy with a new document", async ({ page, baseURL }) => {
+    const observed = await navigationFixture(page, baseURL!);
+    await page.goto("/learn/schedule");
+    await page.getByRole("button", { name: "Open menu" }).click();
+    await page.getByRole("navigation", { name: "Mobile navigation" }).getByRole("link", { name: "Courses", exact: true }).click();
+    await expect(page).toHaveURL(/\/courses$/);
+    await expect.poll(() => observed.documentPolicies.at(-1)?.path).toBe("/courses");
+    expect(observed.documentPolicies.at(-1)?.policy).toBeUndefined();
+    expect(observed.external).toEqual([]);
+  });
+});
 
 test("served bootstrap and immutable assets have distinct cache and exact document policies", async ({ request }) => {
   const manifestResponse = await request.get("/live-sdk/manifest.json");
