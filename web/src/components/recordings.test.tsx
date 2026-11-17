@@ -98,6 +98,149 @@ it("recovers an ambiguous staff request by its original key without another muta
   expect(h.requests.filter((entry) => entry.init?.method === "POST")).toHaveLength(1);
   expect(h.requests.some((entry) => entry.path === `/v1/media/operations/${originalKey}`)).toBe(true);
 });
+it("retains the original request after a lost POST, failed refresh and successful reread until authoritative resolution", async () => {
+  const postedKeys: string[] = [];
+  let detailReads = 0;
+  let detailUnavailable = false;
+  let resolved = false;
+  const h = await setup("super_admin", async (url, init) => {
+    if (init?.method === "POST") {
+      postedKeys.push(new Headers(init.headers).get("Idempotency-Key") ?? "");
+      throw new TypeError("controlled response loss after submission");
+    }
+    if (url.pathname.includes("/operations/")) return reply({
+      operation_id: postedKeys[0], kind: "media_retry", status: resolved ? "confirmed" : "pending",
+      resource_kind: resolved ? "recording" : null, resource_id: resolved ? id : null, error_code: null,
+    });
+    detailReads++;
+    return detailUnavailable ? reply({ code: "unavailable", message: "controlled refresh failure" }, 503) : reply(row(true));
+  });
+  render(<SessionProvider controller={h.controller}><Recordings scope="staff" recordingId={id} /></SessionProvider>);
+  fireEvent.change(await screen.findByLabelText("Action"), { target: { value: "retry" } });
+  fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Retry after source review" } });
+  fireEvent.click(screen.getByRole("button", { name: "Retry processing" }));
+  await screen.findByRole("alert");
+  expect(postedKeys).toHaveLength(1);
+  const originalKey = postedKeys[0];
+  expect(originalKey).not.toBe("");
+  expect(screen.getByText(`Request reference: ${originalKey}`)).toBeTruthy();
+
+  const initialReads = detailReads;
+  detailUnavailable = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recording" }));
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Evidence workshop" })).toBeNull());
+  expect(detailReads).toBe(initialReads + 1);
+  detailUnavailable = false;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recording" }));
+  await screen.findByRole("heading", { name: "Evidence workshop" });
+  expect(detailReads).toBe(initialReads + 2);
+  expect(screen.getByText(`Request reference: ${originalKey}`)).toBeTruthy();
+  expect(screen.queryByRole("form", { name: "Manage recording" })).toBeNull();
+  expect(postedKeys).toHaveLength(1);
+
+  fireEvent.click(screen.getByRole("button", { name: "Check request status" }));
+  await screen.findByText(/The request is pending/);
+  expect(screen.getByText(`Request reference: ${originalKey}`)).toBeTruthy();
+  expect(screen.queryByLabelText("Reason")).toBeNull();
+  expect(postedKeys).toHaveLength(1);
+  resolved = true;
+  fireEvent.click(screen.getByRole("button", { name: "Check request status" }));
+  const reason = await screen.findByLabelText("Reason");
+  expect(screen.queryByText(`Request reference: ${originalKey}`)).toBeNull();
+  expect(h.requests.filter((entry) => entry.path === `/v1/media/operations/${originalKey}`)).toHaveLength(2);
+  expect(postedKeys).toHaveLength(1);
+  fireEvent.change(reason, { target: { value: "New action after confirmed original" } });
+  fireEvent.submit(screen.getByRole("form", { name: "Manage recording" }));
+  await waitFor(() => expect(postedKeys).toHaveLength(2));
+  expect(postedKeys[1]).not.toBe(originalKey);
+});
+it("latches a restored operation when a later detail DTO drops its association", async () => {
+  let detailReads = 0;
+  let association: string | null = requestId;
+  const h = await setup("super_admin", async (url) => {
+    if (url.pathname.includes("/operations/")) return reply({
+      operation_id: requestId, kind: "media_retry", status: "confirmed", resource_kind: "recording", resource_id: id, error_code: null,
+    });
+    detailReads++;
+    return reply({ ...row(true), operation_id: association });
+  });
+  render(<SessionProvider controller={h.controller}><Recordings scope="staff" recordingId={id} /></SessionProvider>);
+  await screen.findByText(`Request reference: ${requestId}`);
+  const initialReads = detailReads;
+  association = null;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recording" }));
+  await waitFor(() => expect(detailReads).toBe(initialReads + 1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Refresh recording" }).hasAttribute("disabled")).toBe(false));
+  expect(screen.getByText(`Request reference: ${requestId}`)).toBeTruthy();
+  expect(screen.queryByRole("form", { name: "Manage recording" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check request status" }));
+  await screen.findByLabelText("Reason");
+  expect(h.requests.filter((entry) => entry.path === `/v1/media/operations/${requestId}`)).toHaveLength(1);
+  expect(h.requests.filter((entry) => entry.init?.method === "POST")).toHaveLength(0);
+});
+it("keeps a newer observed operation queued until both original references are resolved", async () => {
+  let detailReads = 0;
+  let association: string | null = requestId;
+  const h = await setup("super_admin", async (url) => {
+    if (url.pathname.includes("/operations/")) return reply({
+      operation_id: url.pathname.split("/").at(-1), kind: "media_retry", status: "confirmed",
+      resource_kind: "recording", resource_id: id, error_code: null,
+    });
+    detailReads++;
+    return reply({ ...row(true), operation_id: association });
+  });
+  render(<SessionProvider controller={h.controller}><Recordings scope="staff" recordingId={id} /></SessionProvider>);
+  await screen.findByText(`Request reference: ${requestId}`);
+  for (const next of [batch, null]) {
+    const initialReads = detailReads;
+    association = next;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh recording" }));
+    await waitFor(() => expect(detailReads).toBe(initialReads + 1));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Refresh recording" }).hasAttribute("disabled")).toBe(false));
+  }
+  expect(screen.getByText(`Request reference: ${requestId}`)).toBeTruthy();
+  expect(screen.queryByRole("form", { name: "Manage recording" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Check request status" }));
+  await screen.findByText(`Request reference: ${batch}`);
+  expect(screen.queryByRole("form", { name: "Manage recording" })).toBeNull();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Check request status" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "Check request status" }));
+  await screen.findByLabelText("Reason");
+  expect(h.requests.filter((entry) => entry.path.includes("/operations/")).map((entry) => entry.path)).toEqual([
+    `/v1/media/operations/${requestId}`, `/v1/media/operations/${batch}`,
+  ]);
+  expect(h.requests.filter((entry) => entry.init?.method === "POST")).toHaveLength(0);
+});
+it.each(["session", "recording"] as const)("fences held references and late status responses after a %s change", async (change) => {
+  let deliver!: (response: Response) => void;
+  let restored = true;
+  const h = await setup("super_admin", async (url) => {
+    if (url.pathname.includes("/operations/")) return new Promise((resolve) => { deliver = resolve; });
+    const resource = url.pathname.split("/").at(-1)!;
+    return reply({ ...row(true), id: resource, title: resource === id ? "Evidence workshop" : "Other recording", operation_id: restored ? requestId : null });
+  });
+  const tree = (resource: string) => <SessionProvider controller={h.controller}><Recordings scope="staff" recordingId={resource} /></SessionProvider>;
+  const view = render(tree(id));
+  await screen.findByText(`Request reference: ${requestId}`);
+  fireEvent.click(screen.getByRole("button", { name: "Check request status" }));
+  await waitFor(() => expect(deliver).toBeTypeOf("function"));
+  restored = false;
+  if (change === "session") {
+    await act(async () => h.controller.forget());
+    expect(screen.queryByText(`Request reference: ${requestId}`)).toBeNull();
+    expect(screen.queryByText("Evidence workshop")).toBeNull();
+    await act(async () => h.controller.bootstrap());
+  } else view.rerender(tree(batch));
+  await screen.findByLabelText("Reason");
+  await act(async () => deliver(reply({
+    operation_id: requestId, kind: "media_retry", status: "pending", resource_kind: null, resource_id: null, error_code: null,
+  })));
+  expect(screen.queryByText(`Request reference: ${requestId}`)).toBeNull();
+  expect(screen.queryByText(/The request is pending/)).toBeNull();
+  expect(screen.getByLabelText("Reason")).toBeTruthy();
+  expect(h.requests.filter((entry) => entry.path.includes("/operations/"))).toHaveLength(1);
+  expect(h.requests.filter((entry) => entry.init?.method === "POST")).toHaveLength(0);
+});
 it("retains a pending request and refuses an unrelated operation result", async () => {
   let originalKey = "";
   const h = await setup("super_admin", async (url, init) => {

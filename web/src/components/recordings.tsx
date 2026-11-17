@@ -114,6 +114,8 @@ function RecordingDetail({ scope, recordingId, playerOrigin = null, networkEnabl
       ? controller.client.recording(recordingId) : controller.client.staffRecording(recordingId)),
   });
   const refresh = async () => { await query.refetch({ throwOnError: true }); };
+  const staffRow = scope !== "learn" && query.data && "source_status" in query.data ? query.data : undefined;
+  const actions = useRecordingActions(recordingId, staffRow, refresh);
   if (query.isPending) return <p role="status">Loading recording...</p>;
   if (query.isError) return <div className="space-y-3"><ErrorNotice error={query.error} /><Button variant="outline" onClick={() => void query.refetch()}>Refresh recording</Button></div>;
   const row = query.data;
@@ -146,7 +148,7 @@ function RecordingDetail({ scope, recordingId, playerOrigin = null, networkEnabl
         <p className="text-sm text-muted-foreground">Automated media checks use samples. They do not verify every moment of a lesson.</p>
         <p className="text-sm text-muted-foreground">This staff view does not grant student playback access.</p>
       </section>
-      <RecordingActions row={row} reload={refresh} />
+      <RecordingActions row={row} actions={actions} />
     </>}
   </div>;
 }
@@ -154,10 +156,12 @@ function RecordingDetail({ scope, recordingId, playerOrigin = null, networkEnabl
 const actionLabels: Record<RecordingChange["action"], string> = {
   visibility: "Change visibility", retry: "Retry processing", recover: "Recover recording", remove: "Remove recording",
 };
-function RecordingActions({ row, reload }: { row: StaffRecording; reload: () => Promise<void> }) {
+type HeldOperation = { key: string; kind?: MediaOperation["kind"] };
+
+function useRecordingActions(recordingId: string, row: StaffRecording | undefined, reload: () => Promise<void>) {
   const { controller, canWrite, current, assertCurrent } = useFinanceIdentity();
   const [action, setAction] = useState<RecordingChange["action"]>("visibility");
-  const [held, setHeld] = useState<{ key: string; kind?: MediaOperation["kind"] }>();
+  const [held, setHeld] = useState<HeldOperation[]>([]);
   const [resolved, setResolved] = useState(() => new Set<string>());
   const [receipt, setReceipt] = useState<MediaOperation>();
   const [error, setError] = useState<unknown>();
@@ -165,10 +169,14 @@ function RecordingActions({ row, reload }: { row: StaffRecording; reload: () => 
   const [working, setWorking] = useState(false);
   const [needsRefresh, setNeedsRefresh] = useState(false);
   const lock = useRef(false);
-  const serverKey = row.operation_id && !resolved.has(row.operation_id) ? row.operation_id : undefined;
-  const original: { key: string; kind?: MediaOperation["kind"] } | undefined = held ?? (serverKey ? { key: serverKey } : undefined);
+  const serverKey = row?.operation_id && !resolved.has(row.operation_id) ? row.operation_id : undefined;
+  // A later metadata snapshot cannot settle an observed operation reference.
+  if (serverKey && !held.some((operation) => operation.key === serverKey)) {
+    setHeld((values) => values.some((operation) => operation.key === serverKey) ? values : [...values, { key: serverKey }]);
+  }
+  const original: HeldOperation | undefined = held[0] ?? (serverKey ? { key: serverKey } : undefined);
   const available = (Object.keys(actionLabels) as RecordingChange["action"][]).filter((key) =>
-    key === "visibility" ? row.allowed_actions.set_visibility : row.allowed_actions[key]);
+    key === "visibility" ? row?.allowed_actions.set_visibility : row?.allowed_actions[key]);
   const selected = available.includes(action) ? action : available[0];
   async function refresh() {
     await reload();
@@ -178,11 +186,14 @@ function RecordingActions({ row, reload }: { row: StaffRecording; reload: () => 
   async function accept(result: MediaOperation, key: string, kind?: MediaOperation["kind"]) {
     assertCurrent();
     if (result.operation_id !== key || (kind && result.kind !== kind) ||
-      (result.resource_id !== null && result.resource_id !== row.id)) throw new ApiError("invalid_response");
+      (result.resource_id !== null && result.resource_id !== recordingId)) throw new ApiError("invalid_response");
     setReceipt(result);
-    if (result.status === "pending") { setHeld({ key, kind: result.kind }); return; }
+    if (result.status === "pending") {
+      setHeld((values) => values.map((operation) => operation.key === key ? { key, kind: result.kind } : operation));
+      return;
+    }
     setResolved((values) => new Set([...values, key]));
-    setHeld(undefined);
+    setHeld((values) => values.filter((operation) => operation.key !== key));
     setNeedsRefresh(true);
     await refresh();
   }
@@ -198,7 +209,7 @@ function RecordingActions({ row, reload }: { row: StaffRecording; reload: () => 
     finally { lock.current = false; if (current()) setWorking(false); }
   }
   async function submit(form: HTMLFormElement) {
-    if (lock.current || original || needsRefresh || !canWrite || !selected) return;
+    if (lock.current || original || needsRefresh || !canWrite || !selected || !row) return;
     const values = new FormData(form);
     const reason = String(values.get("reason") ?? "");
     const input = selected === "visibility" ? { action: selected, expected_revision: row.revision, reason, visible: !row.visible }
@@ -213,7 +224,7 @@ function RecordingActions({ row, reload }: { row: StaffRecording; reload: () => 
     const key = crypto.randomUUID(), kind = `media_${selected}` as MediaOperation["kind"];
     lock.current = true;
     setWorking(true);
-    setHeld({ key, kind });
+    setHeld((values) => [...values, { key, kind }]);
     setError(undefined);
     setValidation(undefined);
     try {
@@ -223,22 +234,30 @@ function RecordingActions({ row, reload }: { row: StaffRecording; reload: () => 
       if (current()) {
         setError(failure);
         if (failure instanceof ApiError && [401, 403, 404, 410, 413, 415, 422].includes(failure.status)) {
-          setHeld(undefined);
+          setHeld((values) => values.filter((operation) => operation.key !== key));
           setNeedsRefresh(true);
         }
       }
     } finally { lock.current = false; if (current()) setWorking(false); }
   }
+  function reloadCurrent() {
+    if (lock.current) return;
+    lock.current = true;
+    setWorking(true);
+    void refresh().catch((failure) => { if (current()) setError(failure); })
+      .finally(() => { lock.current = false; if (current()) setWorking(false); });
+  }
+  return { canWrite, original, working, check, needsRefresh, reloadCurrent, selected, submit, available, setAction, receipt, validation, error };
+}
+
+function RecordingActions({ row, actions }: { row: StaffRecording; actions: ReturnType<typeof useRecordingActions> }) {
+  const { canWrite, original, working, check, needsRefresh, reloadCurrent, selected, submit, available, setAction, receipt, validation, error } = actions;
   if (!canWrite) return <p className="text-sm text-muted-foreground">This recording view is read-only.</p>;
   return <section className="surface space-y-4 p-6">
     <h3 className="font-medium">Manage recording</h3>
     {original ? <div className="space-y-3"><p role="status">Check the original request before making another change.</p>
       <p className="break-all text-sm">Request reference: {original.key}</p><Button disabled={working} onClick={() => void check()}>Check request status</Button></div>
-      : needsRefresh ? <Button disabled={working} onClick={() => {
-        if (lock.current) return;
-        lock.current = true; setWorking(true);
-        void refresh().catch((failure) => { if (current()) setError(failure); }).finally(() => { lock.current = false; if (current()) setWorking(false); });
-      }}>Reload current recording</Button>
+      : needsRefresh ? <Button disabled={working} onClick={reloadCurrent}>Reload current recording</Button>
         : selected ? <form className="space-y-4" aria-label="Manage recording" onSubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}>
           <div className="space-y-2"><Label htmlFor="recording-action">Action</Label><NativeSelect id="recording-action" value={selected} onChange={(event) => setAction(event.target.value as RecordingChange["action"])}>
             {available.map((key) => <NativeSelectOption key={key} value={key}>{actionLabels[key]}</NativeSelectOption>)}
