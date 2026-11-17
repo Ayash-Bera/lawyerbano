@@ -55,6 +55,10 @@ func run() error {
 	var reportAPI *api.FinanceReportOptions
 	var assetAPI *api.FinanceAssetOptions
 	var financial *db.PaymentStore
+	var scheduleAPI *api.SchedulingOptions
+	var liveAPI *api.LiveOptions
+	var webhookAPI *api.LiveWebhookOptions
+	var liveStore *db.LiveStore
 	if cfg.Identity.Enabled {
 		journal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -99,6 +103,21 @@ func run() error {
 				assetAPI.Service = finance.NewDownloadService(financial, objects)
 			}
 		}
+		if cfg.Live.Configured {
+			liveJournal, err := recovery.NewLiveR2Journal(cfg.Identity.Journal)
+			if err != nil {
+				return fmt.Errorf("initialize live journal: %w", err)
+			}
+			runtime, err := newServerLiveRuntime(cfg.Live, pool, repository, financial, liveJournal)
+			if err != nil {
+				return fmt.Errorf("initialize live server: %w", err)
+			}
+			liveStore, scheduleAPI, webhookAPI = runtime.store, runtime.scheduling, runtime.webhooks
+			liveAPI = &api.LiveOptions{Enabled: runtime.joining, Repository: runtime.repository}
+			if runtime.credentials != nil {
+				liveAPI.Credentials = runtime.credentials
+			}
+		}
 		receiptCtx, cancelReceipts := context.WithCancel(ctx)
 		var receipts sync.WaitGroup
 		receipts.Add(1)
@@ -121,6 +140,14 @@ func run() error {
 						}
 						paymentAPI.SetReady(financial.CheckHistory(receiptCtx) == nil)
 					}
+					if liveStore != nil && cfg.Live.Webhooks {
+						liveCtx, cancelLive := context.WithTimeout(receiptCtx, 20*time.Second)
+						err := liveStore.ReconcileLive(liveCtx)
+						cancelLive()
+						if err != nil && receiptCtx.Err() == nil {
+							log.Warn("live receipts remain pending", "error_class", "recovery_unavailable")
+						}
+					}
 				}
 			}
 		}()
@@ -130,10 +157,10 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
-	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil)
+	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil, "live_configured", liveAPI != nil)
 	select {
 	case err := <-done:
 		if !errors.Is(err, http.ErrServerClosed) {
