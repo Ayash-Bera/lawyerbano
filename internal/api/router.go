@@ -15,6 +15,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
 	"github.com/Ayash-Bera/lawyerbano/internal/leads"
+	livepkg "github.com/Ayash-Bera/lawyerbano/internal/live"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -234,8 +235,20 @@ func New(o Options) http.Handler {
 	o.Finance.mount(r, o.Identity)
 	o.FinanceReports.mount(r, o.Identity)
 	o.FinanceAssets.mount(r, o.Identity)
-	scheduling.mount(r, o.Identity, live.Enabled)
-	live.mount(r, o.Identity)
+	currentEffects := func(ctx context.Context) error {
+		if !effectsConfigured || !o.Payments.ready.Load() {
+			return livepkg.ErrRecovery
+		}
+		if err := o.Payments.Repository.CheckHistory(ctx); err != nil {
+			return errors.Join(livepkg.ErrRecovery, err)
+		}
+		if !o.Payments.ready.Load() {
+			return livepkg.ErrRecovery
+		}
+		return ctx.Err()
+	}
+	scheduling.mount(r, o.Identity, live.Enabled, currentEffects)
+	live.mount(r, o.Identity, currentEffects)
 	webhooks.mount(r)
 	if !scheduleConfigured {
 		r.With(identityUnavailable).Post(staffCreateClassPath, http.NotFound)

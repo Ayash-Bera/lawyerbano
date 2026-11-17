@@ -20,7 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func (o *LiveOptions) mount(router chi.Router, account *IdentityOptions) {
+func (o *LiveOptions) mount(router chi.Router, account *IdentityOptions, effects ...func(context.Context) error) {
 	if o == nil || nilLiveDependency(o.Repository) || !liveIdentityReady(account) {
 		return
 	}
@@ -30,12 +30,12 @@ func (o *LiveOptions) mount(router chi.Router, account *IdentityOptions) {
 		r.Get(livePermitPath, o.permit)
 		r.Get(liveActivityPath, o.activity)
 		r.Group(func(writes chi.Router) {
-			writes.Use(account.mutation, liveWritable(o.Enabled, o.Repository.CheckHistory))
+			writes.Use(account.mutation, liveWritable(o.Enabled, o.Repository.CheckHistory, effects...))
 			writes.Post(liveIssuePermitPath, o.issuePermit)
 			writes.With(liveRoles("student", "instructor", "super_admin")).Post(liveRedeemPermitPath, o.redeem)
 		})
 		r.Group(func(teaching chi.Router) {
-			teaching.Use(account.mutation, liveRoles("instructor", "super_admin"), liveWritable(o.Enabled, o.Repository.CheckHistory))
+			teaching.Use(account.mutation, liveRoles("instructor", "super_admin"), liveWritable(o.Enabled, o.Repository.CheckHistory, effects...))
 			teaching.Post(liveTeachingPath, o.teaching)
 			teaching.Post(liveRemovalsPath, o.removal)
 			teaching.Post(liveRemovalAuthorizationPath, o.authorizeRemoval)
@@ -70,7 +70,26 @@ func liveContext(w http.ResponseWriter, r *http.Request) bool {
 		liveError(w, r, r.Context().Err())
 		return false
 	}
+	if effects, ok := r.Context().Value(liveEffectKey{}).([]func(context.Context) error); ok {
+		if err := liveEffects(r.Context(), effects); err != nil {
+			liveError(w, r, err)
+			return false
+		}
+	}
 	return true
+}
+
+type liveEffectKey struct{}
+
+func liveEffects(ctx context.Context, effects []func(context.Context) error) error {
+	for _, check := range effects {
+		if check != nil {
+			if err := check(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return ctx.Err()
 }
 func liveRoles(roles ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -88,7 +107,7 @@ func liveRoles(roles ...string) func(http.Handler) http.Handler {
 		})
 	}
 }
-func liveWritable(enabled bool, history func(context.Context) error) func(http.Handler) http.Handler {
+func liveWritable(enabled bool, history func(context.Context) error, effects ...func(context.Context) error) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !enabled {
@@ -101,6 +120,9 @@ func liveWritable(enabled bool, history func(context.Context) error) func(http.H
 			if err := history(r.Context()); err != nil {
 				liveError(w, r, errors.Join(live.ErrRecovery, err))
 				return
+			}
+			if len(effects) > 0 {
+				r = r.WithContext(context.WithValue(r.Context(), liveEffectKey{}, effects))
 			}
 			if liveContext(w, r) {
 				next.ServeHTTP(w, r)

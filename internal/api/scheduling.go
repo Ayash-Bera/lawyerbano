@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"time"
@@ -11,22 +12,22 @@ import (
 	"github.com/go-chi/chi/v5"
 )
 
-func (o *SchedulingOptions) mount(router chi.Router, account *IdentityOptions, liveEnabled bool) {
+func (o *SchedulingOptions) mount(router chi.Router, account *IdentityOptions, liveEnabled bool, effects ...func(context.Context) error) {
 	if o == nil || nilLiveDependency(o.Repository) || !liveIdentityReady(account) {
 		return
 	}
 	router.Group(func(r chi.Router) {
 		r.Use(livePrivate, purchaseBudget, account.authenticate)
-		r.Get(classesPath, func(w http.ResponseWriter, r *http.Request) { o.classList(w, r, false, liveEnabled) })
-		r.Get(classPath, func(w http.ResponseWriter, r *http.Request) { o.classDetail(w, r, false, liveEnabled) })
+		r.Get(classesPath, func(w http.ResponseWriter, r *http.Request) { o.classList(w, r, false, liveEnabled, effects...) })
+		r.Get(classPath, func(w http.ResponseWriter, r *http.Request) { o.classDetail(w, r, false, liveEnabled, effects...) })
 		r.Group(func(staff chi.Router) {
 			staff.Use(staffOnly(false))
-			staff.Get(staffClassesPath, func(w http.ResponseWriter, r *http.Request) { o.classList(w, r, true, liveEnabled) })
-			staff.Get(staffClassPath, func(w http.ResponseWriter, r *http.Request) { o.classDetail(w, r, true, liveEnabled) })
+			staff.Get(staffClassesPath, func(w http.ResponseWriter, r *http.Request) { o.classList(w, r, true, liveEnabled, effects...) })
+			staff.Get(staffClassPath, func(w http.ResponseWriter, r *http.Request) { o.classDetail(w, r, true, liveEnabled, effects...) })
 			staff.Get(staffHostsPath, o.hostList)
 			staff.Get(staffHostPath, o.hostDetail)
 			staff.Group(func(write chi.Router) {
-				write.Use(account.mutation, staffOnly(true), liveWritable(o.Enabled, o.Repository.CheckHistory))
+				write.Use(account.mutation, staffOnly(true), liveWritable(o.Enabled, o.Repository.CheckHistory, effects...))
 				write.Post(staffCreateClassPath, o.createClass)
 				write.Post(staffClassActionPath, o.changeClass)
 				write.Post(staffHostsPath, func(w http.ResponseWriter, r *http.Request) { o.changeHost(w, r, true) })
@@ -100,7 +101,7 @@ func (o *SchedulingOptions) classActions(v scheduling.Class, r *http.Request, re
 	}
 	return v
 }
-func (o *SchedulingOptions) classList(w http.ResponseWriter, r *http.Request, staff, liveEnabled bool) {
+func (o *SchedulingOptions) classList(w http.ResponseWriter, r *http.Request, staff, liveEnabled bool, effects ...func(context.Context) error) {
 	filter, ok := scheduleFilter(w, r)
 	if !ok {
 		return
@@ -131,12 +132,16 @@ func (o *SchedulingOptions) classList(w http.ResponseWriter, r *http.Request, st
 	if v.Classes == nil {
 		v.Classes = []scheduling.Class{}
 	}
+	ready = ready && liveEffects(r.Context(), effects) == nil
+	if !liveContext(w, r) {
+		return
+	}
 	for i := range v.Classes {
 		v.Classes[i] = o.classActions(v.Classes[i], r, ready, liveEnabled)
 	}
 	respond(w, r, 200, v)
 }
-func (o *SchedulingOptions) classDetail(w http.ResponseWriter, r *http.Request, staff, liveEnabled bool) {
+func (o *SchedulingOptions) classDetail(w http.ResponseWriter, r *http.Request, staff, liveEnabled bool, effects ...func(context.Context) error) {
 	id, ok := livePathID(w, r, "id")
 	if !ok {
 		return
@@ -161,6 +166,10 @@ func (o *SchedulingOptions) classDetail(w http.ResponseWriter, r *http.Request, 
 	}
 	if v.ID != id {
 		liveError(w, r, live.ErrRecovery)
+		return
+	}
+	ready = ready && liveEffects(r.Context(), effects) == nil
+	if !liveContext(w, r) {
 		return
 	}
 	respond(w, r, 200, o.classActions(v, r, ready, liveEnabled))

@@ -1,12 +1,131 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Ayash-Bera/lawyerbano/internal/scheduling"
 )
+
+type liveGateReader struct {
+	io.Reader
+	withdraw func()
+}
+
+func (r liveGateReader) Read(b []byte) (int, error) { r.withdraw(); return r.Reader.Read(b) }
+
+func TestLiveRouterPaymentGateAfterWaits(t *testing.T) {
+	t.Run("body read", func(t *testing.T) {
+		o, _, l, _ := liveRouterFixture(t)
+		h := New(o)
+		w := liveHTTPRequest(h, "POST", "/v1/classes/"+scheduleID+"/permits", "", func(r *http.Request) {
+			r.Body = io.NopCloser(liveGateReader{strings.NewReader(`{"expected_revision":2,"purpose":"start"}`), func() { o.Payments.SetReady(false) }})
+		})
+		liveHTTPResponse(t, w, 503)
+		for _, call := range l.repo.calls {
+			if call == "issue" {
+				t.Fatal("lost gate during body read")
+			}
+		}
+	})
+	t.Run("credential return", func(t *testing.T) {
+		o, _, l, _ := liveRouterFixture(t)
+		h := New(o)
+		l.redeemer.onCall = func() { o.Payments.SetReady(false) }
+		liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/live/permits/"+scheduleKey+"/redeem", `{}`), 503)
+		if l.redeemer.calls != 1 {
+			t.Fatal("credential positive was not reached")
+		}
+	})
+}
+
+type livePaymentHistoryFixture struct {
+	*paymentRepoFixture
+	after func()
+}
+
+func (f livePaymentHistoryFixture) CheckHistory(ctx context.Context) error {
+	err := f.paymentRepoFixture.CheckHistory(ctx)
+	if f.after != nil {
+		f.after()
+	}
+	return err
+}
+
+func TestLiveRouterCurrentPaymentGate(t *testing.T) {
+	for _, phase := range []string{"initial", "lost", "history", "history wait", "live wait"} {
+		t.Run(phase, func(t *testing.T) {
+			o, s, l, inbox := liveRouterFixture(t)
+			p := o.Payments.Repository.(*paymentRepoFixture)
+			withdraw := true
+			if phase == "initial" {
+				o.Payments.SetReady(false)
+			}
+			if phase == "history wait" {
+				o.Payments.Repository = livePaymentHistoryFixture{p, func() {
+					if withdraw {
+						o.Payments.SetReady(false)
+					}
+				}}
+			}
+			h := New(o)
+			s.repo.op = testLiveOperation("schedule_change", "class", scheduleKey)
+			if phase == "lost" {
+				o.Payments.SetReady(false)
+			}
+			if phase == "history" {
+				p.err = errors.New("private financial failure")
+			}
+			if phase == "live wait" {
+				s.repo.onHistory = func() { o.Payments.SetReady(false) }
+				l.repo.onHistory = s.repo.onHistory
+			}
+			for _, path := range []string{"/v1/classes/" + scheduleID, "/v1/staff/classes/" + scheduleID} {
+				out := liveHTTPResponse(t, liveHTTPRequest(h, "GET", path, ""), 200)
+				var c scheduling.Class
+				if json.Unmarshal(out["data"], &c) != nil || c.AllowedActions != (scheduling.Actions{}) {
+					t.Error("held actions", c.AllowedActions)
+				}
+			}
+			for _, request := range []struct{ path, body string }{
+				{"/v1/staff/batches/" + scheduleOther + "/classes", `{"reason":"Local schedule",` + scheduleProposal + `}`},
+				{"/v1/classes/" + scheduleID + "/permits", `{"expected_revision":2,"purpose":"start"}`},
+				{"/v1/live/permits/" + scheduleKey + "/redeem", `{}`},
+			} {
+				liveHTTPResponse(t, liveHTTPRequest(h, "POST", request.path, request.body), 503)
+			}
+			for _, call := range append(s.repo.calls, l.repo.calls...) {
+				if call == "schedule_change" || call == "issue" {
+					t.Fatal("held mutation", call)
+				}
+			}
+			if l.redeemer.calls != 0 {
+				t.Fatal("held credential redemption")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, zoomWebhookRequest(t, zoomWebhookBody("meeting.started", `{"account_id":"local-account","object":{}}`)))
+			if w.Code != 204 || inbox.calls != 1 {
+				t.Fatal("held intake", w.Code)
+			}
+			s.repo.onHistory, l.repo.onHistory = nil, nil
+			p.err = nil
+			withdraw = false
+			o.Payments.SetReady(true)
+			liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/staff/batches/"+scheduleOther+"/classes", `{"reason":"Local schedule",`+scheduleProposal+`}`), 201)
+			liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/classes/"+scheduleID+"/permits", `{"expected_revision":2,"purpose":"start"}`), 201)
+			liveHTTPResponse(t, liveHTTPRequest(h, "POST", "/v1/live/permits/"+scheduleKey+"/redeem", `{}`), 200)
+			if l.redeemer.calls != 1 {
+				t.Fatal("restored credential path")
+			}
+		})
+	}
+}
 
 func liveRouterFixture(t *testing.T) (Options, *scheduleHTTPFixture, *liveHTTPFixture, *liveInboxFixture) {
 	t.Helper()
