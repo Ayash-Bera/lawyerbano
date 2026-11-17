@@ -180,6 +180,7 @@ type Work struct {
 	CorrelationID           string
 	Dispatched              bool
 	Reconciliation          bool
+	DispatchRecovery        bool `json:"DispatchRecovery,omitempty"`
 	ProviderInstructorEmail string
 	ProviderSubstituteEmail string
 	EffectiveFrom           time.Time
