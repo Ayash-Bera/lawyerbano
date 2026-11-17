@@ -234,7 +234,7 @@ export const permitSchema = z.object({
   class_id: id,
   class_revision: revision,
   purpose: z.enum(["join", "start"]),
-  status: z.enum(["issued", "consumed", "expired"]),
+  status: z.enum(["pending", "issued", "consumed", "expired", "denied"]),
   expires_at: timestamp,
 });
 const byteText = (max: number, empty = false) =>

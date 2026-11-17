@@ -205,6 +205,8 @@ export function RecordingStatus({ row }: { row: LiveClass }) {
 type EntryPhase =
   | "idle"
   | "preparing"
+  | "pending"
+  | "denied"
   | "issued"
   | "uncertain"
   | "redeeming"
@@ -341,9 +343,11 @@ export function LiveConnection({
       Date.parse(clock.row.server_now);
     setPermit(value);
     setPhase(
-      value.status === "issued" && performance.now() < deadline.current
-        ? "issued"
-        : "spent",
+      value.status === "pending" || value.status === "denied"
+        ? value.status
+        : value.status === "issued" && performance.now() < deadline.current
+          ? "issued"
+          : "spent",
     );
   }
   async function prepare(purpose: "join" | "start", replace = false) {
@@ -422,7 +426,13 @@ export function LiveConnection({
   }
   async function enter() {
     const source = original.current;
-    if (!source || phase !== "issued" || lock.current) return;
+    if (
+      !source ||
+      phase !== "issued" ||
+      permit?.status !== "issued" ||
+      lock.current
+    )
+      return;
     lock.current = true;
     setError(undefined);
     const version = generation.current;
@@ -487,9 +497,11 @@ export function LiveConnection({
     notifyFrame.current(null);
     setPhase((previous) =>
       original.current
-        ? previous === "uncertain" || previous === "preparing"
-          ? "uncertain"
-          : "spent"
+        ? previous === "pending" || previous === "denied"
+          ? previous
+          : previous === "uncertain" || previous === "preparing"
+            ? "uncertain"
+            : "spent"
         : "idle",
     );
   }
@@ -588,11 +600,12 @@ export function LiveConnection({
       {source && (
         <p className="break-all text-xs">Permit reference: {source.key}</p>
       )}
-      {phase === "uncertain" && (
+      {(phase === "uncertain" || phase === "pending") && (
         <div className="space-y-3">
           <p role="status" className="text-sm">
-            The original permit request is unresolved. No replacement is issued
-            automatically.
+            {phase === "pending"
+              ? "The original permit request is pending. It cannot be redeemed yet."
+              : "The original permit request is unresolved. No replacement is issued automatically."}
           </p>
           <Button variant="outline" onClick={() => void checkPermit()}>
             Check original permit
@@ -612,8 +625,13 @@ export function LiveConnection({
         <p role="status">Opening the current class...</p>
       )}
       {phase === "joined" && <p role="status">Connected in this browser</p>}
-      {phase === "spent" && (
+      {(phase === "spent" || phase === "denied") && (
         <div className="space-y-3">
+          {phase === "denied" && (
+            <p role="status" className="text-sm">
+              This permit was denied. It cannot be redeemed.
+            </p>
+          )}
           <p role="status" className="text-sm leading-7">
             This entry attempt cannot be repeated. An existing provider
             connection may remain active. Closing this view does not end the

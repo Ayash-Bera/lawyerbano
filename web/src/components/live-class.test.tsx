@@ -162,7 +162,15 @@ it.each(["exact", "unrelated", "wrong_kind", "mismatched_association"])(
     expect(writes).toEqual([]);
   },
 );
-async function setup(failPermit = false) {
+async function setup(
+  failPermit = false,
+  recovery: { status: string; error: number; expires_at?: string } = {
+    status: "issued",
+    error: 0,
+  },
+) {
+  const recoveryExpiry =
+    recovery.expires_at ?? new Date(Date.now() + 60000).toISOString();
   const me = sessionFixture("student"),
     current = row(),
     requests: { path: string; init?: RequestInit }[] = [];
@@ -200,6 +208,34 @@ async function setup(failPermit = false) {
         status: "issued",
         expires_at: new Date(Date.now() + 60000).toISOString(),
       };
+    } else if (
+      url.pathname.startsWith("/v1/live/permits/") &&
+      !url.pathname.endsWith("/redeem")
+    ) {
+      if (recovery.error)
+        return new Response(
+          JSON.stringify({
+            request_id: id,
+            error: {
+              code:
+                recovery.error === 403
+                  ? "forbidden"
+                  : recovery.error === 404
+                    ? "not_found"
+                    : "recovery_unavailable",
+              message: "Unavailable",
+            },
+          }),
+          { status: recovery.error },
+        );
+      data = {
+        id: url.pathname.split("/").at(-1),
+        class_id: id,
+        class_revision: 2,
+        purpose: "join",
+        status: recovery.status,
+        expires_at: recoveryExpiry,
+      };
     } else if (url.pathname.endsWith("/redeem"))
       data = {
         class_id: id,
@@ -231,7 +267,11 @@ async function setup(failPermit = false) {
   await controller.bootstrap();
   const view = render(
     <SessionProvider controller={controller}>
-      <LiveConnection row={{ ...current }} staff={false} onFrame={() => {}} />
+      <LiveConnection
+        row={{ ...current, allowed_actions: { ...current.allowed_actions } }}
+        staff={false}
+        onFrame={() => {}}
+      />
     </SessionProvider>,
   );
   await act(async () => controller.bootstrap());
@@ -324,6 +364,128 @@ it("retains the original uncertain permit reference and offers no blind second i
   ).toBeNull();
   expect(requests.filter((r) => r.path.endsWith("/permits"))).toHaveLength(1);
 });
+
+it.each([403, 404, 503])(
+  "keeps a pending original permit across local disposal and an inconclusive %s reread",
+  async (status) => {
+    const recovery = {
+      status: "pending",
+      error: 0,
+      expires_at: "2020-01-01T00:00:00Z",
+    };
+    const { requests } = await setup(true, recovery);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Prepare student entry" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check original permit" }),
+    );
+    await screen.findByText(
+      "The original permit request is pending. It cannot be redeemed yet.",
+    );
+    const key = new Headers(
+      requests.find((r) => r.path.endsWith("/permits"))?.init?.headers,
+    ).get("Idempotency-Key");
+    expect(screen.getByText(`Permit reference: ${key}`)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Enter this class" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Request a new permit explicitly" }),
+    ).toBeNull();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close local classroom view" }),
+    );
+    recovery.error = status;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Check original permit" }),
+    );
+    await waitFor(() =>
+      expect(
+        requests.filter((r) => r.path === `/v1/live/permits/${key}`),
+      ).toHaveLength(2),
+    );
+    expect(screen.getByText(`Permit reference: ${key}`)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Request a new permit explicitly" }),
+    ).toBeNull();
+    expect(requests.filter((r) => r.path.endsWith("/permits"))).toHaveLength(1);
+    expect(requests.some((r) => r.path.endsWith("/redeem"))).toBe(false);
+  },
+);
+
+it("allows entry only after an explicit reread changes pending to issued", async () => {
+  const recovery = { status: "pending", error: 0 };
+  const { requests } = await setup(true, recovery);
+  fireEvent.change(screen.getByLabelText("Original permit reference"), {
+    target: { value: id },
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Recover original permit" }),
+  );
+  await screen.findByText(
+    "The original permit request is pending. It cannot be redeemed yet.",
+  );
+  recovery.status = "issued";
+  fireEvent.click(
+    screen.getByRole("button", { name: "Check original permit" }),
+  );
+  await screen.findByRole("button", { name: "Enter this class" });
+  expect(
+    requests.some(
+      (r) => r.path.endsWith("/permits") || r.path.endsWith("/redeem"),
+    ),
+  ).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Enter this class" }));
+  await screen.findByText("Connected in this browser");
+  expect(requests.filter((r) => r.path.endsWith("/redeem"))).toHaveLength(1);
+});
+
+it.each([true, false])(
+  "requires explicit action and fresh class permission after denied recovery: allowed=%s",
+  async (allowed) => {
+    const recovery = { status: "denied", error: 0 };
+    const { requests, current } = await setup(false, recovery);
+    fireEvent.change(screen.getByLabelText("Original permit reference"), {
+      target: { value: id },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Recover original permit" }),
+    );
+    await screen.findByText("This permit was denied. It cannot be redeemed.");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close local classroom view" }),
+    );
+    expect(
+      screen.getByText("This permit was denied. It cannot be redeemed."),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Enter this class" }),
+    ).toBeNull();
+    expect(
+      requests.some(
+        (r) => r.path.endsWith("/permits") || r.path.endsWith("/redeem"),
+      ),
+    ).toBe(false);
+    current.allowed_actions.join = allowed;
+    const reads = requests.filter((r) => r.path === `/v1/classes/${id}`).length;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Request a new permit explicitly" }),
+    );
+    if (allowed)
+      await screen.findByRole("button", { name: "Enter this class" });
+    else await screen.findByRole("button", { name: "Check original permit" });
+    expect(
+      requests.filter((r) => r.path === `/v1/classes/${id}`).length,
+    ).toBeGreaterThan(reads);
+    expect(requests.filter((r) => r.path.endsWith("/permits"))).toHaveLength(
+      allowed ? 1 : 0,
+    );
+    expect(requests.some((r) => r.path.endsWith("/redeem"))).toBe(false);
+    if (!allowed)
+      expect(screen.getByText(`Permit reference: ${id}`)).toBeTruthy();
+  },
+);
 it("does not request a permit when media support is missing", async () => {
   const { requests } = await setup();
   Object.defineProperty(navigator, "mediaDevices", {

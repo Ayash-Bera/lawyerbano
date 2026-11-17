@@ -482,9 +482,10 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
           permitRequestSchema.parse(body),
           canonicalIdSchema.parse(key),
         ),
-        [200, 201],
+        [201],
       );
       if (
+        result.status !== "issued" ||
         result.id !== key ||
         result.class_id !== id ||
         result.class_revision !== body.expected_revision ||

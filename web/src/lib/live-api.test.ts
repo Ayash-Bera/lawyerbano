@@ -94,7 +94,107 @@ const credentials = {
   expires_at: at,
   registration_status: "approved",
 };
+const permit = {
+  id: key,
+  class_id: id,
+  class_revision: 2,
+  purpose: "join",
+  status: "issued",
+  expires_at: at,
+};
 afterEach(() => vi.unstubAllGlobals());
+
+it.each(["pending", "issued", "consumed", "expired", "denied"])(
+  "reads original permit metadata with status %s without issuing or redeeming",
+  async (status) => {
+    const data = { ...permit, status };
+    const fetch = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>(
+      async () => reply(data),
+    );
+    vi.stubGlobal("fetch", fetch);
+    expect(await client().livePermit(key, id, 2, "join")).toEqual(data);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][0].pathname).toBe(`/v1/live/permits/${key}`);
+    expect(fetch.mock.calls[0][1]?.method ?? "GET").toBe("GET");
+    expect(
+      new Headers(fetch.mock.calls[0][1]?.headers).has("Idempotency-Key"),
+    ).toBe(false);
+  },
+);
+
+it.each([
+  { ...permit, status: "ready" },
+  { ...permit, status: "pending", id: other },
+  { ...permit, status: "denied", class_id: other },
+  { ...permit, status: "pending", class_revision: 3 },
+  { ...permit, status: "denied", purpose: "start" },
+  { ...permit, status: "pending", expires_at: null },
+])("rejects invalid permit recovery metadata", async (data) => {
+  vi.stubGlobal("fetch", async () => reply(data));
+  await expect(client().livePermit(key, id, 2, "join")).rejects.toMatchObject({
+    code: "invalid_response",
+  });
+});
+
+it.each([
+  { http: 200, state: "issued" },
+  { http: 201, state: "pending" },
+  { http: 201, state: "denied" },
+  { http: 201, state: "consumed" },
+  { http: 201, state: "expired" },
+  { http: 202, state: "pending" },
+])(
+  "rejects issuance HTTP$http with $state metadata",
+  async ({ http, state }) => {
+    const fetch = vi.fn(async () => reply({ ...permit, status: state }, http));
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      client().issueLivePermit(
+        "csrf",
+        id,
+        { expected_revision: 2, purpose: "join" },
+        key,
+      ),
+    ).rejects.toMatchObject({ code: "invalid_response" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("accepts only the current issued allocation at HTTP201", async () => {
+  vi.stubGlobal("fetch", async () => reply(permit, 201));
+  expect(
+    await client().issueLivePermit(
+      "csrf",
+      id,
+      { expected_revision: 2, purpose: "join" },
+      key,
+    ),
+  ).toEqual(permit);
+});
+
+it.each([
+  { status: 503, code: "recovery_unavailable" },
+  { status: 403, code: "forbidden" },
+  { status: 409, code: "permit_consumed" },
+  { status: 410, code: "permit_expired" },
+])(
+  "preserves issuance $status/$code without retry",
+  async ({ status, code }) => {
+    const fetch = vi.fn(async () =>
+      reply({ code, message: "Unavailable" }, status),
+    );
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      client().issueLivePermit(
+        "csrf",
+        id,
+        { expected_revision: 2, purpose: "join" },
+        key,
+      ),
+    ).rejects.toMatchObject({ status, code });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("reads direct class DTOs and scopes instructor/student requests to the owned endpoint", async () => {
   const fetch = vi.fn<(url: URL, init?: RequestInit) => Promise<Response>>(
@@ -218,14 +318,17 @@ it.each([
 });
 it("requires exact permit and removal authorization associations", async () => {
   vi.stubGlobal("fetch", async () =>
-    reply({
-      id: key,
-      class_id: other,
-      class_revision: 2,
-      purpose: "join",
-      status: "issued",
-      expires_at: at,
-    }),
+    reply(
+      {
+        id: key,
+        class_id: other,
+        class_revision: 2,
+        purpose: "join",
+        status: "issued",
+        expires_at: at,
+      },
+      201,
+    ),
   );
   await expect(
     client().issueLivePermit(
