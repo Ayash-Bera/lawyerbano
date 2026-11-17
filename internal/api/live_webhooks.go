@@ -32,10 +32,6 @@ func (o *LiveWebhookOptions) mount(router chi.Router) {
 func (o *LiveWebhookOptions) intake(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	unavailable := func() { failure(w, r, 503, "live_unavailable", "Live event intake is unavailable.", nil) }
-	if o == nil || !o.Enabled || o.Verifier == nil || o.Repository == nil || r.Context().Err() != nil {
-		unavailable()
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
 	defer cancel()
 	r = r.WithContext(ctx)
@@ -45,7 +41,15 @@ func (o *LiveWebhookOptions) intake(w http.ResponseWriter, r *http.Request) {
 		unavailable()
 		return
 	}
-	defer controller.SetReadDeadline(time.Time{})
+	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		unavailable()
+		return
+	}
+	// Keep deadlines through net/http's post-handler body drain and response flush.
+	if o == nil || !o.Enabled || o.Verifier == nil || o.Repository == nil || r.Context().Err() != nil {
+		unavailable()
+		return
+	}
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
 		failure(w, r, 415, "unsupported_media_type", "Use application/json.", nil)

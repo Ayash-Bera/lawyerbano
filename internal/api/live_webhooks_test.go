@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/hmac"
@@ -9,16 +10,129 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/live"
 	"github.com/go-chi/chi/v5"
 )
+
+type liveHTTPInbox struct{ calls atomic.Int64 }
+
+func (f *liveHTTPInbox) IngestLiveWebhook(context.Context, []byte, live.VerifiedWebhook) error {
+	f.calls.Add(1)
+	return nil
+}
+
+func TestLiveWebhookSlowRejectedHTTPBodyIsBounded(t *testing.T) {
+	for _, tc := range []struct {
+		name, headers string
+		status        int
+		disabled      bool
+	}{
+		{"media", "Content-Type: text/plain\r\n", 415, false},
+		{"missing signature", "Content-Type: application/json\r\n", 401, false},
+		{"duplicate signature", "Content-Type: application/json\r\nX-Zm-Request-Timestamp: 1\r\nX-Zm-Signature: one\r\nX-Zm-Signature: two\r\n", 401, false},
+		{"disabled", "Content-Type: application/json\r\n", 503, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, h := zoomWebhookHandler(t, &liveInboxFixture{})
+			f := &liveHTTPInbox{}
+			o.Repository = f
+			o.Enabled = !tc.disabled
+			server := httptest.NewUnstartedServer(h)
+			server.Config.ReadTimeout = 10 * time.Second
+			server.Start()
+			defer server.Close()
+			conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err = conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			started := time.Now()
+			_, err = fmt.Fprintf(conn, "POST /webhooks/zoom HTTP/1.1\r\nHost: local.invalid\r\nContent-Length: 100\r\n%s\r\nx", tc.headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			line, err := bufio.NewReader(conn).ReadString('\n')
+			elapsed := time.Since(started)
+			var timeout net.Error
+			if elapsed >= 3*time.Second || errors.As(err, &timeout) && timeout.Timeout() {
+				t.Fatalf("unread body retained request for %s: %v", elapsed, err)
+			}
+			if err == nil && !strings.HasPrefix(line, fmt.Sprintf("HTTP/1.1 %d ", tc.status)) {
+				t.Fatalf("wrong rejection: %q", line)
+			}
+			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("unexpected socket result: %v", err)
+			}
+			if f.calls.Load() != 0 {
+				t.Fatal("rejected body reached repository")
+			}
+		})
+	}
+}
+
+func TestLiveWebhookHTTPKeepAliveEventAndChallenge(t *testing.T) {
+	o, h := zoomWebhookHandler(t, &liveInboxFixture{})
+	f := &liveHTTPInbox{}
+	o.Repository = f
+	server := httptest.NewUnstartedServer(h)
+	server.Config.ReadTimeout = 10 * time.Second
+	server.Config.WriteTimeout = 10 * time.Second
+	server.Start()
+	defer server.Close()
+	conn, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	reader := bufio.NewReader(conn)
+	for i := range 2 {
+		body := zoomWebhookBody("meeting.started", `{"account_id":"local-account","object":{}}`)
+		want := 204
+		if i == 1 {
+			time.Sleep(2700 * time.Millisecond)
+			body = zoomWebhookBody("endpoint.url_validation", `{"plainToken":"local-challenge"}`)
+			want = 200
+		}
+		request := zoomWebhookRequest(t, body)
+		if err = conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err = request.Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.ReadResponse(reader, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != want || f.calls.Load() != int64(i+1) {
+			t.Fatalf("valid request %d: %d %v", i, response.StatusCode, err)
+		}
+		if i == 0 && len(raw) != 0 {
+			t.Fatal("normal ACK body")
+		}
+		if i == 1 {
+			var challenge live.URLValidation
+			if json.Unmarshal(raw, &challenge) != nil || challenge.PlainToken != "local-challenge" || len(challenge.EncryptedToken) != 64 {
+				t.Fatal("challenge response")
+			}
+		}
+	}
+}
 
 type liveInboxFixture struct {
 	calls int
