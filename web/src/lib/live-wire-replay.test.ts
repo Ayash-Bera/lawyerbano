@@ -62,6 +62,39 @@ function isolatedRecord() {
   ];
   return row;
 }
+function isolatedRemovalRecord(occurrence: unknown = "occurrence+/=") {
+  const participant = "33333333-3333-4333-8333-333333333333";
+  return {
+    ...isolatedRecord(),
+    id: "removal_authorize_200",
+    path: `/v1/classes/${id}/removals/${key}/authorize`,
+    status: 200,
+    request_body: "{}",
+    request_body_sha256: hash("{}"),
+    request_headers: {
+      "content-type": "application/json",
+      "x-csrf-token": "synthetic-csrf",
+      origin: "https://synthetic.invalid",
+    },
+    body: JSON.stringify({
+      request_id: id,
+      data: {
+        class_id: id,
+        class_revision: 2,
+        participant_id: participant,
+        operation_id: key,
+        occurrence_id: occurrence,
+        sdk_user_id: 41,
+        expires_at: "2027-01-01T10:00:00Z",
+      },
+    }),
+    consumer: {
+      method: "authorizeLiveRemoval",
+      args: ["synthetic-csrf", id, key, participant, 2, occurrence],
+    },
+    expect: { kind: "success", status: 200 },
+  };
+}
 const incomplete = (cases: unknown[] = []) => ({
   format_version: 1,
   producer_commit: producer,
@@ -236,6 +269,55 @@ it("uses the actual client error parser once without a network fallback", async 
     createApiClient(LIVE_WIRE_ORIGIN).createClass(...args),
   ).rejects.toMatchObject({ code: "forbidden", status: 403 });
   transport.verify();
+});
+
+it.each([
+  { label: "opaque punctuation", occurrence: "occurrence+/=" },
+  { label: "exact UTF8 byte limit", occurrence: "অ".repeat(682) + "ab" },
+])(
+  "replays an isolated removal authorization with $label",
+  async ({ occurrence }) => {
+    const row = parseLiveWireRecord(isolatedRemovalRecord(occurrence));
+    const transport = createLiveWireFetch(row);
+    vi.stubGlobal("fetch", transport.fetch);
+    const args = row.consumer.args as Parameters<
+      ReturnType<typeof createApiClient>["authorizeLiveRemoval"]
+    >;
+    await expect(
+      createApiClient(LIVE_WIRE_ORIGIN).authorizeLiveRemoval(...args),
+    ).resolves.toMatchObject({ occurrence_id: occurrence });
+    transport.verify();
+  },
+);
+
+it("retains the actual client occurrence mismatch rejection", async () => {
+  const input = isolatedRemovalRecord();
+  const response = JSON.parse(input.body);
+  response.data.occurrence_id = "different+/=";
+  input.body = JSON.stringify(response);
+  const row = parseLiveWireRecord(input);
+  const transport = createLiveWireFetch(row);
+  vi.stubGlobal("fetch", transport.fetch);
+  const args = row.consumer.args as Parameters<
+    ReturnType<typeof createApiClient>["authorizeLiveRemoval"]
+  >;
+  await expect(
+    createApiClient(LIVE_WIRE_ORIGIN).authorizeLiveRemoval(...args),
+  ).rejects.toMatchObject({ code: "invalid_response" });
+  transport.verify();
+});
+
+it.each([
+  { label: "non-text", occurrence: null },
+  { label: "empty", occurrence: "" },
+  { label: "overbound UTF8", occurrence: "অ".repeat(683) },
+  { label: "NUL", occurrence: "occurrence\0" },
+  { label: "C0 control", occurrence: "occurrence\n" },
+  { label: "C1 control", occurrence: "occurrence\u0085" },
+])("rejects $label occurrence arguments before replay", ({ occurrence }) => {
+  expect(() => parseLiveWireRecord(isolatedRemovalRecord(occurrence))).toThrow(
+    "wire_record_invalid",
+  );
 });
 
 it("accepts omitted optional expectation metadata while retaining captured error status and code", () => {

@@ -14,6 +14,7 @@ import {
   hostReadinessSchema,
   permitRequestSchema,
   reasonRequestSchema,
+  removalAuthorizationSchema,
   removalEvidenceSchema,
   removalRequestSchema,
   rescheduleSchema,
@@ -140,7 +141,14 @@ const argumentSchemas: Record<Method, z.ZodType> = {
   liveActivity: z.tuple([id]),
   changeTeaching: z.tuple([csrf, id, teachingRequestSchema, id]),
   requestLiveRemoval: z.tuple([csrf, id, removalRequestSchema, id]),
-  authorizeLiveRemoval: z.tuple([csrf, id, id, id, revision, id]),
+  authorizeLiveRemoval: z.tuple([
+    csrf,
+    id,
+    id,
+    id,
+    revision,
+    removalAuthorizationSchema.shape.occurrence_id,
+  ]),
   recordLiveRemoval: z.tuple([csrf, id, id, removalEvidenceSchema, id]),
 };
 const readMethods = new Set<Method>([
