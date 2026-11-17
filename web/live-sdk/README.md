@@ -1,0 +1,34 @@
+# Isolated classroom SDK
+
+The classroom document uses pinned Meeting SDK 6.10.0 and React 18.3.1. The application retains React 19. Its versioned local assets and document globals are separate. This same-origin frame is not a security sandbox.
+
+From `web/`:
+
+```sh
+npm run sdk:install
+npm run dev
+```
+
+`predev` builds local assets. `npm run build` first installs the isolated lockfile with scripts disabled and builds its assets. Missing dependencies, mismatched versions or incomplete inventory stop the build. Neither command activates a meeting or creates provider resources.
+
+The build validates each copied file and publishes it under `/live-sdk/<SHA256>/`. The hash covers deterministic dependency versions and original file metadata, including actual byte hashes. Source and vendor files remain unchanged there. `/live-sdk/frame.html` adds only a base URL to select that set. Its bootstrap and manifest use `no-store`; versioned assets use a one-year immutable cache. Complete asset sets are staged before atomic pointer replacements. Existing hashed sets are retained so an already open document can finish loading them. Deployment retention must preserve those URLs for their cache lifetime.
+
+`LIVE_SDK_NETWORK_ENABLED` accepts only absent, empty, `false`, or `true`. It defaults to `false`. This build-time flag controls the scoped CSP, independently of backend permission and feature gates. A configuration change requires a new frontend build. The enabled policy permits only the documented Zoom connection origins; it never permits remote scripts or a CDN fallback. The offline policy permits same-origin connections only.
+
+Frame script policy permits local scripts, WebAssembly compilation and the exact inline import-map hash. The helper document alone receives hashes for its two pinned inline scripts, verified from the copied bytes. No JavaScript `unsafe-eval` or inline-script wildcard is allowed. Styles may use inline declarations. These routes set `no-referrer` and `nosniff`. No cross-origin opener/embedder policy is introduced.
+
+Only `/learn/schedule`, `/teach/schedule`, `/staff/schedule` and their descendants receive parent frame and camera/microphone/display-capture/fullscreen policy. Auth, checkout and other routes retain their existing policies.
+
+```sh
+npm test --prefix live-sdk
+npm run typecheck
+npm run lint
+npm run build
+PLAYWRIGHT_BROWSERS_PATH=/tmp/lawyerbano-playwright BROWSER_TEST_BASE_URL=http://127.0.0.1:3107 npm run test:browser -- tests/live-sdk-headers.spec.ts tests/live-sdk-browser.spec.ts
+```
+
+Run default-offline policy and initialization checks first. The intercepted student/host storage cases require a separate scratch build with `LIVE_SDK_NETWORK_ENABLED=true` and `LIVE_SDK_TEST_NETWORK=true` for its browser run. Those tests block outbound HTTP and WebSockets before SDK loading. They must never run with an unblocked provider connection. Controlled QoS callbacks prove the local consumer path only.
+
+Local checks establish policy delivery, asset identity, initialization, lifecycle and credential storage containment. They do not establish actual meeting admission, helper media execution, two-hour media continuity, recording, device or PWA behavior. No native-app fallback is provided. Camera/microphone and screen-sharing behavior still require the approved real-device release checks.
+
+Official browser requirements: https://developers.zoom.us/docs/meeting-sdk/web/browser-support/

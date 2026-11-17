@@ -5,6 +5,7 @@ type TestWindow = Window & { liveTest?: { port: MessagePort; frame: HTMLIFrameEl
 const nonce = "bc".repeat(32);
 
 async function mount(page: Page, holdSDKNetwork = false) {
+  const frontendOrigin = new URL(test.info().project.use.baseURL as string).origin;
   const blocked: string[] = [];
   const missing: string[] = [];
   const errors: string[] = [];
@@ -16,19 +17,19 @@ async function mount(page: Page, holdSDKNetwork = false) {
   await page.context().route("**/*", async (route) => {
     const url = new URL(route.request().url());
     const sdkRequest = route.request().frame().url().includes("/live-sdk/");
-    if (sdkRequest && holdSDKNetwork && !(url.origin === "http://127.0.0.1:3104" && url.pathname.startsWith("/live-sdk/"))) {
+    if (sdkRequest && holdSDKNetwork && !(url.origin === frontendOrigin && url.pathname.startsWith("/live-sdk/"))) {
       blocked.push(url.origin);
       reusedPriorCredential ||= (route.request().postData() ?? "").includes("prior-sdk-credential") || url.href.includes("prior-sdk-credential");
       currentCredentialForwarded ||= /synthetic-(registrant|host)-sdk1/.test((route.request().postData() ?? "") + url.href);
       await held;
       return route.abort("blockedbyclient");
     }
-    if (["http://127.0.0.1:3104", "http://127.0.0.1:8080"].includes(url.origin)) return route.continue();
+    if ([frontendOrigin, "http://127.0.0.1:8080"].includes(url.origin)) return route.continue();
     blocked.push(url.origin);
     return route.abort("blockedbyclient");
   });
   await page.routeWebSocket("**/*", (socket) => {
-    if (new URL(socket.url()).host === "127.0.0.1:3104") socket.connectToServer();
+    if (new URL(socket.url()).host === new URL(frontendOrigin).host) socket.connectToServer();
     else { blocked.push(new URL(socket.url()).origin); socket.close(); }
   });
   page.on("response", (response) => {
@@ -73,7 +74,7 @@ for (const view of ["component", "client"] as const) {
   test(`controlled ${view} QoS callbacks qualify workflow only after join and stop on disconnect`, async ({ page }) => {
     await page.clock.install();
     const network = await mount(page);
-    await page.route(`**/live-sdk/sdk/${view}-view.umd.min.js`, (route) => route.fulfill({ contentType: "application/javascript", body: `
+    await page.route(`**/live-sdk/*/sdk/${view}-view.umd.min.js`, (route) => route.fulfill({ contentType: "application/javascript", body: `
       const handlers = new Map();
       window.controlledQos = (name, value) => handlers.get(name)?.(value);
       const core = { init: async () => '', join: async () => '', on: (n,h) => handlers.set(n,h), off: n => handlers.delete(n),
@@ -161,7 +162,7 @@ for (const view of ["component", "client"] as const) {
 
 test("a missing local SDK asset reports unavailable without a remote fallback", async ({ page }) => {
   const { blocked } = await mount(page);
-  await page.route("**/live-sdk/sdk/component-view.umd.min.js", (route) => route.abort());
+  await page.route("**/live-sdk/*/sdk/component-view.umd.min.js", (route) => route.abort());
   await command(page, "initialize", { view: "component" });
   await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.code)).toBe("initialize_failed");
   await expect(page.frameLocator("iframe[title='Isolated classroom SDK']").getByRole("status")).toContainText("unavailable");
@@ -189,7 +190,7 @@ test("dispose during a delayed local script prevents late initialization", async
   let started: () => void = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
   const requested = new Promise<void>((resolve) => { started = resolve; });
-  await page.route("**/live-sdk/sdk/component-view.umd.min.js", async (route) => {
+  await page.route("**/live-sdk/*/sdk/component-view.umd.min.js", async (route) => {
     started(); await held;
     await route.continue();
   });
@@ -286,7 +287,7 @@ for (const locked of ["sessionStorage", "localStorage"] as const) {
     }, locked);
     const network = await mount(page);
     const scripts: string[] = [];
-    page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/live-sdk/sdk/")) scripts.push(request.url()); });
+    page.on("request", (request) => { if (/^\/live-sdk\/[a-f0-9]{64}\/sdk\//.test(new URL(request.url()).pathname)) scripts.push(request.url()); });
     await command(page, "initialize", { view: "component" });
     await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.code)).toBe("initialize_failed");
     const frame = page.frames().find((f) => f.url().endsWith("/live-sdk/frame.html"))!;

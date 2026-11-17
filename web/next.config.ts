@@ -1,7 +1,11 @@
 import type { NextConfig } from "next";
+import { liveSDKHeaders } from "./live-sdk/headers.mjs";
 
 const nextConfig: NextConfig = {
   devIndicators: false,
+  async headers() {
+    return liveSDKHeaders(process.env.LIVE_SDK_NETWORK_ENABLED);
+  },
   async redirects() {
     const policies: Record<string, string> = {
       "website-details": "/contact#operator",

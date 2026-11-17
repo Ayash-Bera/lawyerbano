@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, lstat, mkdir, rm, rename, copyFile, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
+import { readFile, readdir, lstat, mkdir, mkdtemp, rm, rename, copyFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -63,24 +63,36 @@ export async function inventory() {
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-async function build() {
+export async function build(output = resolve(root, "../public/live-sdk")) {
   const files = await inventory();
-  const output = resolve(root, "../public/live-sdk");
-  const staging = `${output}.building`;
-  if (relative(resolve(root, "../public"), output) !== "live-sdk") throw new Error("Invalid build destination");
-  await rm(staging, { recursive: true, force: true });
+  const content = { format_version: 1, dependencies: expected, files: files.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 })) };
+  const contentHash = digest(JSON.stringify(content));
+  const manifest = { ...content, content_sha256: contentHash, asset_base: `/live-sdk/${contentHash}/` };
+  await mkdir(dirname(output), { recursive: true });
+  const staging = await mkdtemp(`${output}.building-`);
   try {
     for (const file of files) {
-      const target = join(staging, file.path);
+      const target = join(staging, contentHash, file.path);
       await mkdir(dirname(target), { recursive: true });
       await copyFile(file.source, target);
       verifyMedia(await readFile(target), { hash: file.sha256, size: file.bytes });
     }
-    const manifest = { format_version: 1, dependencies: expected, files: files.map(({ path, bytes, sha256 }) => ({ path, bytes, sha256 })) };
+    const frame = await readFile(join(staging, contentHash, "frame.html"), "utf8");
+    if (frame.split("<head>").length !== 2 || /<base\b/i.test(frame)) throw new Error("Unexpected SDK frame structure");
+    await writeFile(join(staging, "frame.html"), frame.replace("<head>", `<head>\n    <base href="${manifest.asset_base}">`));
     await writeFile(join(staging, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
-    await rm(output, { recursive: true, force: true });
-    await rename(staging, output);
-    console.log(`Built ${files.length} local assets (${files.reduce((sum, file) => sum + file.bytes, 0)} bytes).`);
+    await mkdir(output, { recursive: true });
+    try { await rename(join(staging, contentHash), join(output, contentHash)); }
+    catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
+      for (const file of files) verifyMedia(await readFile(join(output, contentHash, file.path)), { hash: file.sha256, size: file.bytes });
+    }
+    // Publish pointers only after the complete immutable set is available.
+    await rename(join(staging, "manifest.json"), join(output, "manifest.json"));
+    await rename(join(staging, "frame.html"), join(output, "frame.html"));
+    for (const legacy of ["sdk", "vendor", "frame.js", "bridge.js"]) await rm(join(output, legacy), { recursive: true, force: true });
+    console.log(`Built ${files.length} local assets (${files.reduce((sum, file) => sum + file.bytes, 0)} bytes), set ${contentHash}.`);
+    return manifest;
   } finally { await rm(staging, { recursive: true, force: true }); }
 }
 

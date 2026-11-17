@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "sdk:install": "npm ci --prefix live-sdk --ignore-scripts --no-audit --no-fund",
+    "sdk:build": "npm run build --prefix live-sdk",
+    "prebuild": "npm run sdk:install && npm run sdk:build",
+    "predev": "npm run sdk:build",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
