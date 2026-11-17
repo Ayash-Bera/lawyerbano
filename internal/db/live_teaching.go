@@ -294,25 +294,42 @@ func (s *LiveStore) liveRecordingCandidateAt(ctx context.Context, tx pgx.Tx, cla
 		return out, nil
 	}
 	alert := liveRecordingAlert{Incident: live.Incident{ClassID: classID, ClassRevision: occurrence.ClassRevision, Code: code, Status: "open", OccurredAt: now}, OccurrenceID: state.OccurrenceID, BoundaryID: active.ID, EvidenceID: evidence, EvidenceAt: at}
-	alert.Incident.ID = liveRecordingAlertKey(alert)
-	o, err := scanLive(tx.QueryRow(ctx, "SELECT "+liveColumns+" FROM app.live_operations WHERE id=$1", alert.Incident.ID))
-	if err == nil {
-		var intent liveIntent
-		var saved liveRecordingAlert
-		if json.Unmarshal(o.Intent, &intent) != nil || json.Unmarshal(intent.Request, &saved) != nil || saved.Incident.OccurredAt.After(now) || saved.Incident.OccurredAt.Before(active.OccurredAt) {
-			return out, live.ErrRecovery
-		}
-		alert.Incident.OccurredAt = saved.Incident.OccurredAt
-		if !bytes.Equal(scheduleJSON(alert), scheduleJSON(saved)) {
-			return out, live.ErrRecovery
-		}
-		_, authority, err := scheduleOperation(ctx, tx, o.ID, "recording_alert", "class", classID, saved)
+	chain, alert, err := liveRecordingChainAt(ctx, tx, alert)
+	if err != nil {
+		return out, err
+	}
+	if alert.Incident.OccurredAt.After(now) || alert.Incident.OccurredAt.Before(active.OccurredAt) {
+		return out, live.ErrRecovery
+	}
+	for _, o := range chain.Operations {
+		authority, err := operationAuthority(o)
 		if err != nil || authority != out.Authority {
 			return out, live.ErrRecovery
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return out, err
 	}
 	out.Alert = &alert
 	return out, nil
+}
+
+func liveRecordingChainAt(ctx context.Context, tx pgx.Tx, alert liveRecordingAlert) (liveEvidenceChain, liveRecordingAlert, error) {
+	chain, err := liveEvidenceChainAt(ctx, tx, liveRecordingAlertKey(alert), "recording_alert", "class", alert.Incident.ClassID)
+	if err != nil {
+		return chain, alert, err
+	}
+	for i, o := range chain.Operations {
+		var intent liveIntent
+		var saved liveRecordingAlert
+		if json.Unmarshal(o.Intent, &intent) != nil || json.Unmarshal(intent.Request, &saved) != nil || !bytes.Equal(intent.Request, scheduleJSON(saved)) {
+			return chain, alert, live.ErrRecovery
+		}
+		if i == 0 {
+			alert.Incident.OccurredAt = saved.Incident.OccurredAt
+		}
+		alert.Incident.ID = o.ID
+		if !bytes.Equal(scheduleJSON(alert), scheduleJSON(saved)) {
+			return chain, alert, live.ErrRecovery
+		}
+	}
+	alert.Incident.ID = chain.ID
+	return chain, alert, nil
 }

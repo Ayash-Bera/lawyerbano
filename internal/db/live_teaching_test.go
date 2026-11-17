@@ -174,7 +174,7 @@ func eventBackdateTeaching(t *testing.T, f scheduleFixture, id string, at time.T
 }
 
 func TestDisposableLiveRecordingAlerts(t *testing.T) {
-	for _, code := range []string{"recording_missing", "recording_interrupted", "recording_stale"} {
+	for _, code := range []string{"recording_missing", "recording_interrupted", "recording_stale", "completed_after_stop"} {
 		t.Run(code, func(t *testing.T) {
 			f, class, start := eventScheduleFixture(t)
 			inbox := eventInbox(t, f.liveTestFixture)
@@ -189,7 +189,20 @@ func TestDisposableLiveRecordingAlerts(t *testing.T) {
 			}
 			now := scheduleNow(t, f.liveTestFixture)
 			eventBackdateTeaching(t, f, key, now.Add(-20*time.Minute))
-			if code != "recording_missing" {
+			wantCode := code
+			if code == "completed_after_stop" {
+				wantCode = "recording_interrupted"
+				for i, kind := range []string{"recording.started", "recording.stopped", "recording.completed"} {
+					object := eventObject(start)
+					if kind == "recording.completed" {
+						object["recording_files"] = []any{map[string]any{"id": "synthetic-file"}}
+					}
+					id, _, _ = eventIngest(t, f.liveTestFixture, inbox, kind, now.Add(time.Duration(i-3)*time.Minute), object)
+					if err := service.Process(f.ctx, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else if code != "recording_missing" {
 				kind, at := "recording.paused", now.Add(-time.Minute)
 				if code == "recording_stale" {
 					kind, at = "recording.started", now.Add(-16*time.Minute)
@@ -200,8 +213,14 @@ func TestDisposableLiveRecordingAlerts(t *testing.T) {
 				}
 			}
 			f.journal.fail = "applied"
-			if err := f.store.CheckRecording(f.ctx, class); !errors.Is(err, checkout.ErrPending) {
-				t.Fatal("pending alert", err)
+			for range 2 {
+				if err := f.store.CheckRecording(f.ctx, class); !errors.Is(err, checkout.ErrPending) {
+					t.Fatal("pending alert", err)
+				}
+			}
+			var count int
+			if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.live_operations WHERE kind='recording_alert' AND resource_id=$1", class).Scan(&count); err != nil || count != 1 {
+				t.Fatal("applied alert forked", count, err)
 			}
 			f.journal.fail = ""
 			for range 2 {
@@ -210,7 +229,7 @@ func TestDisposableLiveRecordingAlerts(t *testing.T) {
 				}
 			}
 			activity, _, err := eventActivity(t, f, class)
-			if err != nil || len(activity.Incidents) != 1 || activity.Incidents[0].Code != code || activity.Incidents[0].Status != "open" {
+			if err != nil || len(activity.Incidents) != 1 || activity.Incidents[0].Code != wantCode || activity.Incidents[0].Status != "open" {
 				t.Fatal("open incident", activity, err)
 			}
 			original := activity.Incidents[0]

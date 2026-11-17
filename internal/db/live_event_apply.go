@@ -42,7 +42,13 @@ func (s *LiveEventService) Process(ctx context.Context, receiptID string) error 
 	if !event.Supported {
 		return nil
 	}
-	key := liveEventKey(receiptID)
+	key, err := withTx(ctx, s.store.pool, func(ctx context.Context, tx pgx.Tx) (string, error) {
+		chain, _, err := s.store.liveEventChainAt(ctx, tx, event)
+		return chain.ID, err
+	})
+	if err != nil {
+		return scheduleError(err)
+	}
 	p, err := s.store.proof(ctx, key, "")
 	if err != nil {
 		return scheduleError(err)
@@ -94,6 +100,67 @@ func (s *LiveEventService) Process(ctx context.Context, receiptID string) error 
 }
 
 func liveEventKey(id string) string { return scheduleKey("webhook", id, id) }
+
+type liveEvidenceChain struct {
+	ID         string
+	Operations []liveOperation
+}
+
+// Only an independently confirmed canonical no-apply abort permits the next deterministic key.
+func liveEvidenceChainAt(ctx context.Context, tx pgx.Tx, base, kind, resourceKind, resourceID string) (liveEvidenceChain, error) {
+	chain := liveEvidenceChain{ID: base, Operations: []liveOperation{}}
+	var first live.Authority
+	for range 16 {
+		o, err := scanLive(tx.QueryRow(ctx, "SELECT "+liveColumns+" FROM app.live_operations WHERE id=$1", chain.ID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return chain, nil
+		}
+		if err != nil {
+			return chain, err
+		}
+		authority, err := operationAuthority(o)
+		if err != nil || o.Kind != kind || o.ResourceKind != resourceKind || o.ResourceID != resourceID {
+			return chain, live.ErrRecovery
+		}
+		if len(chain.Operations) == 0 {
+			first = authority
+		} else if authority != first {
+			return chain, live.ErrRecovery
+		}
+		chain.Operations = append(chain.Operations, o)
+		if o.State != "confirmed" || !bytes.Equal(o.Result, []byte(`{"error":"operation_aborted"}`)) {
+			return chain, nil
+		}
+		chain.ID = scheduleKey("evidence-successor", base, struct {
+			ID             string
+			Intent, Result []byte
+		}{o.ID, hashBytes(o.Intent), hashBytes(o.Result)})
+	}
+	return chain, live.ErrRecovery
+}
+
+func (s *LiveStore) liveEventChainAt(ctx context.Context, tx pgx.Tx, event live.ProviderEvent) (liveEvidenceChain, *liveAppliedEvent, error) {
+	chain, err := liveEvidenceChainAt(ctx, tx, liveEventKey(event.ReceiptID), "webhook_apply", "webhook", event.ReceiptID)
+	if err != nil {
+		return chain, nil, err
+	}
+	var frozen *liveAppliedEvent
+	for _, o := range chain.Operations {
+		var intent liveIntent
+		var a liveAppliedEvent
+		if json.Unmarshal(o.Intent, &intent) != nil || json.Unmarshal(intent.Request, &a) != nil || !bytes.Equal(intent.Request, scheduleJSON(a)) || !bytes.Equal(scheduleJSON(a.Event), scheduleJSON(event)) || frozen != nil && !bytes.Equal(scheduleJSON(*frozen), scheduleJSON(a)) {
+			return chain, nil, live.ErrRecovery
+		}
+		r, err := s.liveEventSchedule(ctx, tx, a)
+		authority, authorityErr := operationAuthority(o)
+		if err != nil || authorityErr != nil || authority != r.Mutation.Work.Authority {
+			return chain, nil, live.ErrRecovery
+		}
+		copy := a
+		frozen = &copy
+	}
+	return chain, frozen, nil
+}
 
 func liveEventReceiptAt(ctx context.Context, tx pgx.Tx, event live.ProviderEvent, want *live.WebhookReceipt) error {
 	var r live.WebhookReceipt
@@ -192,7 +259,11 @@ func (s *LiveStore) liveEventRecords(ctx context.Context, tx pgx.Tx, own string)
 			return nil, live.ErrRecovery
 		}
 		var a liveAppliedEvent
-		if json.Unmarshal(data, &a) != nil || !bytes.Equal(data, scheduleJSON(a)) || o.ID != liveEventKey(a.Event.ReceiptID) || !canonicalID(a.ClassID) || a.ClassRevision == 0 {
+		if json.Unmarshal(data, &a) != nil || !bytes.Equal(data, scheduleJSON(a)) || !canonicalID(a.ClassID) || a.ClassRevision == 0 {
+			return nil, live.ErrRecovery
+		}
+		chain, frozen, e := s.liveEventChainAt(ctx, tx, a.Event)
+		if e != nil || chain.ID != o.ID || frozen == nil || !bytes.Equal(data, scheduleJSON(*frozen)) {
 			return nil, live.ErrRecovery
 		}
 		_, authority, e := scheduleOperation(ctx, tx, o.ID, "webhook_apply", "webhook", a.Event.ReceiptID, a)
@@ -268,23 +339,15 @@ func (s *LiveStore) liveEventBinding(ctx context.Context, tx pgx.Tx, event live.
 			return liveAppliedEvent{}, live.ErrRecovery
 		}
 	}
-	old, e := scanLive(tx.QueryRow(ctx, "SELECT "+liveColumns+" FROM app.live_operations WHERE id=$1", own))
-	if e == nil {
-		var intent liveIntent
-		var frozen liveAppliedEvent
-		if json.Unmarshal(old.Intent, &intent) != nil || json.Unmarshal(intent.Request, &frozen) != nil || !bytes.Equal(scheduleJSON(frozen.Event), scheduleJSON(event)) || bound != nil && (bound.ClassID != frozen.ClassID || bound.ClassRevision != frozen.ClassRevision) {
+	chain, frozen, err := s.liveEventChainAt(ctx, tx, event)
+	if err != nil || chain.ID != own {
+		return liveAppliedEvent{}, live.ErrRecovery
+	}
+	if frozen != nil {
+		if bound != nil && (bound.ClassID != frozen.ClassID || bound.ClassRevision != frozen.ClassRevision) {
 			return liveAppliedEvent{}, live.ErrRecovery
 		}
-		if _, _, err = scheduleOperation(ctx, tx, own, "webhook_apply", "webhook", event.ReceiptID, frozen); err != nil {
-			return liveAppliedEvent{}, err
-		}
-		if _, err = s.liveEventSchedule(ctx, tx, frozen); err != nil {
-			return liveAppliedEvent{}, err
-		}
-		return frozen, nil
-	}
-	if !errors.Is(e, pgx.ErrNoRows) {
-		return liveAppliedEvent{}, e
+		return *frozen, nil
 	}
 	if bound != nil {
 		bound.Event = event

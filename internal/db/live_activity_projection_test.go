@@ -148,8 +148,8 @@ func TestLiveActivityRecordingGapClock(t *testing.T) {
 		{"exclusive grace end", now.Add(-time.Minute), liveRecordingState{}, "recording_missing"},
 		{"positive before teaching", now.Add(-time.Minute), liveRecordingState{Status: "recording", PositiveAt: now.Add(-2 * time.Minute)}, "recording_missing"},
 		{"fresh positive", now.Add(-time.Minute), liveRecordingState{Status: "recording", PositiveAt: now.Add(-30 * time.Second)}, ""},
-		{"paused", now.Add(-time.Minute), liveRecordingState{Status: "paused", At: now.Add(-time.Second)}, "recording_interrupted"},
-		{"stopped", now.Add(-time.Minute), liveRecordingState{Status: "stopped", At: now.Add(-time.Second)}, "recording_interrupted"},
+		{"paused", now.Add(-time.Minute), liveRecordingState{LifecycleStatus: "paused", LifecycleAt: now.Add(-time.Second)}, "recording_interrupted"},
+		{"stopped", now.Add(-time.Minute), liveRecordingState{LifecycleStatus: "stopped", LifecycleAt: now.Add(-time.Second)}, "recording_interrupted"},
 		{"exact freshness", now.Add(-20 * time.Minute), liveRecordingState{Status: "recording", PositiveAt: now.Add(-15 * time.Minute)}, ""},
 		{"stale", now.Add(-20 * time.Minute), liveRecordingState{Status: "unknown", PositiveAt: now.Add(-15*time.Minute - time.Nanosecond)}, "recording_stale"},
 		{"completed does not prove continuity", now.Add(-20 * time.Minute), liveRecordingState{Status: "completed", At: now.Add(-time.Second), PositiveAt: now.Add(-16 * time.Minute)}, "recording_stale"},
@@ -160,6 +160,26 @@ func TestLiveActivityRecordingGapClock(t *testing.T) {
 				t.Fatalf("gap %q expected %q", code, tc.code)
 			}
 		})
+	}
+}
+
+func TestLiveActivityCompletionPreservesInterruption(t *testing.T) {
+	a, now, event := activityFixture()
+	boundary := activityBoundary(a, event.Event.OccurrenceID, "", "start", now.Add(-5*time.Minute))
+	events := []liveAppliedEvent{event}
+	for i, kind := range []string{"recording.started", "recording.stopped", "recording.completed"} {
+		next := event
+		next.Event.ReceiptID, next.Event.Event = uuid.NewString(), kind
+		next.Event.EventAt = now.Add(time.Duration(i-3) * time.Minute)
+		events = append(events, next)
+	}
+	recording := liveRecordingProjection(events, event.Event.OccurrenceID, now)
+	code, evidence, at := liveRecordingGap(boundary.Boundary, recording, now)
+	if code != "recording_interrupted" || evidence != events[2].Event.ReceiptID || !at.Equal(events[2].Event.EventAt) {
+		t.Fatal("file completion erased interruption", code, evidence, at)
+	}
+	if recording.Status != "completed" {
+		t.Fatal("file discovery status lost", recording.Status)
 	}
 }
 

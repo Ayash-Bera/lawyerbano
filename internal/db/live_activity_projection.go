@@ -216,6 +216,8 @@ type liveRecordingState struct {
 	Status, EvidenceID, PositiveID string
 	At                             time.Time
 	PositiveAt                     time.Time
+	LifecycleStatus, LifecycleID   string
+	LifecycleAt                    time.Time
 }
 
 func liveRecordingPositive(events []liveAppliedEvent, occurrence string, at time.Time) bool {
@@ -223,6 +225,9 @@ func liveRecordingPositive(events []liveAppliedEvent, occurrence string, at time
 	for _, a := range events {
 		e := a.Event
 		if e.OccurrenceID != occurrence || !e.EventAt.Equal(at) || !strings.HasPrefix(e.Event, "recording.") {
+			continue
+		}
+		if e.Event == "recording.completed" {
 			continue
 		}
 		if e.Event != "recording.started" && e.Event != "recording.resumed" {
@@ -249,6 +254,7 @@ func liveRecordingProjection(events []liveAppliedEvent, occurrence string, now t
 	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
 	for _, at := range times {
 		status, id := "", ""
+		lifecycle, lifecycleID := "", ""
 		for _, e := range byTime[at] {
 			next := strings.TrimPrefix(e.Event, "recording.")
 			if next == "started" || next == "resumed" {
@@ -262,11 +268,24 @@ func liveRecordingProjection(events []liveAppliedEvent, occurrence string, now t
 			if id == "" || e.ReceiptID < id {
 				id = e.ReceiptID
 			}
+			if next != "completed" {
+				if lifecycle == "" {
+					lifecycle = next
+				} else if lifecycle != next {
+					lifecycle = "unknown"
+				}
+				if lifecycleID == "" || e.ReceiptID < lifecycleID {
+					lifecycleID = e.ReceiptID
+				}
+			}
 		}
 		out.Status, out.At, out.EvidenceID = status, at, id
-		if status == "recording" {
+		if lifecycle != "" {
+			out.LifecycleStatus, out.LifecycleAt, out.LifecycleID = lifecycle, at, lifecycleID
+		}
+		if lifecycle == "recording" {
 			out.PositiveAt = at
-			out.PositiveID = id
+			out.PositiveID = lifecycleID
 		}
 	}
 	if out.Status == "recording" && now.Sub(out.PositiveAt) > 15*time.Minute {
@@ -276,8 +295,8 @@ func liveRecordingProjection(events []liveAppliedEvent, occurrence string, now t
 }
 
 func liveRecordingGap(boundary live.TeachingBoundary, recording liveRecordingState, now time.Time) (string, string, time.Time) {
-	if (recording.Status == "paused" || recording.Status == "stopped") && !recording.At.Before(boundary.OccurredAt) {
-		return "recording_interrupted", recording.EvidenceID, recording.At
+	if (recording.LifecycleStatus == "paused" || recording.LifecycleStatus == "stopped") && !recording.LifecycleAt.Before(boundary.OccurredAt) {
+		return "recording_interrupted", recording.LifecycleID, recording.LifecycleAt
 	}
 	if recording.PositiveAt.Before(boundary.OccurredAt) {
 		if !now.Before(boundary.OccurredAt.Add(time.Minute)) {
@@ -360,7 +379,11 @@ func (s *LiveStore) liveActivityDataAt(ctx context.Context, tx pgx.Tx, own strin
 			out.Teaching = append(out.Teaching, b)
 		} else {
 			var a liveRecordingAlert
-			if json.Unmarshal(data, &a) != nil || a.Incident.ID != o.ID || o.ID != liveRecordingAlertKey(a) {
+			if json.Unmarshal(data, &a) != nil || a.Incident.ID != o.ID {
+				return out, live.ErrRecovery
+			}
+			chain, frozen, err := liveRecordingChainAt(ctx, tx, a)
+			if err != nil || chain.ID != o.ID || !bytes.Equal(data, scheduleJSON(frozen)) {
 				return out, live.ErrRecovery
 			}
 			body, class, revision, occurrence = a, a.Incident.ClassID, a.Incident.ClassRevision, a.OccurrenceID

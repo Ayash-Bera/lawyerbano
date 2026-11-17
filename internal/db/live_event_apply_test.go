@@ -181,8 +181,13 @@ func TestDisposableLiveEventApplication(t *testing.T) {
 		object["participant"] = map[string]any{"participant_uuid": stage, "user_id": "opaque-connection", "user_name": "never-in-journal", "email": "private@example.test"}
 		next, _, _ := eventIngest(t, f.liveTestFixture, inbox, "meeting.participant_joined", start.Add(time.Minute), object)
 		f.journal.fail = stage
-		if err = service.Process(f.ctx, next); !errors.Is(err, checkout.ErrPending) {
-			t.Fatal("pending event", stage, err)
+		for range 2 {
+			if err = service.Process(f.ctx, next); !errors.Is(err, checkout.ErrPending) {
+				t.Fatal("pending event", stage, err)
+			}
+		}
+		if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.live_operations WHERE kind='webhook_apply' AND resource_id=$1", next).Scan(&count); err != nil || count != 1 {
+			t.Fatal("unresolved event forked", stage, count, err)
 		}
 		f.journal.fail = ""
 		if err = service.Process(f.ctx, next); err != nil {
@@ -543,6 +548,109 @@ func TestDisposableLiveEventInheritedDelivery(t *testing.T) {
 			if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.live_operations WHERE kind='webhook_apply' AND state='confirmed'").Scan(&count); err != nil || count != 1 {
 				t.Fatal("reapplied delivery", count, err)
 			}
+		})
+	}
+}
+
+func TestDisposableLiveEventCanonicalAbortRecovery(t *testing.T) {
+	for _, kind := range []string{"webhook_apply", "recording_alert"} {
+		t.Run(kind, func(t *testing.T) {
+			f, class, start := eventScheduleFixture(t)
+			inbox := eventInbox(t, f.liveTestFixture)
+			service := NewLiveEventService(f.store, inbox)
+			id, _, _ := eventIngest(t, f.liveTestFixture, inbox, "meeting.started", start, eventObject(start))
+			if err := service.Process(f.ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			resource := class
+			var apply func() error
+			if kind == "webhook_apply" {
+				at := start.Add(20 * time.Minute)
+				object := eventObject(start)
+				object["end_time"] = at.Format(time.RFC3339Nano)
+				id, _, _ = eventIngest(t, f.liveTestFixture, inbox, "meeting.ended", at, object)
+				resource = id
+				apply = func() error { return service.Process(f.ctx, id) }
+			} else {
+				key := uuid.NewString()
+				if _, err := f.store.ChangeTeaching(f.ctx, f.session, key, class, live.TeachingRequest{ExpectedRevision: 1, Action: "start", Reason: "Detect interrupted evidence work"}); err != nil {
+					t.Fatal(err)
+				}
+				eventBackdateTeaching(t, f, key, scheduleNow(t, f.liveTestFixture).Add(-20*time.Minute))
+				apply = func() error { return f.store.CheckRecording(f.ctx, class) }
+			}
+			f.journal.fail = "intent"
+			for range 2 {
+				if err := apply(); err != checkout.ErrPending {
+					t.Fatal("unresolved intent", err)
+				}
+			}
+			var originalID string
+			if err := f.owner.QueryRow(f.ctx, "SELECT id FROM app.live_operations WHERE kind=$1 AND resource_id=$2", kind, resource).Scan(&originalID); err != nil {
+				t.Fatal("prepared work forked", err)
+			}
+			scheduleAbort(t, f, originalID)
+			original, err := scanLive(f.owner.QueryRow(f.ctx, "SELECT "+liveColumns+" FROM app.live_operations WHERE id=$1", originalID))
+			if err != nil || original.State != "confirmed" || string(original.Result) != `{"error":"operation_aborted"}` {
+				t.Fatal("canonical abort", original, err)
+			}
+			f.journal.mu.Lock()
+			proof := f.journal.records[originalID+"applied"]
+			delete(f.journal.records, originalID+"applied")
+			f.journal.mu.Unlock()
+			if err = apply(); err != live.ErrRecovery {
+				t.Fatal("successor without predecessor proof", err)
+			}
+			var count int
+			if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.live_operations WHERE kind=$1 AND resource_id=$2", kind, resource).Scan(&count); err != nil || count != 1 {
+				t.Fatal("unproved predecessor forked", count, err)
+			}
+			f.journal.mu.Lock()
+			f.journal.records[originalID+"applied"] = proof
+			f.journal.mu.Unlock()
+			results := make(chan error, 2)
+			for range 2 {
+				go func() { results <- apply() }()
+			}
+			outcomes := []error{<-results, <-results}
+			for _, err = range outcomes {
+				if err != nil && err != live.ErrRecovery && err != checkout.ErrPending {
+					t.Fatal("concurrent successor", err)
+				}
+			}
+			for range 2 {
+				if err = apply(); err != nil {
+					t.Fatal("confirmed-abort successor", err)
+				}
+			}
+			var total, applied int
+			if err = f.owner.QueryRow(f.ctx, "SELECT count(*),count(*) FILTER(WHERE state='confirmed' AND result_body<>convert_to('{\"error\":\"operation_aborted\"}','UTF8')) FROM app.live_operations WHERE kind=$1 AND resource_id=$2", kind, resource).Scan(&total, &applied); err != nil || total != 2 || applied != 1 {
+				t.Fatal("successor multiplicity", total, applied, err)
+			}
+			old, err := scanLive(f.owner.QueryRow(f.ctx, "SELECT "+liveColumns+" FROM app.live_operations WHERE id=$1", originalID))
+			if err != nil || !bytes.Equal(old.Intent, original.Intent) || !bytes.Equal(liveReceipt(old), liveReceipt(original)) || old.State != original.State {
+				t.Fatal("abort changed", err)
+			}
+			activity, _, err := eventActivity(t, f, class)
+			if err != nil || kind == "webhook_apply" && activity.TeachingState != "ended" || kind == "recording_alert" && (len(activity.Incidents) != 1 || activity.Incidents[0].Code != "recording_missing") {
+				t.Fatal("recovered evidence projection", activity, err)
+			}
+			if kind == "recording_alert" {
+				var in liveIntent
+				var first liveRecordingAlert
+				if json.Unmarshal(original.Intent, &in) != nil || json.Unmarshal(in.Request, &first) != nil || !activity.Incidents[0].OccurredAt.Equal(first.Incident.OccurredAt) {
+					t.Fatal("successor changed detection time")
+				}
+			}
+			f.journal.mu.Lock()
+			delete(f.journal.records, originalID+"applied")
+			f.journal.mu.Unlock()
+			if _, _, err = eventActivity(t, f, class); err != live.ErrRecovery {
+				t.Fatal("projection without predecessor proof", err)
+			}
+			f.journal.mu.Lock()
+			f.journal.records[originalID+"applied"] = proof
+			f.journal.mu.Unlock()
 		})
 	}
 }
