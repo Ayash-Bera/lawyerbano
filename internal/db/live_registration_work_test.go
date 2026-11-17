@@ -1,10 +1,11 @@
 package db
 
 import (
-	"github.com/Ayash-Bera/lawyerbano/internal/live"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ayash-Bera/lawyerbano/internal/live"
 )
 
 func TestLiveRegistrationResultBoundary(t *testing.T) {
@@ -18,6 +19,11 @@ func TestLiveRegistrationResultBoundary(t *testing.T) {
 	}{
 		{"pending", w, live.RegistrationResult{Outcome: "pending", RegistrantID: "reg-one", Email: w.Email, Status: "pending", ObservedAt: now}, true},
 		{"approved", w, live.RegistrationResult{Outcome: "approved", RegistrantID: "reg-one", Email: w.Email, Status: "approved", ObservedAt: now}, true},
+		{"create_denied", w, live.RegistrationResult{Outcome: "canceled", RegistrantID: "reg-one", Email: w.Email, Status: "denied", ObservedAt: now}, true},
+		{"create_reconcile_denied", live.RegistrationWork{Action: "create", Email: w.Email, Reconciliation: true}, live.RegistrationResult{Outcome: "canceled", RegistrantID: "reg-one", Email: w.Email, Status: "denied", ObservedAt: now}, true},
+		{"cancel_denied", live.RegistrationWork{Action: "cancel", Email: w.Email, RegistrantID: "reg-one"}, live.RegistrationResult{Outcome: "canceled", RegistrantID: "reg-one", Email: w.Email, Status: "denied", ObservedAt: now}, true},
+		{"cancel_absent", live.RegistrationWork{Action: "cancel", Email: w.Email, RegistrantID: "reg-one"}, live.RegistrationResult{Outcome: "canceled", RegistrantID: "reg-one", Email: w.Email, Status: "absent", ObservedAt: now}, true},
+		{"approve_denied", live.RegistrationWork{Action: "approve", Email: w.Email, RegistrantID: "reg-one"}, live.RegistrationResult{Outcome: "canceled", RegistrantID: "reg-one", Email: w.Email, Status: "denied", ObservedAt: now}, false},
 		{"uncertain", w, live.RegistrationResult{Outcome: "unknown", ReasonCode: "provider_uncertain", ObservedAt: now}, true},
 		{"held", w, live.RegistrationResult{Outcome: "held", ReasonCode: "binding_conflict", ObservedAt: now}, true},
 		{"unknown_identity", w, live.RegistrationResult{Outcome: "unknown", ReasonCode: "provider_uncertain", RegistrantID: "reg-one", ObservedAt: now}, false},

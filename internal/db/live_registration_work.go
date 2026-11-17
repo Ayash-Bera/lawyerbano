@@ -44,7 +44,7 @@ func validateRegistrationResult(w live.RegistrationWork, r live.RegistrationResu
 			return nil
 		}
 	case "canceled":
-		if w.Action == "cancel" && (r.Status == "denied" || r.Status == "absent") {
+		if (w.Action == "create" || w.Action == "cancel") && r.Status == "denied" || w.Action == "cancel" && r.Status == "absent" {
 			return nil
 		}
 	}

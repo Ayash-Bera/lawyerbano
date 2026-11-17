@@ -316,11 +316,20 @@ func (s *LiveStore) PrepareRegistration(ctx context.Context, permit string) (str
 			}
 			n.change.Action = h.Request.Work.Action
 		} else if !found {
+			resultAborted, e := registrationResultAborted(ctx, tx, h.Request)
+			if e != nil {
+				return n, e
+			}
 			aborted, e := registrationDispatchAborted(ctx, tx, h.Request)
 			if e != nil {
 				return n, e
 			}
-			if aborted {
+			if resultAborted {
+				if h.Request.PermitID == permit {
+					return n, live.ErrUnavailable
+				}
+				n.change.Action = "reconcile"
+			} else if aborted {
 				if h.Request.PermitID == permit {
 					return n, live.ErrUnavailable
 				}

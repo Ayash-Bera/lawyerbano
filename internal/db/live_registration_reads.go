@@ -208,6 +208,26 @@ func registrationSession(ctx context.Context, tx pgx.Tx, id string) (identity.Se
 	return s, err
 }
 
+func registrationResultAborted(ctx context.Context, tx pgx.Tx, r registrationRequest) (bool, error) {
+	_, found, err := registrationResultAt(ctx, tx, r, "")
+	if err != nil || found {
+		return false, err
+	}
+	var id string
+	err = tx.QueryRow(ctx, "SELECT operation_id FROM app.live_registration_result_heads WHERE request_id=$1", r.Work.OperationID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	o, authority, err := scheduleOperation(ctx, tx, id, "registration_result", "registration", r.Work.OperationID, nil)
+	if err != nil || authority != r.Work.Authority || o.State != "confirmed" {
+		return false, live.ErrRecovery
+	}
+	return scheduleRejected(o), nil
+}
+
 func (s *LiveStore) registrationStaffAt(ctx context.Context, tx pgx.Tx, session identity.Session, r registrationRequest, p learningProof) (liveAccessFacts, error) {
 	var out liveAccessFacts
 	epoch, stamp, err := s.payments.lock(ctx, tx)

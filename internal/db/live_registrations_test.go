@@ -340,6 +340,54 @@ func TestDisposableLiveRegistrationUncertainty(t *testing.T) {
 		t.Fatal("one provider permission", count, err)
 	}
 }
+
+func TestDisposableLiveRegistrationDeniedObservation(t *testing.T) {
+	for _, reconcile := range []bool{false, true} {
+		t.Run(map[bool]string{false: "create", true: "reconcile_create"}[reconcile], func(t *testing.T) {
+			f := newRegistrationFixture(t)
+			id, w := f.createRegistration(t)
+			if _, won, err := f.store.ClaimRegistrationDispatch(f.ctx, id); err != nil || !won {
+				t.Fatal(won, err)
+			}
+			if reconcile {
+				if err := f.store.RecordRegistrationResult(f.ctx, id, live.RegistrationResult{Outcome: "unknown", ReasonCode: "provider_uncertain", ObservedAt: time.Now().UTC()}); err != nil {
+					t.Fatal(err)
+				}
+				next := uuid.NewString()
+				if _, err := f.store.ChangeRegistration(f.ctx, f.session, next, f.class, db.RegistrationChange{ExpectedRevision: 1, Action: "reconcile", OriginalRequestID: id}); err != nil {
+					t.Fatal(err)
+				}
+				if current, won, err := f.store.ClaimRegistrationDispatch(f.ctx, next); err != nil || won || !current.Reconciliation || current.MutationOperationID != id {
+					t.Fatal("read-only denied lookup", won, err)
+				}
+				id = next
+			}
+			denied := live.RegistrationResult{Outcome: "canceled", RegistrantID: "reg-denied", Email: w.Email, Status: "denied", ObservedAt: time.Now().UTC()}
+			if err := f.store.RecordRegistrationResult(f.ctx, id, denied); err != nil {
+				t.Fatal("retain terminal provider denial", err)
+			}
+			if err := f.store.RecordRegistrationResult(f.ctx, id, denied); err != nil {
+				t.Fatal("exact denied result replay", err)
+			}
+			changed := denied
+			changed.Outcome, changed.Status = "approved", "approved"
+			if err := f.store.RecordRegistrationResult(f.ctx, id, changed); err == nil {
+				t.Fatal("denied result overwritten")
+			}
+			permit := uuid.NewString()
+			if _, err := f.store.IssuePermit(f.ctx, f.session, permit, f.class, live.PermitRequest{ExpectedRevision: 1, Purpose: "join"}); err != nil {
+				t.Fatal(err)
+			}
+			if work, err := f.store.ConsumePermit(f.ctx, f.session, permit); !errors.Is(err, live.ErrRegistrationPending) || work.PermitID != "" {
+				t.Fatal("denial created an approved mapping", err)
+			}
+			var permissions, consumptions int
+			if err := f.owner.QueryRow(f.ctx, "SELECT (SELECT count(*) FROM app.live_registration_dispatches),(SELECT count(*) FROM app.live_permit_consumptions)").Scan(&permissions, &consumptions); err != nil || permissions != 1 || consumptions != 0 {
+				t.Fatal("denial granted access or mutation", permissions, consumptions, err)
+			}
+		})
+	}
+}
 func TestDisposableLiveRegistrationDispatchRecovery(t *testing.T) {
 	for _, stage := range []string{"intent", "applied"} {
 		t.Run(stage, func(t *testing.T) {
@@ -765,6 +813,141 @@ func TestDisposableLiveRegistrationPrepareAbort(t *testing.T) {
 	w, won, err := f.store.ClaimRegistrationDispatch(f.ctx, next)
 	if err != nil || !won || w.MutationOperationID != original.MutationOperationID {
 		t.Fatal("prepared successor permission", won, err)
+	}
+}
+
+func (f registrationFixture) expirePermit(t *testing.T, id string) {
+	t.Helper()
+	var issued, expires, now time.Time
+	var body, intent, result, oldHash []byte
+	var epoch int64
+	if err := f.owner.QueryRow(f.ctx, "SELECT p.issued_at,p.expires_at,p.body,o.intent_body,o.result_body,o.request_hash,o.epoch,clock_timestamp() FROM app.live_permit_requests p JOIN app.live_operations o ON o.id=p.operation_id WHERE p.operation_id=$1", id).Scan(&issued, &expires, &body, &intent, &result, &oldHash, &epoch, &now); err != nil {
+		t.Fatal(err)
+	}
+	priorIssued, priorExpires := now.Add(-61*time.Second), now.Add(-time.Second)
+	replace := func(raw []byte) []byte {
+		raw = bytes.ReplaceAll(raw, []byte(expires.UTC().Format(time.RFC3339Nano)), []byte(priorExpires.UTC().Format(time.RFC3339Nano)))
+		return bytes.ReplaceAll(raw, []byte(issued.UTC().Format(time.RFC3339Nano)), []byte(priorIssued.UTC().Format(time.RFC3339Nano)))
+	}
+	body, intent, result = replace(body), replace(intent), replace(result)
+	digest := sha256.Sum256(append([]byte("permit_issue|"+f.session.Account.ID+"|permit|"+id+"|"), body...))
+	intent = bytes.ReplaceAll(intent, []byte(hex.EncodeToString(oldHash)), []byte(hex.EncodeToString(digest[:])))
+	intentHash := sha256.Sum256(intent)
+	receipt, err := json.Marshal(struct {
+		Epoch  int64           `json:"epoch"`
+		Hash   string          `json:"intent_sha256"`
+		Result json.RawMessage `json:"result"`
+	}{epoch, hex.EncodeToString(intentHash[:]), result})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(f.ctx)
+	for _, table := range []string{"live_permit_requests", "live_operations"} {
+		if _, err = tx.Exec(f.ctx, "ALTER TABLE app."+table+" DISABLE TRIGGER USER"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = tx.Exec(f.ctx, "UPDATE app.live_permit_requests SET issued_at=$2,expires_at=$3,body=$4 WHERE operation_id=$1", id, priorIssued, priorExpires, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(f.ctx, "UPDATE app.live_operations SET request_hash=$2,intent_body=$3,result_body=$4 WHERE id=$1", id, digest[:], intent, result); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"live_permit_requests", "live_operations"} {
+		if _, err = tx.Exec(f.ctx, "ALTER TABLE app."+table+" ENABLE TRIGGER USER"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = tx.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Matching synthetic historical receipts avoid a real minute-long fixture wait.
+	f.journal.records[id+"intent"], f.journal.records[id+"applied"] = string(intent), string(receipt)
+	if err = f.store.CheckHistory(f.ctx); err != nil {
+		t.Fatal("historical permit evidence", err)
+	}
+}
+
+func TestDisposableLiveRegistrationResultAbortPreparation(t *testing.T) {
+	f := newRegistrationFixture(t)
+	permit := uuid.NewString()
+	if _, err := f.store.IssuePermit(f.ctx, f.session, permit, f.class, live.PermitRequest{ExpectedRevision: 1, Purpose: "join"}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.store.PrepareRegistration(f.ctx, permit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, won, err := f.store.ClaimRegistrationDispatch(f.ctx, id)
+	if err != nil || !won {
+		t.Fatal(won, err)
+	}
+	f.journal.failStage = "intent"
+	result := live.RegistrationResult{Outcome: "approved", RegistrantID: "reg-aborted-result", Email: w.Email, Status: "approved", ObservedAt: time.Now().UTC()}
+	if err = f.store.RecordRegistrationResult(f.ctx, id, result); !errors.Is(err, checkout.ErrPending) {
+		t.Fatal(err)
+	}
+	f.journal.failStage = ""
+	if next, err := f.store.PrepareRegistration(f.ctx, permit); err == nil || next != "" {
+		t.Fatal("unresolved result replaced", next, err)
+	}
+	var aborted string
+	if err = f.owner.QueryRow(f.ctx, "SELECT operation_id FROM app.live_registration_result_heads WHERE request_id=$1", id).Scan(&aborted); err != nil {
+		t.Fatal(err)
+	}
+	f.abortRegistrationOperation(t, aborted)
+	if next, err := f.store.PrepareRegistration(f.ctx, permit); err == nil || next != "" {
+		t.Error("same permit reused aborted result request", next, err)
+	}
+	f.expirePermit(t, permit)
+	freshPermit := uuid.NewString()
+	if _, err = f.store.IssuePermit(f.ctx, f.session, freshPermit, f.class, live.PermitRequest{ExpectedRevision: 1, Purpose: "join"}); err != nil {
+		t.Fatal(err)
+	}
+	next, err := f.store.PrepareRegistration(f.ctx, freshPermit)
+	if err != nil || next == "" || next == id {
+		t.Fatal("fresh same-session permit needs a result successor", next, err)
+	}
+	current, won, err := f.store.ClaimRegistrationDispatch(f.ctx, next)
+	if err != nil || won || !current.Reconciliation || current.MutationOperationID != w.MutationOperationID {
+		t.Fatal("read-only result successor", won, err)
+	}
+	result.ObservedAt = time.Now().UTC()
+	if err = f.store.RecordRegistrationResult(f.ctx, next, result); err != nil {
+		t.Fatal("successor readback", err)
+	}
+	var head string
+	var permissions int
+	if err = f.owner.QueryRow(f.ctx, "SELECT operation_id,(SELECT count(*) FROM app.live_registration_dispatches) FROM app.live_registration_result_heads WHERE request_id=$1", id).Scan(&head, &permissions); err != nil || head != aborted || permissions != 1 {
+		t.Fatal("immutable abort and single dispatch", head, permissions, err)
+	}
+}
+
+func TestDisposableLiveRegistrationUnresolvedResult(t *testing.T) {
+	for _, stage := range []string{"intent", "applied"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newRegistrationFixture(t)
+			id, w := f.createRegistration(t)
+			if _, won, err := f.store.ClaimRegistrationDispatch(f.ctx, id); err != nil || !won {
+				t.Fatal(won, err)
+			}
+			f.journal.failStage = stage
+			result := live.RegistrationResult{Outcome: "approved", RegistrantID: "reg-unresolved", Email: w.Email, Status: "approved", ObservedAt: time.Now().UTC()}
+			if err := f.store.RecordRegistrationResult(f.ctx, id, result); !errors.Is(err, checkout.ErrPending) {
+				t.Fatal(err)
+			}
+			if _, err := f.store.ChangeRegistration(f.ctx, f.session, uuid.NewString(), f.class, db.RegistrationChange{ExpectedRevision: 1, Action: "reconcile", OriginalRequestID: id}); err == nil {
+				t.Fatal("unresolved result replaced")
+			}
+			f.journal.failStage = ""
+			if err := f.store.RecordRegistrationResult(f.ctx, id, result); err != nil {
+				t.Fatal("exact unresolved result recovery", err)
+			}
+		})
 	}
 }
 
