@@ -39,6 +39,186 @@ function reply(data: unknown, status = 200) {
 }
 afterEach(() => vi.unstubAllGlobals());
 
+async function workflowSession() {
+  let clock = now;
+  let current = me(13);
+  current.session.expires_at = stamp(15);
+  const paths: string[] = [];
+  vi.stubGlobal("fetch", async (url: URL) => {
+    paths.push(url.pathname);
+    if (url.pathname === "/auth/activity") {
+      current.session.idle_expires_at = new Date(
+        clock + 30 * 60_000,
+      ).toISOString();
+      return reply({ idle_expires_at: current.session.idle_expires_at });
+    }
+    if (url.pathname === "/auth/refresh") {
+      current.session.expires_at = new Date(clock + 15 * 60_000).toISOString();
+      current.session.refresh_after = new Date(
+        clock + 13 * 60_000,
+      ).toISOString();
+    }
+    return reply(current);
+  });
+  const controller = createSessionController({
+    client: createApiClient("http://localhost:8080"),
+    now: () => clock,
+  });
+  await controller.bootstrap();
+  const binding = () => ({
+    account_id: current.account.id,
+    role: current.account.role as "student",
+    revision: current.account.revision,
+    instance: {},
+  });
+  return {
+    controller,
+    paths,
+    binding,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+    change: (value: typeof current) => {
+      current = value;
+    },
+  };
+}
+
+it.each([true, false])(
+  "keeps a qualified live workflow active for two hours with visible=%s",
+  async (visible) => {
+    const h = await workflowSession();
+    if (!visible) {
+      const instructor = me(13);
+      instructor.account.role = "instructor";
+      instructor.session.expires_at = stamp(15);
+      h.change(instructor);
+      await h.controller.bootstrap();
+    }
+    const workflow = h.controller.beginWorkflow(h.binding());
+    for (let step = 0; step < 480; step++) {
+      await workflow.signal(visible ? "interaction" : "media");
+      await h.controller.tick(visible);
+      h.advance(15_000);
+    }
+    expect(h.controller.getSnapshot().status).toBe("authenticated");
+    expect(h.paths.filter((path) => path === "/auth/activity")).toHaveLength(
+      120,
+    );
+    expect(
+      h.paths.filter((path) => path === "/auth/refresh").length,
+    ).toBeGreaterThan(8);
+  },
+);
+
+it("does not renew from a joined flag, expired lease, disposed handle or previous frame", async () => {
+  const h = await workflowSession();
+  const old = h.controller.beginWorkflow(h.binding());
+  const current = h.controller.beginWorkflow(h.binding());
+  await old.signal("media");
+  expect(h.paths).toEqual(["/v1/me"]);
+  await current.signal("media");
+  h.advance(13 * 60_000);
+  await h.controller.tick(false);
+  expect(h.paths).not.toContain("/auth/refresh");
+  current.dispose();
+  await current.signal("media");
+  await h.controller.tick(true);
+  expect(h.paths).not.toContain("/auth/refresh");
+  h.advance(2 * 60_000);
+  await h.controller.tick(false);
+  expect(h.controller.getSnapshot().status).toBe("reauthentication_required");
+});
+
+it.each(["id", "role", "revision"] as const)(
+  "revokes a live activity handle after account %s changes",
+  async (field) => {
+    const h = await workflowSession();
+    const old = h.controller.beginWorkflow(h.binding());
+    const changed = me(13);
+    changed.session.expires_at = stamp(15);
+    if (field === "revision") changed.account.revision++;
+    else changed.account[field] = field === "id" ? "account-2" : "instructor";
+    h.change(changed);
+    await h.controller.bootstrap();
+    await old.signal("media");
+    expect(h.paths).not.toContain("/auth/activity");
+  },
+);
+
+it("does not let live workflow evidence bypass the absolute session deadline", async () => {
+  const h = await workflowSession();
+  const current = me(13);
+  current.session.expires_at = stamp(15);
+  current.session.absolute_expires_at = stamp(1);
+  h.change(current);
+  await h.controller.bootstrap();
+  const workflow = h.controller.beginWorkflow(h.binding());
+  await workflow.signal("media");
+  h.advance(60_000);
+  await workflow.signal("media");
+  expect(h.paths.filter((path) => path === "/auth/activity")).toHaveLength(1);
+  expect(h.controller.getSnapshot().status).toBe("reauthentication_required");
+});
+
+it("allows an unfocused tick to renew only during the current workflow lease", async () => {
+  const h = await workflowSession();
+  const workflow = h.controller.beginWorkflow(h.binding());
+  h.advance(13 * 60_000 - 5000);
+  await workflow.signal("media");
+  expect(h.paths).not.toContain("/auth/refresh");
+  h.advance(5000);
+  await h.controller.tick(false);
+  expect(h.paths.filter((path) => path === "/auth/refresh")).toHaveLength(1);
+  workflow.dispose();
+  h.advance(13 * 60_000);
+  await h.controller.tick(false);
+  expect(h.paths.filter((path) => path === "/auth/refresh")).toHaveLength(1);
+});
+
+it("fences disposed workflow activity across the asynchronous ready handoff", async () => {
+  const h = await workflowSession();
+  const workflow = h.controller.beginWorkflow(h.binding());
+  const signal = workflow.signal("media");
+  workflow.dispose();
+  await signal;
+  expect(h.paths).not.toContain("/auth/activity");
+});
+
+it("rejects a wrong binding and cannot revive the same disposed frame instance", async () => {
+  const h = await workflowSession();
+  const wrong = h.controller.beginWorkflow({ ...h.binding(), revision: 99 });
+  await wrong.signal("media");
+  const binding = h.binding();
+  h.controller.beginWorkflow(binding).dispose();
+  await h.controller.beginWorkflow(binding).signal("media");
+  expect(h.paths).not.toContain("/auth/activity");
+});
+
+it("expires workflow renewal permission at 45 seconds and never derives activity from polling", async () => {
+  const h = await workflowSession();
+  const handle = h.controller.beginWorkflow(h.binding());
+  h.advance(13 * 60_000 - 45_000);
+  await handle.signal("media");
+  h.advance(45_000);
+  await h.controller.bootstrap();
+  await h.controller.tick(false);
+  expect(h.paths.filter((path) => path === "/auth/activity")).toHaveLength(1);
+  expect(h.paths).not.toContain("/auth/refresh");
+});
+
+it("revokes the workflow lease after an activity failure without retrying the mutation", async () => {
+  const h = await workflowSession();
+  const handle = h.controller.beginWorkflow(h.binding());
+  const fetcher = vi.fn(async () =>
+    reply({ code: "identity_unavailable", message: "Unavailable" }, 503),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  await handle.signal("media");
+  await handle.signal("media");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
 it("bootstraps once with credentials and no-store, sharing the resulting session", async () => {
   const requests: RequestInit[] = [];
   vi.stubGlobal("fetch", async (_url: unknown, init: RequestInit) => {

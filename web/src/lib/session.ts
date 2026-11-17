@@ -5,11 +5,20 @@ export type SessionSnapshot =
   | { status: "authenticated"; me: Me }
   | {
       status:
-        "loading" | "signed_out" | "signing_out" | "reauthentication_required";
+        | "loading"
+        | "signed_out"
+        | "signing_out"
+        | "reauthentication_required";
     }
   | { status: "unavailable"; code: string };
 const initial: SessionSnapshot = { status: "loading" };
 type Lock = <T>(work: () => Promise<T>) => Promise<T>;
+type WorkflowBinding = {
+  account_id: string;
+  role: Me["account"]["role"];
+  revision: number;
+  instance: object;
+};
 const browserLock: Lock = async (work) =>
   typeof navigator !== "undefined" && navigator.locks
     ? navigator.locks.request(
@@ -37,8 +46,23 @@ export function createSessionController({
   let ending: Promise<void> | undefined;
   let lastActivity = -Infinity;
   let lastSentActivity = -Infinity;
+  let workflow:
+    | { binding: WorkflowBinding; epoch: number; until: number }
+    | undefined;
+  const workflowInstances = new WeakSet<object>();
   const listeners = new Set<() => void>();
   function set(next: SessionSnapshot) {
+    if (
+      next.status !== "authenticated" ||
+      (snapshot.status === "authenticated" &&
+        (snapshot.me.account.id !== next.me.account.id ||
+          snapshot.me.account.role !== next.me.account.role ||
+          snapshot.me.account.revision !== next.me.account.revision))
+    ) {
+      workflow = undefined;
+      lastActivity = -Infinity;
+      lastSentActivity = -Infinity;
+    }
     snapshot = next;
     listeners.forEach((listener) => listener());
   }
@@ -191,14 +215,18 @@ export function createSessionController({
       throw error;
     }
   }
-  function activity() {
+  function recordActivity(valid = () => true, onError = () => {}) {
     if (snapshot.status !== "authenticated") return Promise.resolve();
-    lastActivity = now();
+    if (!valid()) return Promise.resolve();
     if (active) return active;
     if (now() - lastSentActivity < 60_000) return Promise.resolve();
     active = (async () => {
       try {
-        const result = await request((csrf) => client.activity(csrf));
+        const result = await request((csrf) => {
+          if (!valid()) throw new Error("Activity ended");
+          return client.activity(csrf);
+        });
+        if (!valid()) return;
         lastSentActivity = now();
         if (snapshot.status === "authenticated")
           set({
@@ -212,12 +240,43 @@ export function createSessionController({
             },
           });
       } catch {
-        /* The shared request path clears invalid authentication. */
+        onError();
       }
     })().finally(() => {
       active = undefined;
     });
     return active;
+  }
+  function activity() {
+    if (snapshot.status !== "authenticated") return Promise.resolve();
+    lastActivity = now();
+    return recordActivity();
+  }
+  function beginWorkflow(binding: WorkflowBinding) {
+    const owner = { binding: { ...binding }, epoch, until: -Infinity };
+    const matches = () =>
+      snapshot.status === "authenticated" &&
+      owner.epoch === epoch &&
+      snapshot.me.account.id === owner.binding.account_id &&
+      snapshot.me.account.role === owner.binding.role &&
+      snapshot.me.account.revision === owner.binding.revision;
+    if (matches() && !workflowInstances.has(binding.instance)) {
+      workflowInstances.add(binding.instance);
+      workflow = owner;
+    }
+    const valid = () => workflow === owner && matches();
+    const dispose = () => {
+      if (workflow === owner) workflow = undefined;
+    };
+    return {
+      dispose,
+      signal(reason: "interaction" | "media") {
+        if (!valid() || (reason !== "interaction" && reason !== "media"))
+          return Promise.resolve();
+        owner.until = now() + 45_000;
+        return recordActivity(valid, dispose);
+      },
+    };
   }
   async function tick(visible: boolean) {
     if (snapshot.status !== "authenticated") return;
@@ -227,8 +286,8 @@ export function createSessionController({
       return;
     }
     if (
-      visible &&
-      now() - lastActivity < 60_000 &&
+      ((visible && now() - lastActivity < 60_000) ||
+        (workflow?.epoch === epoch && workflow.until > now())) &&
       Date.parse(snapshot.me.session.refresh_after) <= now()
     )
       await refresh();
@@ -280,6 +339,7 @@ export function createSessionController({
     bootstrap,
     refresh,
     activity,
+    beginWorkflow,
     tick,
     logout,
     request,

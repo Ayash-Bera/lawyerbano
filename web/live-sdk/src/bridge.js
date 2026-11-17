@@ -29,12 +29,61 @@ const commandSchema = z.discriminatedUnion("type", [
 ]);
 const connectSchema = z.strictObject({ version: z.literal(1), type: z.literal("connect"), nonce: nonceSchema });
 const telemetrySchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("workflow"), reason: z.enum(["interaction", "media"]) }),
+  z.strictObject({ type: z.literal("error"), code: z.literal("invalid_state") }),
   z.strictObject({ type: z.literal("recording"), state: z.enum(["recording", "paused", "stopped", "unknown"]) }),
   z.strictObject({ type: z.literal("participant"), user_id: positive,
     participant_uuid: text(512).nullable(), connected: z.boolean() }),
 ]);
 
 export const sdkSucceeded = (result) => result === "";
+
+export function createWorkflowMonitor({ emit, now = () => performance.now(), wallNow = Date.now,
+  visible = () => document.visibilityState === "visible" }) {
+  let joined = false, disposed = false, lastEmission = -Infinity;
+  const streams = new Map();
+  const seen = new WeakSet();
+  const reset = () => { joined = false; streams.clear(); };
+  function signal(reason) {
+    if (!joined || disposed || now() - lastEmission < 15000) return;
+    lastEmission = now();
+    emit({ type: "workflow", reason });
+  }
+  return {
+    start() { if (!disposed) joined = true; },
+    stop: reset,
+    dispose() { disposed = true; reset(); },
+    input(event) { if (event.isTrusted === true && visible()) signal("interaction"); },
+    sample(view, kind, value) {
+      if (!joined || disposed || !["audio", "video", "share"].includes(kind) || !value || typeof value !== "object") return;
+      let data;
+      if (view === "component") {
+        if (value.type !== ({ audio: "AUDIO_QOS_DATA", video: "VIDEO_QOS_DATA", share: "VIDEOSHARE_QOS_DATA" })[kind]) return;
+        data = value.data;
+      } else if (view === "client") {
+        const action = kind === "share" ? value : value.data;
+        data = action?.payload;
+        const direction = data?.encoding === true ? "ENCODING" : "DECODING";
+        if (action?.type !== `${kind.toUpperCase()}_DATA_${direction}${kind === "share" ? " " : ""}`) return;
+      } else return;
+      if (!data || typeof data !== "object" || typeof data.encoding !== "boolean") return;
+      const key = `${kind}:${data.encoding}`;
+      const previous = streams.get(key);
+      streams.delete(key);
+      if (seen.has(data)) return;
+      seen.add(data);
+      const positive = (n) => typeof n === "number" && Number.isFinite(n) && n > 0;
+      const rate = data.bitrate ?? data.rate;
+      if (kind === "audio" ? !positive(rate) :
+        !positive(data.fps) || !positive(data.width) || !positive(data.height) || (rate !== undefined && !positive(rate))) return;
+      if (view === "client" && (!Number.isFinite(data.timestamp) || data.timestamp > wallNow() ||
+        wallNow() - data.timestamp > 5000 || (previous && data.timestamp <= previous.timestamp))) return;
+      const at = now();
+      streams.set(key, { at, timestamp: data.timestamp });
+      if (previous && at - previous.at >= 250 && at - previous.at <= 5000) signal("media");
+    },
+  };
+}
 
 export function installSDKStorage(win) {
   let active = true;
@@ -103,6 +152,7 @@ export function attachBridge({ window: win, adapter, now = Date.now }) {
   let role;
   let expelling = false;
   let disposal;
+  let lastWorkflow = -Infinity;
 
   function emit(event) {
     if (!port || state === "closed") return;
@@ -113,7 +163,12 @@ export function attachBridge({ window: win, adapter, now = Date.now }) {
   function telemetry(value) {
     if (state !== "joining" && state !== "joined") return;
     const parsed = telemetrySchema.safeParse(value);
-    if (parsed.success) emit(parsed.data);
+    if (!parsed.success) return;
+    if (parsed.data.type === "workflow") {
+      if (state !== "joined" || now() - lastWorkflow < 15000) return;
+      lastWorkflow = now();
+    }
+    emit(parsed.data);
   }
 
   function dispose() {

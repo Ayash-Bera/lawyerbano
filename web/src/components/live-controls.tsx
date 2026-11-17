@@ -90,6 +90,7 @@ export function useLiveActions(
     resource_kind: LiveOperation["resource_kind"];
     resource_id?: string;
     kind?: LiveOperation["kind"];
+    replacement_id?: string;
   },
 ) {
   const { controller, current, assertCurrent } = useLiveIdentity();
@@ -127,7 +128,10 @@ export function useLiveActions(
   }
   async function adopt(result: LiveOperation) {
     assertCurrent();
-    const id = expectedId.current ?? binding?.resource_id;
+    const replacement = result.operation_id === binding?.replacement_id;
+    const id =
+      expectedId.current ??
+      (replacement ? binding?.replacement_id : binding?.resource_id);
     if (
       (binding &&
         result.resource_kind !== null &&
@@ -136,6 +140,8 @@ export function useLiveActions(
     )
       throw new ApiError("invalid_response");
     if (binding?.kind && binding.kind !== result.kind)
+      throw new ApiError("invalid_response");
+    if (replacement && result.kind !== "schedule_change")
       throw new ApiError("invalid_response");
     setReceipt(result);
     if (result.status === "pending") {
@@ -373,6 +379,11 @@ const baseEvent = {
 const frameEvent = z.discriminatedUnion("type", [
   z.strictObject({
     ...baseEvent,
+    type: z.literal("workflow"),
+    reason: z.enum(["interaction", "media"]),
+  }),
+  z.strictObject({
+    ...baseEvent,
     type: z.literal("initialized"),
     view: z.enum(["component", "client"]),
   }),
@@ -577,6 +588,10 @@ export function createLiveFrame(
       clearTimeout(timer);
       pending.resolve(value.acknowledged);
       pending = undefined;
+      return;
+    }
+    if (value.type === "workflow") {
+      if (state === "joined") telemetry(value);
       return;
     }
     if (state === "joining" || state === "joined") telemetry(value);

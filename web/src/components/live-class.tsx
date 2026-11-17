@@ -70,7 +70,11 @@ function ClassDetail({ id, space }: { id: string; space: LiveSpace }) {
       (query.data?.operation_status === "pending"
         ? (query.data.last_operation_id ?? undefined)
         : undefined),
-    { resource_kind: "class", resource_id: id },
+    {
+      resource_kind: "class",
+      resource_id: id,
+      replacement_id: query.data?.replacement_id ?? undefined,
+    },
   );
   return (
     <div className="space-y-6">
@@ -223,6 +227,13 @@ export function LiveConnection({
     lock = useRef(false),
     generation = useRef(0);
   const notifyFrame = useRef(onFrame);
+  const workflow = useRef<ReturnType<typeof controller.beginWorkflow> | null>(
+    null,
+  );
+  function stopWorkflow() {
+    workflow.current?.dispose();
+    workflow.current = null;
+  }
   useEffect(() => {
     notifyFrame.current = onFrame;
   }, [onFrame]);
@@ -249,6 +260,7 @@ export function LiveConnection({
   useEffect(
     () => () => {
       generation.current++;
+      stopWorkflow();
       frame.current?.dispose();
       frame.current = null;
       notifyFrame.current(null);
@@ -262,6 +274,7 @@ export function LiveConnection({
         (!row.allowed_actions.join && !row.allowed_actions.start))
     ) {
       generation.current++;
+      stopWorkflow();
       frame.current?.dispose();
       frame.current = null;
       notifyFrame.current(null);
@@ -305,7 +318,10 @@ export function LiveConnection({
         )
           return;
         if (event.type === "recording") setTelemetry(event.state);
+        if (event.type === "workflow" && next.matches(row.id, row.revision))
+          void workflow.current?.signal(event.reason);
         if (event.type === "left" || event.type === "error") {
+          stopWorkflow();
           notifyFrame.current(null);
           setPhase("spent");
         }
@@ -340,6 +356,7 @@ export function LiveConnection({
       if (replace) {
         await fresh(purpose, version);
         valid(version);
+        stopWorkflow();
         frame.current?.dispose();
         frame.current = null;
         notifyFrame.current(null);
@@ -369,6 +386,7 @@ export function LiveConnection({
       if (current() && version === generation.current) {
         setError(failure);
         setPhase(original.current ? "uncertain" : "idle");
+        stopWorkflow();
         frame.current?.dispose();
         frame.current = null;
       }
@@ -434,6 +452,14 @@ export function LiveConnection({
       const joined = await frame.current.join(credentials);
       valid(version);
       if (!joined) throw new ApiError("classroom_unavailable");
+      if (!account || !frame.current)
+        throw new ApiError("session_changed", 401);
+      workflow.current = controller.beginWorkflow({
+        account_id: account.id,
+        role: account.role,
+        revision: account.revision,
+        instance: frame.current,
+      });
       setPhase("joined");
       notifyFrame.current(frame.current);
     } catch (failure) {
@@ -444,6 +470,7 @@ export function LiveConnection({
           (failure instanceof ApiError && [409, 410].includes(failure.status))
         )
           setPhase("spent");
+        stopWorkflow();
         frame.current?.dispose();
         frame.current = null;
         notifyFrame.current(null);
@@ -454,6 +481,7 @@ export function LiveConnection({
   }
   function dispose() {
     generation.current++;
+    stopWorkflow();
     frame.current?.dispose();
     frame.current = null;
     notifyFrame.current(null);

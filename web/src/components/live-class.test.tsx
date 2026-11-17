@@ -8,12 +8,17 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { LiveConnection, ParticipantRemoval } from "./live-class";
+import {
+  LiveClassPage,
+  LiveConnection,
+  ParticipantRemoval,
+} from "./live-class";
 import { SessionProvider } from "./session-provider";
 import { createSessionController } from "@/lib/session";
 import { createApiClient } from "@/lib/api";
 import type { LiveClass } from "@/lib/live-contract";
 import { sessionFixture } from "../../tests/session-fixture";
+import { createLiveFrame, type FrameEvent } from "./live-controls";
 const mocks = vi.hoisted(() => ({
   ready: Promise.resolve(),
   join: vi.fn(async () => true),
@@ -77,7 +82,86 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   mocks.ready = Promise.resolve();
+  mocks.matches.mockReturnValue(false);
 });
+
+it.each(["exact", "unrelated", "wrong_kind", "mismatched_association"])(
+  "recovers a cold replacement using its original association: %s",
+  async (outcome) => {
+    const replacement = "22222222-2222-4222-8222-222222222222";
+    const current = {
+      ...row(),
+      last_operation_id: replacement,
+      replacement_id: replacement,
+      operation_status: "pending" as const,
+    };
+    if (outcome === "mismatched_association")
+      current.replacement_id = "33333333-3333-4333-8333-333333333333";
+    const writes: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL, init?: RequestInit) => {
+      if (init?.method && init.method !== "GET") writes.push(url.pathname);
+      let data: unknown = current;
+      if (url.pathname === "/v1/me") data = sessionFixture("admin");
+      if (url.pathname === "/v1/capabilities")
+        data = {
+          authentication: true,
+          checkout: false,
+          callbacks: true,
+          scheduling: true,
+          schedule_changes: false,
+          live_classes: false,
+        };
+      if (url.pathname === `/v1/live/operations/${replacement}`)
+        data = {
+          operation_id: replacement,
+          kind:
+            outcome === "wrong_kind" ? "teaching_change" : "schedule_change",
+          resource_kind: "class",
+          resource_id: outcome === "unrelated" ? id : replacement,
+          status: "confirmed",
+          error_code: null,
+        };
+      if (url.pathname.endsWith("/activity"))
+        data = {
+          class_id: id,
+          class_revision: 2,
+          participants: [],
+          boundaries: [],
+          incidents: [],
+        };
+      return new Response(JSON.stringify({ request_id: id, data }));
+    });
+    const controller = createSessionController({
+      client: createApiClient("http://127.0.0.1:8080"),
+    });
+    await controller.bootstrap();
+    render(
+      <SessionProvider controller={controller}>
+        <LiveClassPage id={id} space="staff" />
+      </SessionProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Check original request" }),
+    );
+    if (outcome === "exact")
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("button", { name: "Check original request" }),
+        ).toBeNull(),
+      );
+    else
+      await waitFor(() =>
+        expect(
+          (
+            screen.getByRole("button", {
+              name: "Check original request",
+            }) as HTMLButtonElement
+          ).disabled,
+        ).toBe(false),
+      );
+    expect(writes).toEqual([]);
+  },
+);
 async function setup(failPermit = false) {
   const me = sessionFixture("student"),
     current = row(),
@@ -86,6 +170,8 @@ async function setup(failPermit = false) {
     requests.push({ path: url.pathname, init });
     let data: unknown;
     if (url.pathname === "/v1/me") data = me;
+    else if (url.pathname === "/auth/activity")
+      data = { idle_expires_at: new Date(Date.now() + 1800000).toISOString() };
     else if (url.pathname === "/v1/capabilities")
       data = {
         authentication: true,
@@ -174,6 +260,36 @@ it("initializes the isolated frame before issuing one permit and never caches cr
   await screen.findByText("Connected in this browser");
   expect(mocks.join).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).not.toContain("memory-token");
+});
+
+it("forwards only the current joined frame workflow and revokes it on disposal", async () => {
+  const { requests } = await setup();
+  fireEvent.click(
+    screen.getByRole("button", { name: "Prepare student entry" }),
+  );
+  await screen.findByRole("button", { name: "Enter this class" });
+  const emit = vi.mocked(createLiveFrame).mock.calls.at(-1)![2];
+  const event = {
+    type: "workflow",
+    reason: "media",
+    version: 1,
+    nonce: "ab".repeat(32),
+    seq: 2,
+  } as FrameEvent;
+  await act(async () => emit(event));
+  expect(requests.filter((r) => r.path === "/auth/activity")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Enter this class" }));
+  await screen.findByText("Connected in this browser");
+  mocks.matches.mockReturnValue(true);
+  await act(async () => emit(event));
+  await waitFor(() =>
+    expect(requests.filter((r) => r.path === "/auth/activity")).toHaveLength(1),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close local classroom view" }),
+  );
+  await act(async () => emit(event));
+  expect(requests.filter((r) => r.path === "/auth/activity")).toHaveLength(1);
 });
 it("does not issue a permit after an account revision changes during frame initialization", async () => {
   let release!: () => void;

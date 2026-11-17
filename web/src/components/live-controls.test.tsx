@@ -225,6 +225,25 @@ const credentials = (
   expires_at: new Date(Date.now() + 60000).toISOString(),
   registration_status: role === "student" ? "approved" : "not_required",
 });
+
+it("delivers strict workflow evidence only from a joined current frame", async () => {
+  const h = frameHarness();
+  h.send({ type: "initialized", view: "component" });
+  await h.frame.ready;
+  h.send({ type: "workflow", reason: "media", seq: 2 });
+  expect(h.telemetry).not.toHaveBeenCalled();
+  const joining = h.frame.join(credentials());
+  h.send({ type: "joined", seq: 3 });
+  await joining;
+  h.send({ type: "workflow", reason: "media", seq: 4 });
+  expect(h.telemetry).toHaveBeenCalledWith(
+    expect.objectContaining({ type: "workflow", reason: "media" }),
+  );
+  h.frame.dispose();
+  h.send({ type: "workflow", reason: "media", seq: 5 });
+  expect(h.telemetry).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(5000);
+});
 it.each([
   { nonce: "0".repeat(64) },
   { version: 2 },

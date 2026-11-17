@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type BridgeEvent = { version: number; nonce?: string; seq?: number; type: string; view?: string; code?: string };
+type BridgeEvent = { version: number; nonce?: string; seq?: number; type: string; view?: string; code?: string; reason?: string };
 type TestWindow = Window & { liveTest?: { port: MessagePort; frame: HTMLIFrameElement; events: BridgeEvent[]; seq: number; ready: boolean } };
 const nonce = "bc".repeat(32);
 
@@ -67,6 +67,67 @@ async function command(page: Page, type: string, payload = {}) {
     if (!current) throw new Error("Missing test channel");
     current.port.postMessage({ version: 1, nonce, seq: ++current.seq, type, ...payload });
   }, { type, payload, nonce });
+}
+
+for (const view of ["component", "client"] as const) {
+  test(`controlled ${view} QoS callbacks qualify workflow only after join and stop on disconnect`, async ({ page }) => {
+    await page.clock.install();
+    const network = await mount(page);
+    await page.route(`**/live-sdk/sdk/${view}-view.umd.min.js`, (route) => route.fulfill({ contentType: "application/javascript", body: `
+      const handlers = new Map();
+      window.controlledQos = (name, value) => handlers.get(name)?.(value);
+      const core = { init: async () => '', join: async () => '', on: (n,h) => handlers.set(n,h), off: n => handlers.delete(n),
+        subscribeStatisticData: async args => JSON.stringify(args) };
+      window.ZoomMtgEmbedded = { createClient: () => core };
+      window.ZoomMtg = { setZoomJSLib(){}, preLoadWasm(){}, prepareWebSDK(){}, i18n:{load:async()=>{},reload(){}},
+        init: args => args.success(), join: args => args.success(), inMeetingServiceListener: core.on,
+        subscribeStatisticData: args => args.success() };
+    ` }));
+    await command(page, "initialize", { view });
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("initialized");
+    const frame = page.frames().find((f) => f.url().endsWith("/live-sdk/frame.html"))!;
+    const count = () => page.evaluate(() => (window as TestWindow).liveTest?.events.filter(e => e.type === "workflow").length);
+    await frame.locator("#zmmtg-root").click({ position: { x: 10, y: 10 } });
+    expect(await count()).toBe(0);
+    await command(page, "join", { credentials: {
+      class_id: "4193dfba-7c14-4322-821d-a590ce05d74b", class_revision: 2, role: "host",
+      meeting_number: "12345678901", sdk_key: "local", signature: "controlled", password: "",
+      user_name: "Local host", user_email: "local@example.invalid", registrant_token: null, zak: "controlled",
+      registration_status: "not_required", expires_at: new Date(Date.now()+1800000).toISOString(),
+    } });
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("joined");
+    await frame.locator("#zmmtg-root").click({ position: { x: 10, y: 10 } });
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.reason)).toBe("interaction");
+    await page.clock.runFor(15000);
+    await frame.evaluate(() => Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" }));
+    for (const kind of ["audio", "video", "share"]) {
+      const sample = () => frame.evaluate(({ view, kind }) => {
+        const value = { encoding: true, bitrate: 64, fps: 24, width: 640, height: 480, timestamp: Date.now() };
+        const action = { type: `${kind.toUpperCase()}_DATA_ENCODING${kind === "share" ? " " : ""}`, payload: value };
+        const name = view === "component" ? `${kind}-statistic-data-change` : `on${kind[0].toUpperCase()+kind.slice(1)}Qos`;
+        const body = view === "component" ? { type: kind === "share" ? "VIDEOSHARE_QOS_DATA" : `${kind.toUpperCase()}_QOS_DATA`, data: value } : kind === "share" ? action : { data: action };
+        (window as unknown as { controlledQos: (n:string,p:unknown)=>void }).controlledQos(name, body);
+      }, { view, kind });
+      const before = (await count()) ?? 0;
+      await sample();
+      await page.clock.runFor(1000);
+      await sample();
+      await expect.poll(count).toBe(before+1);
+      await page.clock.runFor(15000);
+    }
+    await frame.evaluate(({ view }) => {
+      (window as unknown as { controlledQos: (n:string,p:unknown)=>void }).controlledQos(view === "component" ? "connection-change" : "onMeetingStatus", view === "component" ? { state: "Closed" } : { status: 3 });
+    }, { view });
+    const before = await count();
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("error");
+    await page.clock.runFor(60000);
+    await frame.evaluate(() => Object.defineProperty(document, "visibilityState", { get: () => "visible" }));
+    await frame.locator("#zmmtg-root").click({ position: { x: 10, y: 10 } });
+    expect(await count()).toBe(before);
+    await command(page, "dispose");
+    await expect.poll(() => page.evaluate(() => (window as TestWindow).liveTest?.events.at(-1)?.type)).toBe("left");
+    expect(network.blocked).toEqual([]);
+  });
 }
 
 for (const view of ["component", "client"] as const) {

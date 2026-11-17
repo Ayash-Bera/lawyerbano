@@ -22,6 +22,94 @@ const credentials = {
   registration_status: "approved",
 };
 
+for (const view of ["component", "client"]) {
+  for (const kind of ["audio", "video", "share"]) {
+    test(`${view} ${kind} qualifies consecutive fresh traffic, not zero or replayed samples`, () => {
+      let clock = 0;
+      const events = [];
+      const monitor = bridgeModule.createWorkflowMonitor({ emit: (e) => events.push(e), now: () => clock, wallNow: () => now + clock, visible: () => false });
+      const sample = (changes = {}) => {
+        const data = { encoding: true, bitrate: 64, fps: 24, width: 640, height: 480, timestamp: now + clock, ...changes };
+        if (view === "component") return { type: kind === "share" ? "VIDEOSHARE_QOS_DATA" : `${kind.toUpperCase()}_QOS_DATA`, data };
+        const action = { type: `${kind.toUpperCase()}_DATA_ENCODING${kind === "share" ? " " : ""}`, payload: data };
+        return kind === "share" ? action : { data: action };
+      };
+      monitor.sample(view, kind, sample());
+      monitor.start();
+      monitor.sample(view, kind, sample());
+      assert.equal(events.length, 0);
+      clock = 1000;
+      const progress = sample();
+      monitor.sample(view, kind, progress);
+      assert.deepEqual(events, [{ type: "workflow", reason: "media" }]);
+      clock = 17000;
+      monitor.sample(view, kind, progress);
+      monitor.sample(view, kind, sample({ bitrate: 0, rate: 0, fps: 0, sample_rate: 48000 }));
+      assert.equal(events.length, 1);
+      clock = 18000; monitor.sample(view, kind, sample());
+      clock = 19000; monitor.sample(view, kind, sample());
+      assert.equal(events.length, 2);
+      monitor.dispose();
+      clock = 40000; monitor.start(); monitor.sample(view, kind, sample());
+      clock = 41000; monitor.sample(view, kind, sample());
+      assert.equal(events.length, 2);
+    });
+  }
+}
+
+test("workflow input needs a trusted visible joined document and is rate limited", () => {
+  const events = [];
+  let clock = 0, visible = true;
+  const monitor = bridgeModule.createWorkflowMonitor({ emit: (e) => events.push(e), now: () => clock, visible: () => visible });
+  monitor.input({ isTrusted: true });
+  monitor.start();
+  monitor.input({ isTrusted: false });
+  monitor.input({ isTrusted: true });
+  monitor.input({ isTrusted: true });
+  assert.deepEqual(events, [{ type: "workflow", reason: "interaction" }]);
+  clock = 15000; visible = false; monitor.input({ isTrusted: true });
+  assert.equal(events.length, 1);
+  visible = true; monitor.stop(); monitor.input({ isTrusted: true });
+  assert.equal(events.length, 1);
+});
+
+test("workflow samples reject stale timestamps, unknown shapes, format-only audio and invalid dimensions", () => {
+  const cases = [
+    ["component", "audio", () => null],
+    ["component", "audio", () => ({})],
+    ["component", "audio", () => ({ type: "AUDIO_QOS_DATA", data: { encoding: true, sample_rate: 48000 } })],
+    ["component", "audio", () => ({ type: "UNKNOWN", data: { encoding: true, bitrate: 64 } })],
+    ["component", "audio", () => ({ type: "AUDIO_QOS_DATA", data: { encoding: "true", bitrate: 64 } })],
+    ["component", "video", () => ({ type: "VIDEO_QOS_DATA", data: { encoding: true, fps: 25, width: 0, height: 480 } })],
+    ...[() => now - 6000, (clock) => now + clock + 1, () => NaN, () => now].map((stamp) =>
+      ["client", "share", (clock) => ({ type: "SHARE_DATA_ENCODING ", payload: { encoding: true, rate: 64, fps: 25, width: 640, height: 480, timestamp: stamp(clock) } })]),
+  ];
+  for (const [view, kind, sample] of cases) {
+    let clock = 0;
+    const events = [];
+    const monitor = bridgeModule.createWorkflowMonitor({ emit: (e) => events.push(e), now: () => clock, wallNow: () => now + clock });
+    monitor.start();
+    monitor.sample(view, kind, sample(clock));
+    clock = 1000;
+    monitor.sample(view, kind, sample(clock));
+    assert.deepEqual(events, [], `${view} ${kind} invalid pair`);
+  }
+});
+
+test("workflow bridge telemetry is joined-only, bounded and stops on disposal", async () => {
+  const h = harness(); h.connect(); await h.send("initialize", { view: "component" });
+  h.telemetry({ type: "workflow", reason: "media" });
+  await h.send("join", { credentials });
+  h.telemetry({ type: "workflow", reason: "media" });
+  h.telemetry({ type: "workflow", reason: "heartbeat" });
+  h.telemetry({ type: "workflow", reason: "media", extra: true });
+  h.telemetry({ type: "workflow", reason: "interaction" });
+  assert.equal(h.messages.filter((m) => m.type === "workflow").length, 1);
+  await h.send("dispose");
+  h.setClock(now + 16000); h.telemetry({ type: "workflow", reason: "media" });
+  assert.equal(h.messages.filter((m) => m.type === "workflow").length, 1);
+});
+
 function deferred() {
   let resolve;
   let reject;

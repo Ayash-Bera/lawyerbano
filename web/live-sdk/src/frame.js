@@ -1,4 +1,4 @@
-import { attachBridge, installSDKStorage, recordingState, sdkSucceeded } from "./bridge.js";
+import { attachBridge, createWorkflowMonitor, installSDKStorage, recordingState, sdkSucceeded } from "./bridge.js";
 
 // The pinned SDK persists join credentials unless both storage globals are isolated before loading it.
 const storage = installSDKStorage(window);
@@ -12,6 +12,54 @@ let client;
 let notify;
 const listeners = [];
 const loads = new Set();
+let joined = false, subscribing = false, lastSubscription = -Infinity;
+let subscriptionRetry;
+const workflow = createWorkflowMonitor({ emit: (event) => notify?.(event) });
+const interact = (event) => {
+  workflow.input(event);
+  if (event.isTrusted && document.visibilityState === "visible") void subscribeMedia();
+};
+document.addEventListener("pointerdown", interact);
+document.addEventListener("keydown", interact);
+
+function connection(value) {
+  const connected = view === "component" ? value?.state === "Connected" : value?.status === 2;
+  if (!joined || connected) return;
+  joined = false;
+  workflow.stop();
+  notify?.({ type: "error", code: "invalid_state" });
+}
+
+async function subscribeMedia() {
+  if (!active || !joined) return;
+  if (subscribing || performance.now() - lastSubscription < 15000) {
+    if (!subscriptionRetry) subscriptionRetry = setTimeout(() => {
+      subscriptionRetry = undefined;
+      void subscribeMedia();
+    }, Math.max(1000, 15000 - (performance.now() - lastSubscription)));
+    return;
+  }
+  subscribing = true;
+  lastSubscription = performance.now();
+  let timer;
+  const subscribe = async (audio) => {
+    const args = { audio, video: true, share: true };
+    if (view === "component") {
+      // This pinned method resolves the serialized options, unlike init/join.
+      if (await client.subscribeStatisticData(args) !== JSON.stringify(args)) throw new Error("QoS unavailable");
+    } else await callbackCall(client.subscribeStatisticData.bind(client), args);
+  };
+  try {
+    await Promise.race([
+      (async () => {
+        try { await subscribe(true); }
+        catch { if (active && joined) await subscribe(false); }
+      })(),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("QoS unavailable")), 5000); }),
+    ]);
+  } catch { /* Missing QoS never supplies workflow evidence. */ }
+  finally { clearTimeout(timer); subscribing = false; }
+}
 
 function localScript(path) {
   return new Promise((resolve, reject) => {
@@ -80,7 +128,9 @@ const adapter = {
         if (!sdkSucceeded(result)) throw new Error("SDK initialization unavailable");
         if (!active) return;
         for (const [name, handler] of [["recording-change", recording],
-          ["user-added", (value) => participant(value, true)], ["user-removed", (value) => participant(value, false)]]) {
+          ["user-added", (value) => participant(value, true)], ["user-removed", (value) => participant(value, false)],
+          ["connection-change", connection], ["user-updated", () => void subscribeMedia()],
+          ...["audio", "video", "share"].map((kind) => [`${kind}-statistic-data-change`, (value) => workflow.sample(view, kind, value)])]) {
           client.on(name, handler); listeners.push([name, handler]);
         }
       } else {
@@ -98,6 +148,11 @@ const adapter = {
         client.inMeetingServiceListener("onRecordingChange", recording);
         client.inMeetingServiceListener("onUserJoin", (value) => participant(value, true));
         client.inMeetingServiceListener("onUserLeave", (value) => participant(value, false));
+        client.inMeetingServiceListener("onMeetingStatus", connection);
+        client.inMeetingServiceListener("onUserUpdate", () => void subscribeMedia());
+        for (const kind of ["audio", "video", "share"]) {
+          client.inMeetingServiceListener(`on${kind[0].toUpperCase() + kind.slice(1)}Qos`, (value) => workflow.sample(view, kind, value));
+        }
       }
       if (active) status.textContent = "Classroom view ready. Admission is required to join.";
     } catch {
@@ -115,7 +170,12 @@ const adapter = {
         if (!sdkSucceeded(await client.join({ ...fields, password: credentials.password }))) throw new Error("SDK join unavailable");
       }
       else await callbackCall(client.join.bind(client), { ...fields, passWord: credentials.password });
-      if (active) status.textContent = "Classroom connection established.";
+      if (active) {
+        joined = true;
+        workflow.start();
+        void subscribeMedia();
+        status.textContent = "Classroom connection established.";
+      }
     } catch {
       if (active) status.textContent = "The classroom connection could not be confirmed. Return to the course.";
       throw new Error("SDK join unavailable");
@@ -129,6 +189,11 @@ const adapter = {
   },
   async dispose() {
     active = false;
+    joined = false;
+    clearTimeout(subscriptionRetry);
+    workflow.dispose();
+    document.removeEventListener("pointerdown", interact);
+    document.removeEventListener("keydown", interact);
     notify = undefined;
     storage?.dispose();
     for (const cancel of [...loads]) cancel();
