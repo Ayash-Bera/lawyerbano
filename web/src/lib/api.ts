@@ -20,6 +20,13 @@ import {
 } from "./checkout-contract";
 import { canonicalIdSchema } from "./identifiers";
 import {
+  recordingSchema, staffRecordingSchema, recordingsPageSchema,
+  staffRecordingsPageSchema, recordingFiltersSchema, staffRecordingFiltersSchema,
+  recordingChangeSchema, mediaOperationSchema, playbackRequestSchema, playbackGrantSchema,
+  type RecordingFilters, type StaffRecordingFilters, type RecordingChange,
+  type MediaOperation, type PlaybackRequest,
+} from "./media-contract";
+import {
   liveOperationSchema,
   classSchema,
   classPageSchema,
@@ -384,7 +391,85 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     }
     return params;
   }
+  function mediaQuery(filters: RecordingFilters | StaffRecordingFilters, staff: boolean) {
+    const value = (staff ? staffRecordingFiltersSchema : recordingFiltersSchema).parse(filters);
+    const params = new URLSearchParams({ limit: String(value.limit ?? 20) });
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) params.set(key, String(entry));
+    }
+    return params;
+  }
+  async function mediaReceipt(
+    key: string, path: string, init?: RequestInit,
+    binding?: { id: string; kind: MediaOperation["kind"] },
+  ) {
+    canonicalIdSchema.parse(key);
+    const { data, status } = await requestWithStatus(
+      path, mediaOperationSchema, init, true, false, "read",
+    );
+    const validStatus = init
+      ? (status === 202 && data.status === "pending") ||
+        (status === 200 && data.status !== "pending")
+      : status === 200;
+    if (!validStatus || data.operation_id !== key ||
+      (binding && (data.kind !== binding.kind ||
+        (data.resource_id !== null && data.resource_id !== binding.id))))
+      throw new ApiError("invalid_response", status);
+    return data;
+  }
   return {
+    async recordings(batchID: string, filters: RecordingFilters = {}) {
+      const result = await liveRead(
+        `/v1/batches/${liveId(batchID)}/recordings?${mediaQuery(filters, false)}`,
+        recordingsPageSchema,
+      );
+      if (result.recordings.some((row) => row.batch_id !== batchID) ||
+        (result.next_cursor !== null && result.next_cursor === filters.cursor))
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async recording(id: string) {
+      const result = await liveRead(`/v1/recordings/${liveId(id)}`, recordingSchema);
+      if (result.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    async staffRecordings(filters: StaffRecordingFilters = {}) {
+      const result = await liveRead(
+        `/v1/staff/recordings?${mediaQuery(filters, true)}`, staffRecordingsPageSchema,
+      );
+      if (result.recordings.some((row) =>
+        (filters.batch_id && row.batch_id !== filters.batch_id) ||
+        (filters.class_id && row.class_id !== filters.class_id)) ||
+        (result.next_cursor !== null && result.next_cursor === filters.cursor))
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async staffRecording(id: string) {
+      const result = await liveRead(`/v1/staff/recordings/${liveId(id)}`, staffRecordingSchema);
+      if (result.id !== id) throw new ApiError("invalid_response");
+      return result;
+    },
+    changeRecording(csrf: string, key: string, id: string, request: RecordingChange) {
+      const body = recordingChangeSchema.parse(request);
+      const target = liveId(id);
+      if (body.action === "remove" && body.replacement_id === id)
+        throw new ApiError("invalid_request");
+      return mediaReceipt(key, `/v1/staff/recordings/${target}/${body.action}`,
+        mutation("POST", csrf, body, key), { id, kind: `media_${body.action}` });
+    },
+    mediaOperation(key: string) {
+      return mediaReceipt(key, `/v1/media/operations/${liveId(key)}`);
+    },
+    async recordingPlayback(csrf: string, id: string, request: PlaybackRequest) {
+      const body = playbackRequestSchema.parse(request);
+      const result = await liveRead(`/v1/recordings/${liveId(id)}/playback-tokens`,
+        playbackGrantSchema, mutation("POST", csrf, body));
+      if (result.recording_id !== id || result.part_id !== body.part_id ||
+        result.recording_revision !== body.expected_revision ||
+        result.generation !== body.expected_generation)
+        throw new ApiError("invalid_response");
+      return result;
+    },
     liveOperation(key: string) {
       return liveRequest(`/v1/live/operations/${liveId(key)}`, key);
     },
