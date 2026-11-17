@@ -64,6 +64,7 @@ func New(o Options) http.Handler {
 	effectsConfigured := webhooks.Enabled && o.Payments != nil && o.Payments.Enabled && !nilLiveDependency(o.Payments.Repository) && !nilLiveDependency(o.Payments.Service)
 	scheduling.Enabled = scheduling.Enabled && scheduleConfigured && effectsConfigured
 	live.Enabled = live.Enabled && liveConfigured && scheduling.Enabled && !nilLiveDependency(live.Credentials)
+	live.releaseReady = func() bool { return effectsConfigured && o.Payments.ready.Load() }
 	r := chi.NewRouter()
 	r.Use(requestID, recoverJSON(o.Logger), requestLog(o.Logger), cors(o.Origins))
 	r.Get("/health/live", func(w http.ResponseWriter, r *http.Request) { respond(w, r, 200, map[string]string{"status": "live"}) })

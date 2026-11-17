@@ -9,13 +9,73 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/live"
 	"github.com/Ayash-Bera/lawyerbano/internal/scheduling"
 )
 
 type liveGateReader struct {
 	io.Reader
 	withdraw func()
+}
+
+func TestLiveRouterCredentialReleaseAfterFinancialWait(t *testing.T) {
+	for _, state := range []string{"current", "expired", "authority", "association", "ready lost after reload"} {
+		t.Run(state, func(t *testing.T) {
+			o, _, l, _ := liveRouterFixture(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			afterRedeem := false
+			l.redeemer.onCall = func() { afterRedeem = true }
+			o.Payments.Repository = livePaymentHistoryFixture{o.Payments.Repository.(*paymentRepoFixture), func() {
+				if afterRedeem {
+					afterRedeem = false
+					close(entered)
+					<-release
+				}
+			}}
+			if state == "expired" {
+				l.repo.permit.ExpiresAt = time.Now().Add(100 * time.Millisecond)
+			}
+			prior := l.repo.loadConsumed
+			l.repo.loadConsumed = func(ctx context.Context, session identity.Session, id string) (live.CredentialWork, error) {
+				if state == "authority" {
+					return live.CredentialWork{}, identity.ErrForbidden
+				}
+				work, err := prior(ctx, session, id)
+				if state == "association" {
+					work.ClassRevision++
+				}
+				if state == "ready lost after reload" {
+					o.Payments.SetReady(false)
+				}
+				return work, err
+			}
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- liveHTTPRequest(New(o), "POST", "/v1/live/permits/"+scheduleKey+"/redeem", `{}`) }()
+			select {
+			case <-entered:
+			case <-time.After(time.Second):
+				close(release)
+				<-done
+				t.Fatal("post-service proof not reached")
+			}
+			if state == "expired" {
+				time.Sleep(time.Until(l.repo.permit.ExpiresAt) + 10*time.Millisecond)
+			}
+			close(release)
+			w := <-done
+			status := map[string]int{"current": 200, "expired": 410, "authority": 403, "association": 503, "ready lost after reload": 503}[state]
+			liveHTTPResponse(t, w, status)
+			if l.redeemer.calls != 1 {
+				t.Fatal("redemption repeated", l.redeemer.calls)
+			}
+			if state != "current" && strings.Contains(w.Body.String(), "private-") {
+				t.Fatal("credentials escaped final fence")
+			}
+		})
+	}
 }
 
 func (r liveGateReader) Read(b []byte) (int, error) { r.withdraw(); return r.Reader.Read(b) }

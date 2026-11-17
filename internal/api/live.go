@@ -451,8 +451,34 @@ func (o *LiveOptions) redeem(w http.ResponseWriter, r *http.Request) {
 	if !liveContext(w, r) {
 		return
 	}
+	current, err := o.Repository.LoadConsumedPermit(r.Context(), liveSession(r), id)
+	if err != nil {
+		liveError(w, r, err)
+		return
+	}
+	if r.Context().Err() != nil {
+		liveError(w, r, r.Context().Err())
+		return
+	}
 	role := r.Context().Value(authContextKey{}).(identityContext).Account.Role
-	if !validJoinCredentials(v, role) {
+	session := liveSession(r)
+	if !validJoinCredentials(v, role) || current.PermitID != id || current.AccountID != session.Account.ID || current.SessionID != session.ID ||
+		current.ClassID != v.ClassID || current.ClassRevision != v.ClassRevision || current.MeetingID != v.MeetingNumber || current.Email != v.UserEmail || current.DisplayName != v.UserName ||
+		!((current.Purpose == "join" && v.Role == "student") || (current.Purpose == "start" && v.Role == "host")) {
+		liveError(w, r, live.ErrRecovery)
+		return
+	}
+	now := time.Now()
+	if current.ConsumedAt.IsZero() || current.ConsumedAt.After(now) || current.PermitExpiresAt.Sub(current.ConsumedAt) <= 0 || current.PermitExpiresAt.Sub(current.ConsumedAt) > live.PermitLifetime {
+		liveError(w, r, live.ErrRecovery)
+		return
+	}
+	if !now.Before(current.PermitExpiresAt) {
+		liveError(w, r, live.ErrPermitExpired)
+		return
+	}
+	// The repository just checked authority after waits; release must not add another blocking proof.
+	if (o.releaseReady != nil && !o.releaseReady()) || r.Context().Err() != nil {
 		liveError(w, r, live.ErrRecovery)
 		return
 	}

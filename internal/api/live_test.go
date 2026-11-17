@@ -31,6 +31,7 @@ type liveHTTPRepo struct {
 	op                                             live.Operation
 	readErr, historyErr, mutationErr, operationErr error
 	onHistory, onMutation                          func()
+	loadConsumed                                   func(context.Context, identity.Session, string) (live.CredentialWork, error)
 }
 
 type liveEvidenceCall struct {
@@ -67,6 +68,10 @@ func (f *liveHTTPRepo) Permit(ctx context.Context, _ identity.Session, id string
 	f.note(ctx, "permit")
 	f.key = id
 	return f.permit, f.readErr
+}
+func (f *liveHTTPRepo) LoadConsumedPermit(ctx context.Context, session identity.Session, id string) (live.CredentialWork, error) {
+	f.note(ctx, "consumed")
+	return f.loadConsumed(ctx, session, id)
 }
 func (f *liveHTTPRepo) Activity(ctx context.Context, _ identity.Session, id string) (live.ClassActivity, error) {
 	f.note(ctx, "activity")
@@ -127,6 +132,13 @@ type liveHTTPFixture struct {
 
 func newLiveHTTPFixture(enabled bool) *liveHTTPFixture {
 	f := &liveHTTPFixture{repo: &liveHTTPRepo{op: testLiveOperation("teaching_change", "class", scheduleID), permit: live.Permit{ID: scheduleKey, ClassID: scheduleID, ClassRevision: 2, Purpose: "start", Status: "issued", ExpiresAt: time.Now().Add(time.Minute)}, activity: live.ClassActivity{ClassID: scheduleID, ClassRevision: 2, TeachingState: "idle", RecordingStatus: "unknown"}, authorization: live.RemovalAuthorization{ClassID: scheduleID, ClassRevision: 2, ParticipantID: scheduleFourth, OperationID: scheduleOther, OccurrenceID: "occurrence", SDKUserID: 12, ExpiresAt: time.Now().Add(time.Minute)}}, redeemer: &liveRedeemerFixture{credentials: live.JoinCredentials{ClassID: scheduleID, ClassRevision: 2, Role: "host", MeetingNumber: "12345678901", SDKKey: "local-sdk-key", Signature: "private-signature", Password: "private-password", UserName: "Instructor", UserEmail: "instructor@example.test", ZAK: ptrString("private-zak"), ExpiresAt: time.Now().Add(30 * time.Minute), RegistrationStatus: "not_required"}}, accounts: &accountsFixture{account: models.Account{ID: scheduleOther, Role: "instructor", ProfileComplete: true, EmailVerified: true}}, auth: &authFixture{session: identity.Session{ID: scheduleFourth, CSRFToken: "csrf"}}}
+	f.repo.loadConsumed = func(_ context.Context, session identity.Session, id string) (live.CredentialWork, error) {
+		purpose := "start"
+		if f.redeemer.credentials.Role == "student" {
+			purpose = "join"
+		}
+		return live.CredentialWork{PermitID: id, SessionID: session.ID, AccountID: session.Account.ID, ClassID: f.redeemer.credentials.ClassID, ClassRevision: f.redeemer.credentials.ClassRevision, Purpose: purpose, MeetingID: f.redeemer.credentials.MeetingNumber, DisplayName: f.redeemer.credentials.UserName, Email: f.redeemer.credentials.UserEmail, ConsumedAt: f.repo.permit.ExpiresAt.Add(-time.Minute), PermitExpiresAt: f.repo.permit.ExpiresAt}, nil
+	}
 	f.options = &LiveOptions{Enabled: enabled, Repository: f.repo, Credentials: f.redeemer}
 	r := chi.NewRouter()
 	r.Use(requestID)
@@ -295,7 +307,7 @@ func TestLiveHTTPRedemptionPrivateAndOneShot(t *testing.T) {
 	f := newLiveHTTPFixture(true)
 	path := "/v1/live/permits/" + scheduleKey + "/redeem"
 	liveHTTPResponse(t, liveHTTPRequest(f.router, "POST", path, `{}`, func(r *http.Request) { r.Header.Del("Idempotency-Key") }), 200)
-	if f.redeemer.calls != 1 || f.redeemer.id != scheduleKey || !reflect.DeepEqual(f.repo.calls, []string{"history"}) {
+	if f.redeemer.calls != 1 || f.redeemer.id != scheduleKey || !reflect.DeepEqual(f.repo.calls, []string{"history", "consumed"}) {
 		t.Fatal(f.repo.calls, f.redeemer.calls)
 	}
 	for _, tc := range []struct {

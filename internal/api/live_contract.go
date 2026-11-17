@@ -32,6 +32,7 @@ type LiveRepository interface {
 	Operation(context.Context, identity.Session, string) (live.Operation, error)
 	IssuePermit(context.Context, identity.Session, string, string, live.PermitRequest) (live.Permit, error)
 	Permit(context.Context, identity.Session, string) (live.Permit, error)
+	LoadConsumedPermit(context.Context, identity.Session, string) (live.CredentialWork, error)
 	Activity(context.Context, identity.Session, string) (live.ClassActivity, error)
 	ChangeTeaching(context.Context, identity.Session, string, string, live.TeachingRequest) (live.Operation, error)
 	RequestRemoval(context.Context, identity.Session, string, string, live.RemovalRequest) (live.Operation, error)
@@ -44,9 +45,10 @@ type LiveRedeemer interface {
 }
 
 type LiveOptions struct {
-	Enabled     bool
-	Repository  LiveRepository
-	Credentials LiveRedeemer
+	Enabled      bool
+	Repository   LiveRepository
+	Credentials  LiveRedeemer
+	releaseReady func() bool
 }
 
 const (
