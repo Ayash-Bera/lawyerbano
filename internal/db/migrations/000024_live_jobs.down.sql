@@ -8,4 +8,5 @@ BEGIN
  RETURN pgmq.archive('lawyerbano_jobs',id);
 END $$;
 DROP FUNCTION app.read_live_job(boolean,boolean,boolean),app.complete_live_delivery(bigint,integer,text,text),app.check_live_delivery(bigint,integer,text,text),app.claim_live_delivery(bigint,integer,text,text),app.live_delivery_bound(bigint,text,text);
+DROP FUNCTION app.enqueue_live_job(text,uuid,bigint),app.live_job_candidates(boolean,boolean,boolean);
 DROP TABLE app.live_delivery_attempts,app.live_job_schedules;
