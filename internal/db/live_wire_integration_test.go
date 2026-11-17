@@ -107,7 +107,7 @@ func TestLiveWireRejectsIncompleteInventory(t *testing.T) {
 }
 
 func TestLiveWireCaptureRequiresCompleteRun(t *testing.T) {
-	for _, mode := range []string{"neither_database", "only_runtime", "only_owner", "partial_selection"} {
+	for _, mode := range []string{"neither_database", "only_runtime", "only_owner", "partial_selection", "partial_without_capture"} {
 		t.Run(mode, func(t *testing.T) {
 			binary, err := os.Executable()
 			if err != nil {
@@ -117,7 +117,8 @@ func TestLiveWireCaptureRequiresCompleteRun(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			pattern := "^TestDisposableLiveWireCapture$"
-			if mode == "partial_selection" {
+			partial := mode == "partial_selection" || mode == "partial_without_capture"
+			if partial {
 				pattern += "/^unselected$"
 			}
 			command := exec.CommandContext(ctx, "fish", "--no-config", "-c", `exec "$argv[1]" -test.run "$argv[2]" -test.count=1`, "--", binary, pattern)
@@ -126,15 +127,21 @@ func TestLiveWireCaptureRequiresCompleteRun(t *testing.T) {
 					command.Env = append(command.Env, value)
 				}
 			}
-			command.Env = append(command.Env, "LIVE_WIRE_CAPTURE="+path, "LIVE_WIRE_CAPTURE_COMMAND=synthetic incomplete subprocess")
-			if mode == "only_runtime" || mode == "partial_selection" {
+			if mode != "partial_without_capture" {
+				command.Env = append(command.Env, "LIVE_WIRE_CAPTURE="+path, "LIVE_WIRE_CAPTURE_COMMAND=synthetic incomplete subprocess")
+			}
+			if mode == "only_runtime" || partial {
 				command.Env = append(command.Env, "TEST_DATABASE_URL=postgres://unused@127.0.0.1:1/lawyerbano_test?sslmode=disable")
 			}
-			if mode == "only_owner" || mode == "partial_selection" {
+			if mode == "only_owner" || partial {
 				command.Env = append(command.Env, "TEST_MIGRATION_DATABASE_URL=postgres://unused@127.0.0.1:1/lawyerbano_test?sslmode=disable")
 			}
 			out, err := command.CombinedOutput()
-			if err == nil || ctx.Err() != nil || !bytes.Contains(out, []byte("capture missing required case")) {
+			if mode == "partial_without_capture" {
+				if err != nil || ctx.Err() != nil || !bytes.Contains(out, []byte("PASS")) {
+					t.Fatal("diagnostic selection incorrectly required a complete capture")
+				}
+			} else if err == nil || ctx.Err() != nil || !bytes.Contains(out, []byte("capture missing required case")) {
 				t.Fatal("incomplete subprocess did not fail the completeness gate", mode)
 			}
 			if _, err := os.Lstat(path); !os.IsNotExist(err) {
@@ -235,8 +242,6 @@ func TestDisposableLiveWireCapture(t *testing.T) {
 		if err := b.write(path); err != nil {
 			t.Fatal(err)
 		}
-	} else if err := b.validate(); err != nil {
-		t.Fatal(err)
 	}
 }
 
