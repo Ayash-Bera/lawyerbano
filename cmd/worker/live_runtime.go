@@ -38,14 +38,15 @@ func newWorkerLiveRuntime(c config.Live, pool *pgxpool.Pool, accounts *db.Identi
 		h.event, h.recording = db.NewLiveEventService(store, inbox).Process, store.CheckRecording
 	}
 	if h.scheduling {
+		now := func() time.Time { return time.Now().UTC() }
 		provider, err := live.NewZoom(c.Provider, nil)
 		if err != nil {
 			return liveWorkerRuntime{}, fmt.Errorf("initialize live worker provider: %w", err)
 		}
 		h.host = scheduling.NewHostService(store, provider).Process
-		h.schedule = scheduling.NewService(store, provider, nil).Process
+		h.schedule = scheduling.NewService(store, provider, now).Process
 		if h.joining {
-			h.registration = live.NewRegistrationService(store, provider, nil).Process
+			h.registration = live.NewRegistrationService(store, provider, now).Process
 		}
 	}
 	return liveWorkerRuntime{store: store, handler: h}, nil

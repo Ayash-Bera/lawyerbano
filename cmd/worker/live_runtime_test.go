@@ -70,6 +70,16 @@ func TestLiveRuntimeConstruction(t *testing.T) {
 		if v.handler.intake != intake || v.handler.scheduling != scheduling || v.handler.joining != joining || (v.handler.event != nil) != intake || (v.handler.recording != nil) != intake || (v.handler.host != nil) != scheduling || (v.handler.schedule != nil) != scheduling || (v.handler.registration != nil) != joining {
 			t.Fatal("runtime release mapping", mask)
 		}
+		if scheduling {
+			if err := v.handler.schedule(context.Background(), "invalid-operation"); !errors.Is(err, live.ErrValidation) {
+				t.Errorf("schedule callback rejected its dependencies: mask %d: %v", mask, err)
+			}
+		}
+		if joining {
+			if err := v.handler.registration(context.Background(), "invalid-operation"); !errors.Is(err, live.ErrValidation) {
+				t.Errorf("registration callback rejected its dependencies: mask %d: %v", mask, err)
+			}
+		}
 	}
 	for _, missing := range []string{"pool", "identity", "payments", "journal", "cipher"} {
 		p, a, f := pool, accounts, payments
