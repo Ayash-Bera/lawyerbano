@@ -148,7 +148,7 @@ func TestDisposableIdentity(t *testing.T) {
 	createUser := func() identity.Session {
 		t.Helper()
 		p := identity.Profile{Key: identity.Key{Issuer: key.Issuer, Subject: "auth0|" + uuid.NewString()}, Email: uuid.NewString() + "@example.test", EmailVerified: true}
-		ss, e := repo.EnsureSecurity(ctx, p.Key, now, identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
+		ss, e := repo.EnsureSecurity(ctx, p.Key, time.Now().UTC(), identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
 			return identity.SecurityState{Exists: true}, nil
 		})
 		if e != nil {
