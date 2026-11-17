@@ -160,6 +160,9 @@ func (s *LiveStore) ChangeHost(ctx context.Context, session identity.Session, op
 		if err := scheduleHostAnchors(ctx, tx, hostID, session.Account.ID, change.AccountID); err != nil {
 			return live.Authority{}, err
 		}
+		if err := scheduleLocks(ctx, tx, "host:"+hostID, "person:"+change.AccountID, "provider:"+change.ProviderUserID); err != nil {
+			return live.Authority{}, err
+		}
 		_, a, err := s.browserActor(ctx, tx, session, "super_admin")
 		if err != nil {
 			return a, err
@@ -167,7 +170,7 @@ func (s *LiveStore) ChangeHost(ctx context.Context, session identity.Session, op
 		if err = s.hostBinding(ctx, tx, hostRequest{Mutation: mutation}); err != nil {
 			return a, err
 		}
-		return a, scheduleLocks(ctx, tx, "host:"+hostID, "person:"+change.AccountID, "provider:"+change.ProviderUserID)
+		return a, nil
 	}
 	check := func(ctx context.Context, tx pgx.Tx) error {
 		var revision uint64
@@ -249,9 +252,21 @@ func (s *LiveStore) ChangeHost(ctx context.Context, session identity.Session, op
 		if head.ID != opID {
 			return nil, live.ErrConflict
 		}
+		retainReadiness := false
+		if change.ExpectedRevision > 0 {
+			var priorID string
+			if err = tx.QueryRow(ctx, "SELECT request_id FROM app.host_accounts WHERE id=$1", hostID).Scan(&priorID); err != nil {
+				return nil, err
+			}
+			prior, err := hostRequestAt(ctx, tx, priorID)
+			if err != nil {
+				return nil, err
+			}
+			retainReadiness = prior.Mutation.Binding == mutation.Binding && prior.Mutation.ProviderAccountID == mutation.ProviderAccountID
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO app.host_accounts(id,account_id,provider_user_id,revision,request_id) VALUES($1,$2,$3,$4,$5)
    ON CONFLICT(id) DO UPDATE SET account_id=excluded.account_id,provider_user_id=excluded.provider_user_id,revision=excluded.revision,request_id=excluded.request_id,observation_id=NULL,
-   readiness_id=CASE WHEN host_accounts.account_id=excluded.account_id AND host_accounts.provider_user_id=excluded.provider_user_id THEN host_accounts.readiness_id END`, hostID, change.AccountID, change.ProviderUserID, change.ExpectedRevision+1, opID)
+   readiness_id=CASE WHEN $6 AND host_accounts.account_id=excluded.account_id AND host_accounts.provider_user_id=excluded.provider_user_id THEN host_accounts.readiness_id END`, hostID, change.AccountID, change.ProviderUserID, change.ExpectedRevision+1, opID, retainReadiness)
 		return mutation, err
 	})
 	return scheduleDone(opID, "host_change", "host", hostID, err)
@@ -429,14 +444,14 @@ func (s *LiveStore) SetHostReadiness(ctx context.Context, session identity.Sessi
 		if err := lockAnchors(ctx, tx, false, session.Account.ID, r.Mutation.Binding.AccountID); err != nil {
 			return live.Authority{}, err
 		}
+		if err := scheduleLocks(ctx, tx, "host:"+hostID); err != nil {
+			return live.Authority{}, err
+		}
 		_, a, err := s.browserActor(ctx, tx, session, "super_admin")
 		if err != nil {
 			return a, err
 		}
 		if err = s.hostBinding(ctx, tx, r); err != nil {
-			return a, err
-		}
-		if err = scheduleLocks(ctx, tx, "host:"+hostID); err != nil {
 			return a, err
 		}
 		if body.RequestID != r.ID {

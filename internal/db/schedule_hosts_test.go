@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/Ayash-Bera/lawyerbano/internal/scheduling"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func scheduleNow(t *testing.T, f liveTestFixture) time.Time {
@@ -37,6 +39,118 @@ func scheduleReadyHost(t *testing.T, f liveTestFixture, account, user string) (s
 		t.Fatal(err)
 	}
 	return id, request
+}
+
+func TestDisposableScheduleHostReplayAfterWait(t *testing.T) {
+	for _, method := range []string{"change", "readiness"} {
+		for _, expiry := range []string{"current", "session", "security", "host_security"} {
+			t.Run(method+"/"+expiry, func(t *testing.T) {
+				f := newLiveTestFixture(t)
+				id, request := uuid.NewString(), uuid.NewString()
+				hostAccount := f.session.Account.ID
+				if expiry == "host_security" {
+					hostAccount = scheduleAccount(t, f, "instructor")
+				}
+				change := scheduling.HostChange{AccountID: hostAccount, ProviderUserID: "wait-host", Label: "Wait host", Enabled: true, Reason: "Current authority fixture"}
+				if _, err := f.store.ChangeHost(f.ctx, f.session, request, id, change); err != nil {
+					t.Fatal(err)
+				}
+				replay := func(ctx context.Context) error {
+					_, err := f.store.ChangeHost(ctx, f.session, request, id, change)
+					return err
+				}
+				if method == "readiness" {
+					approval := scheduling.HostReadiness{ExpectedRevision: 1, PurchasedCapacity: 80, StorageAvailable: true, ObservedAt: scheduleNow(t, f), ApprovalReference: "wait-approval", Reason: "Current readiness fixture"}
+					request = uuid.NewString()
+					if _, err := f.store.SetHostReadiness(f.ctx, f.session, request, id, approval); err != nil {
+						t.Fatal(err)
+					}
+					replay = func(ctx context.Context) error {
+						_, err := f.store.SetHostReadiness(ctx, f.session, request, id, approval)
+						return err
+					}
+				}
+				var before int
+				if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.live_operations").Scan(&before); err != nil {
+					t.Fatal(err)
+				}
+				boundary := scheduleNow(t, f).Add(2 * time.Second)
+				if expiry == "session" {
+					if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_sessions SET access_expires_at=$2 WHERE id=$1", f.session.ID, boundary); err != nil {
+						t.Fatal(err)
+					}
+				} else if expiry == "security" || expiry == "host_security" {
+					if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_security s SET checked_at=$2 FROM app.accounts a WHERE a.id=$1 AND s.issuer=a.provider_issuer AND s.subject=a.provider_subject", hostAccount, boundary.Add(-5*time.Minute)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				locker, err := pgx.Connect(f.ctx, f.owner.Config().ConnString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer locker.Close(f.ctx)
+				tx, err := locker.Begin(f.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(f.ctx)
+				if err = scheduleLocks(f.ctx, tx, "host:"+id); err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(f.ctx)
+				done, joined := make(chan error, 1), false
+				defer func() {
+					cancel()
+					_ = tx.Rollback(f.ctx)
+					if !joined {
+						<-done
+					}
+				}()
+				go func() { done <- replay(ctx) }()
+				deadline := time.Now().Add(time.Second)
+				for {
+					var waiting bool
+					if err = f.owner.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND $1=ANY(pg_blocking_pids(pid)))", locker.PgConn().PID()).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					if waiting {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("replay did not wait on host resource")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if expiry != "current" {
+					for scheduleNow(t, f).Before(boundary.Add(20 * time.Millisecond)) {
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+				if err = tx.Commit(f.ctx); err != nil {
+					t.Fatal(err)
+				}
+				err, joined = <-done, true
+				switch expiry {
+				case "current":
+					if err != nil {
+						t.Fatalf("current replay: %v", err)
+					}
+				case "session":
+					if !errors.Is(err, identity.ErrSessionStale) {
+						t.Fatalf("expired session replay: %v", err)
+					}
+				case "security", "host_security":
+					if !errors.Is(err, identity.ErrForbidden) && !errors.Is(err, identity.ErrSecurityUnavailable) {
+						t.Fatalf("expired security replay: %v", err)
+					}
+				}
+				var after int
+				if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.live_operations").Scan(&after); err != nil || before != after {
+					t.Fatalf("replay mutated operation history: %d %d %v", before, after, err)
+				}
+			})
+		}
+	}
 }
 
 func TestDisposableScheduleHostReceiptAndAbort(t *testing.T) {
@@ -118,6 +232,77 @@ func TestDisposableScheduleHostRefresh(t *testing.T) {
 				t.Fatalf("changed capacity retained approval: %+v", h)
 			}
 		})
+	}
+}
+
+func TestDisposableScheduleHostResetRefresh(t *testing.T) {
+	f := newLiveTestFixture(t)
+	id, _ := scheduleReadyHost(t, f, f.session.Account.ID, "reset-host")
+	marker := "reset-" + uuid.NewString()
+	security, err := f.store.accounts.EnsureSecurity(f.ctx, f.session.Key, scheduleNow(t, f), 0, func(context.Context) (identity.SecurityState, error) {
+		return identity.SecurityState{Exists: true, PasswordReset: marker}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.store.Host(f.ctx, f.session, id); err == nil {
+		t.Fatal("old session survived reset")
+	}
+	login := f.session
+	login.ID = uuid.NewString()
+	login.AccessHash = sha256.Sum256([]byte(uuid.NewString()))
+	login.RefreshCiphertext = []byte("synthetic-reauthentication")
+	login.CSRFToken = "local"
+	login.PasswordResetBaseline = marker
+	f.session, err = f.store.accounts.CreateSession(f.ctx, identity.LoginSession{
+		Profile:          identity.Profile{Key: login.Key, Email: "local@example.test", EmailVerified: true, Name: "Local staff"},
+		SecurityRevision: security.Revision, Session: login,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := uuid.NewString()
+	change := scheduling.HostChange{ExpectedRevision: 1, AccountID: f.session.Account.ID, ProviderUserID: "reset-host", Label: "Refreshed host", Enabled: true, Reason: "Refresh after verified reset"}
+	if _, err = f.store.ChangeHost(f.ctx, f.session, request, id, change); err != nil {
+		t.Fatal(err)
+	}
+	h, err := f.store.Host(f.ctx, f.session, id)
+	if err != nil || h.StorageAvailable != nil || h.Status != "unchecked" {
+		t.Fatalf("approval after reset: %+v %v", h, err)
+	}
+	page, err := f.store.Hosts(f.ctx, f.session, "", 100)
+	if err != nil || len(page.Hosts) != 1 || page.Hosts[0].StorageAvailable != nil {
+		t.Fatalf("host list after reset: %+v %v", page, err)
+	}
+	check, err := f.store.LoadHostCheck(f.ctx, request)
+	if err != nil || check.Authority.PasswordReset != marker {
+		t.Fatalf("new check baseline: %+v %v", check, err)
+	}
+	if err = f.store.RecordHostFacts(f.ctx, request, scheduleFacts(t, f, "reset-host")); err != nil {
+		t.Fatal(err)
+	}
+	h, err = f.store.Host(f.ctx, f.session, id)
+	if err != nil || h.StorageAvailable != nil || h.Status == "ready" {
+		t.Fatalf("same capacity revived old approval: %+v %v", h, err)
+	}
+	if _, err = f.store.SetHostReadiness(f.ctx, f.session, uuid.NewString(), id, scheduling.HostReadiness{ExpectedRevision: 2, PurchasedCapacity: 80, StorageAvailable: true, ObservedAt: scheduleNow(t, f), ApprovalReference: "fresh-reset-approval", Reason: "Approve current identity binding"}); err != nil {
+		t.Fatal(err)
+	}
+	h, err = f.store.Host(f.ctx, f.session, id)
+	if err != nil || h.Status != "ready" || h.StorageAvailable == nil || !*h.StorageAvailable {
+		t.Fatalf("fresh readiness: %+v %v", h, err)
+	}
+	change.ExpectedRevision = 2
+	request = uuid.NewString()
+	if _, err = f.store.ChangeHost(f.ctx, f.session, request, id, change); err != nil {
+		t.Fatalf("subsequent explicit refresh: %v", err)
+	}
+	if err = f.store.RecordHostFacts(f.ctx, request, scheduleFacts(t, f, "reset-host")); err != nil {
+		t.Fatal(err)
+	}
+	h, err = f.store.Host(f.ctx, f.session, id)
+	if err != nil || h.Status != "ready" {
+		t.Fatalf("unchanged baseline lost new approval: %+v %v", h, err)
 	}
 }
 

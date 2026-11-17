@@ -416,7 +416,13 @@ func (s *LiveStore) freezeSchedule(ctx context.Context, tx pgx.Tx, session ident
 				return m, err
 			}
 			if !dispatched {
-				return m, live.ErrConflict
+				aborted, err := scheduleDispatchAborted(ctx, tx, prior)
+				if err != nil {
+					return m, err
+				}
+				if !aborted {
+					return m, live.ErrConflict
+				}
 			}
 			m.Owner, m.Instructor, m.Substitute = prior.Mutation.Owner, prior.Mutation.Instructor, prior.Mutation.Substitute
 			if err = lockAnchors(ctx, tx, false, session.Account.ID, m.Owner.AccountID, m.Instructor.AccountID, m.Substitute.AccountID); err != nil {
@@ -429,7 +435,8 @@ func (s *LiveStore) freezeSchedule(ctx context.Context, tx pgx.Tx, session ident
 			m.Work = previous
 			m.Work.OperationID, m.Work.ClassRevision = c.OperationID, c.ExpectedRevision+1
 			m.Work.Authority = authority
-			m.Work.Reconciliation, m.Work.Dispatched = true, true
+			m.Work.Reconciliation, m.Work.Dispatched = dispatched, dispatched
+			m.Work.DispatchRecovery = !dispatched
 			m.Work.ProviderMeetingID = old.ProviderMeetingID
 			return m, s.scheduleEligibility(ctx, tx, m)
 		case "replace":
@@ -556,6 +563,19 @@ func (s *LiveStore) schedulePrecondition(ctx context.Context, tx pgx.Tx, m sched
 		}
 	}
 	if c.Kind == "cancel" || c.Kind == "reconcile" {
+		if w.DispatchRecovery {
+			prior, err := scheduleRequestAt(ctx, tx, m.PreviousRequest)
+			if err != nil {
+				return err
+			}
+			aborted, err := scheduleDispatchAborted(ctx, tx, prior)
+			if err != nil {
+				return err
+			}
+			if !aborted {
+				return live.ErrConflict
+			}
+		}
 		return nil
 	}
 	now, err := scheduleClock(ctx, tx)

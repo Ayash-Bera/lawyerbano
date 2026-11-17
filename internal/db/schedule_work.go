@@ -22,6 +22,35 @@ type scheduleResult struct {
 }
 
 func scheduleDispatchID(id string) string { return scheduleKey("dispatch", id, id) }
+
+func scheduleDispatchAborted(ctx context.Context, tx pgx.Tx, r scheduleRequest) (bool, error) {
+	w := r.Mutation.Work
+	if w.Reconciliation {
+		return false, nil
+	}
+	body := scheduleDispatch{RequestID: w.OperationID, Work: w}
+	id := scheduleDispatchID(w.OperationID)
+	o, a, err := scheduleOperation(ctx, tx, id, "schedule_dispatch", "class", w.ClassID, body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || a != w.Authority {
+		return false, live.ErrRecovery
+	}
+	if o.State != "confirmed" {
+		return false, live.ErrRecovery
+	}
+	if !bytes.Equal(o.Result, scheduleJSON(liveResult{Error: "operation_aborted"})) {
+		return false, nil
+	}
+	var permission bool
+	err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.schedule_dispatches WHERE mutation_id=$1 OR request_id=$2 OR operation_id=$3)", w.MutationOperationID, w.OperationID, id).Scan(&permission)
+	if err != nil || permission {
+		return false, live.ErrRecovery
+	}
+	return true, nil
+}
+
 func scheduleResultHead(ctx context.Context, tx pgx.Tx, r scheduleRequest) (liveOperation, *scheduleResult, error) {
 	var id string
 	err := tx.QueryRow(ctx, "SELECT operation_id FROM app.schedule_result_heads WHERE request_id=$1", r.Mutation.Work.OperationID).Scan(&id)
@@ -48,21 +77,28 @@ func scheduleDispatched(ctx context.Context, tx pgx.Tx, r scheduleRequest, own s
 	var raw []byte
 	err := tx.QueryRow(ctx, "SELECT operation_id,request_id,body FROM app.schedule_dispatches WHERE mutation_id=$1", w.MutationOperationID).Scan(&id, &request, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return w.Reconciliation, nil
+		if w.Reconciliation {
+			return false, live.ErrRecovery
+		}
+		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	original, err := scheduleRequestAt(ctx, tx, w.MutationOperationID)
+	generation, err := scheduleRequestAt(ctx, tx, request)
 	if err != nil {
 		return false, err
 	}
-	body := scheduleDispatch{RequestID: original.Mutation.Work.OperationID, Work: original.Mutation.Work}
-	if request != body.RequestID || !bytes.Equal(raw, scheduleJSON(body)) || id != scheduleDispatchID(request) {
+	g := generation.Mutation.Work
+	body := scheduleDispatch{RequestID: g.OperationID, Work: g}
+	if g.MutationOperationID != w.MutationOperationID || g.ClassID != w.ClassID || g.Reconciliation || g.Dispatched ||
+		(g.OperationID != g.MutationOperationID) != g.DispatchRecovery || !w.Reconciliation && request != w.OperationID ||
+		generation.Operation.State != "confirmed" || scheduleApplied(generation.Operation, generation.Mutation) != nil ||
+		request != body.RequestID || !bytes.Equal(raw, scheduleJSON(body)) || id != scheduleDispatchID(request) {
 		return false, live.ErrRecovery
 	}
 	op, a, err := scheduleOperation(ctx, tx, id, "schedule_dispatch", "class", w.ClassID, body)
-	if err != nil || a != original.Mutation.Work.Authority {
+	if err != nil || a != g.Authority {
 		return false, live.ErrRecovery
 	}
 	if !(id == own && op.State == "prepared") && scheduleApplied(op, body) != nil {

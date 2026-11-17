@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -41,6 +42,134 @@ func scheduleAbort(t *testing.T, f scheduleFixture, id string) {
 	f.journal.fail = ""
 	if err = f.store.ReconcileLive(f.ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDisposableScheduleWorkDispatchAbortSuccessor(t *testing.T) {
+	f := newScheduleFixture(t)
+	c := f.change(f.start)
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, c); err != nil {
+		t.Fatal(err)
+	}
+	original, err := f.store.LoadScheduleWork(f.ctx, c.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.journal.fail = "intent"
+	if _, sent, err := f.store.ClaimScheduleDispatch(f.ctx, c.OperationID); !errors.Is(err, checkout.ErrPending) || sent {
+		t.Fatalf("dispatch intent loss: %v %v", sent, err)
+	}
+	f.journal.fail = ""
+	next := scheduling.Change{OperationID: uuid.NewString(), Kind: "reconcile", ClassID: c.OperationID, ExpectedRevision: 1, Reason: "Recover proven dispatch abort"}
+	if _, err = f.store.ScheduleChange(f.ctx, f.session, next); !errors.Is(err, live.ErrRecovery) {
+		t.Fatalf("pending dispatch successor: %v", err)
+	}
+	scheduleAbort(t, f, scheduleDispatchID(c.OperationID))
+	if _, sent, err := f.store.ClaimScheduleDispatch(f.ctx, c.OperationID); !errors.Is(err, live.ErrConflict) || sent {
+		t.Fatalf("aborted original key: %v %v", sent, err)
+	}
+	f.journal.mu.Lock()
+	abortReceipt := f.journal.records[scheduleDispatchID(c.OperationID)+"applied"]
+	f.journal.mu.Unlock()
+	if _, err = f.store.ScheduleChange(f.ctx, f.session, f.change(f.start)); !errors.Is(err, live.ErrConflict) {
+		t.Fatalf("abort released reservation: %v", err)
+	}
+	contender := next
+	contender.OperationID = uuid.NewString()
+	type outcome struct {
+		id  string
+		err error
+	}
+	start, results := make(chan struct{}), make(chan outcome, 2)
+	for _, change := range []scheduling.Change{next, contender} {
+		go func(change scheduling.Change) {
+			<-start
+			_, err := f.store.ScheduleChange(f.ctx, f.session, change)
+			results <- outcome{change.OperationID, err}
+		}(change)
+	}
+	close(start)
+	winner, wins := "", 0
+	for range 2 {
+		got := <-results
+		if got.err == nil {
+			winner, wins = got.id, wins+1
+		} else if !errors.Is(got.err, live.ErrRecovery) && !errors.Is(got.err, live.ErrConflict) {
+			t.Errorf("successor: %v", got.err)
+		}
+	}
+	if wins != 1 {
+		t.Fatalf("explicit dispatch successor winners: %d", wins)
+	}
+	w, err := f.store.LoadScheduleWork(f.ctx, winner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := original
+	expected.OperationID, expected.ClassRevision = winner, 2
+	expected.DispatchRecovery = true
+	if !reflect.DeepEqual(w, expected) {
+		t.Fatalf("successor changed original work: %+v", w)
+	}
+	if _, sent, err := f.store.ClaimScheduleDispatch(f.ctx, c.OperationID); err == nil || sent {
+		t.Fatalf("stale dispatch: %v %v", sent, err)
+	}
+	if _, sent, err := f.store.ClaimScheduleDispatch(f.ctx, winner); err != nil || !sent {
+		t.Fatalf("fresh dispatch: %v %v", sent, err)
+	}
+	if _, sent, err := f.store.ClaimScheduleDispatch(f.ctx, winner); err != nil || sent {
+		t.Fatalf("repeated dispatch: %v %v", sent, err)
+	}
+	var count int
+	if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.schedule_dispatches WHERE mutation_id=$1", c.OperationID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("dispatch permissions: %d %v", count, err)
+	}
+	if err = f.store.RecordScheduleResult(f.ctx, winner, scheduleMeeting(t, f, w)); err != nil {
+		t.Fatal(err)
+	}
+	readOnly := scheduling.Change{OperationID: uuid.NewString(), Kind: "reconcile", ClassID: c.OperationID, ExpectedRevision: 2, Reason: "Verify recovered dispatch without resend"}
+	if _, err = f.store.ScheduleChange(f.ctx, f.session, readOnly); err != nil {
+		t.Fatal(err)
+	}
+	w, sent, err := f.store.ClaimScheduleDispatch(f.ctx, readOnly.OperationID)
+	if err != nil || sent || !w.Reconciliation || !w.Dispatched || w.DispatchRecovery || w.MutationOperationID != c.OperationID {
+		t.Fatalf("recovered dispatch read-only reconciliation: %+v %v %v", w, sent, err)
+	}
+	if err = f.store.RecordScheduleResult(f.ctx, readOnly.OperationID, scheduleMeeting(t, f, w)); err != nil {
+		t.Fatal(err)
+	}
+	f.journal.mu.Lock()
+	unchanged := abortReceipt != "" && abortReceipt == f.journal.records[scheduleDispatchID(c.OperationID)+"applied"]
+	f.journal.mu.Unlock()
+	if !unchanged {
+		t.Fatal("original abort receipt changed")
+	}
+}
+
+func TestDisposableScheduleWorkDispatchAppliedSuccessor(t *testing.T) {
+	f := newScheduleFixture(t)
+	c := f.change(f.start)
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, c); err != nil {
+		t.Fatal(err)
+	}
+	f.journal.fail = "applied"
+	if _, sent, err := f.store.ClaimScheduleDispatch(f.ctx, c.OperationID); !errors.Is(err, checkout.ErrPending) || sent {
+		t.Fatalf("applied receipt loss: %v %v", sent, err)
+	}
+	f.journal.fail = ""
+	next := scheduling.Change{OperationID: uuid.NewString(), Kind: "reconcile", ClassID: c.OperationID, ExpectedRevision: 1, Reason: "Recover uncertain dispatch receipt"}
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, next); !errors.Is(err, live.ErrRecovery) {
+		t.Fatalf("unconfirmed permission bypassed: %v", err)
+	}
+	if err := f.store.ReconcileLive(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, next); err != nil {
+		t.Fatal(err)
+	}
+	w, sent, err := f.store.ClaimScheduleDispatch(f.ctx, next.OperationID)
+	if err != nil || sent || !w.Reconciliation || !w.Dispatched {
+		t.Fatalf("second mutation permission: %+v %v %v", w, sent, err)
 	}
 }
 
