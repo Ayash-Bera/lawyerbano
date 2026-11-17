@@ -23,8 +23,10 @@ type liveSessionState struct {
 
 func liveSessionProjection(events []liveAppliedEvent, access scheduling.ClassAccess, now time.Time) (liveSessionState, error) {
 	type occurrence struct {
-		state    liveSessionState
-		revision uint64
+		state     liveSessionState
+		revision  uint64
+		meetingID string
+		ownerID   string
 	}
 	states := map[string]occurrence{}
 	for _, application := range events {
@@ -45,10 +47,11 @@ func liveSessionProjection(events []liveAppliedEvent, access scheduling.ClassAcc
 			return liveSessionState{}, live.ErrRecovery
 		}
 		old, found := states[e.OccurrenceID]
-		if found && (old.revision != application.ClassRevision || !old.state.StartedAt.Equal(*e.StartedAt)) {
+		if found && (old.revision != application.ClassRevision || old.meetingID != e.MeetingID || old.ownerID != e.OwnerID || !old.state.StartedAt.Equal(*e.StartedAt)) {
 			return liveSessionState{}, live.ErrRecovery
 		}
 		old.revision, old.state.OccurrenceID, old.state.StartedAt = application.ClassRevision, e.OccurrenceID, e.StartedAt
+		old.meetingID, old.ownerID = e.MeetingID, e.OwnerID
 		if e.EndedAt != nil {
 			if old.state.EndedAt != nil && !old.state.EndedAt.Equal(*e.EndedAt) {
 				return liveSessionState{}, live.ErrRecovery
@@ -78,7 +81,7 @@ func liveSessionProjection(events []liveAppliedEvent, access scheduling.ClassAcc
 			}
 			continue
 		}
-		if item.revision == access.Class.Revision && (out.EndedAt == nil || item.state.EndedAt.After(*out.EndedAt)) {
+		if item.meetingID == access.ProviderMeetingID && item.ownerID == access.ProviderOwnerID && (out.EndedAt == nil || item.state.EndedAt.After(*out.EndedAt)) {
 			out = item.state
 		}
 	}

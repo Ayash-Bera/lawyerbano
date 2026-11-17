@@ -144,6 +144,31 @@ func (s *LiveStore) liveAccessCurrent(ctx context.Context, tx pgx.Tx, session id
 	if err != nil {
 		return out, err
 	}
+	if purpose == "join" {
+		if _, err = s.learningAt(ctx, tx, session, a.Class.BatchID, true, p); err != nil {
+			return out, err
+		}
+	}
+	// Purchase row waits can outlive the owner's security and readiness evidence.
+	owner, err = s.hostAt(ctx, tx, a.Class.HostAccountID, true)
+	if err != nil {
+		return out, err
+	}
+	if owner.Account.Status != "ready" || owner.Facts == nil || owner.Request.Mutation.Binding != r.Mutation.Owner || owner.Facts.UserID != a.ProviderOwnerID || owner.Facts.AccountID != s.options.ProviderAccountID {
+		return out, live.ErrJoinUnavailable
+	}
+	if _, err = s.backgroundActor(ctx, tx, r.Mutation.Owner); err != nil {
+		return out, err
+	}
+	if purpose == "start" && actor.Role == "instructor" {
+		own, err := s.schedulePersonHost(ctx, tx, actor.ID)
+		if err != nil {
+			return out, err
+		}
+		if own.Request.Mutation.Binding != authority || own.Facts.UserID != out.ProviderUserID || own.Facts.Email != out.Email || own.Facts.AccountID != s.options.ProviderAccountID {
+			return out, live.ErrJoinUnavailable
+		}
+	}
 	_, fresh, err := s.browserActor(ctx, tx, session)
 	if err != nil {
 		return out, err
@@ -163,11 +188,6 @@ func (s *LiveStore) liveAccessCurrent(ctx context.Context, tx pgx.Tx, session id
 			return out, identity.ErrForbidden
 		}
 		if err = scheduleAssignment(ctx, tx, a.Class.CourseID, a.Class.BatchID, actor.ID, now, now.Add(time.Microsecond)); err != nil {
-			return out, err
-		}
-	}
-	if purpose == "join" {
-		if _, err = s.learningAt(ctx, tx, session, a.Class.BatchID, true, p); err != nil {
 			return out, err
 		}
 	}

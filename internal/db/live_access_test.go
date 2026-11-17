@@ -12,6 +12,24 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func LiveAccessAccountForTest(ctx context.Context, s *LiveStore, session identity.Session, id string) (string, error) {
+	p, err := s.proof(ctx, "", "")
+	if err != nil {
+		return "", err
+	}
+	l, err := s.learningProof(ctx)
+	if err != nil {
+		return "", err
+	}
+	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (string, error) {
+		if err := s.checkProof(ctx, tx, p); err != nil {
+			return "", err
+		}
+		out, err := s.liveAccessAt(ctx, tx, session, id, 1, "join", l, false)
+		return out.Actor.ID, err
+	})
+}
+
 func TestDisposableLiveAccessCurrentAuthority(t *testing.T) {
 	f := newScheduleFixture(t)
 	f.store.payments = NewPaymentStore(f.store.pool, f.store.accounts, &liveTestJournal{records: map[string]string{}}, PaymentOptions{MerchantContext: "local"})

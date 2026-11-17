@@ -110,4 +110,54 @@ func TestDisposableLiveSessionVerifiedProjection(t *testing.T) {
 			t.Fatalf("applied occurrence: %+v %v", s, err)
 		}
 	}
+	reconcile := scheduling.Change{OperationID: uuid.NewString(), Kind: "reconcile", ClassID: c.OperationID, ExpectedRevision: 1, Reason: "Read-only schedule reconciliation"}
+	if _, err := f.store.ScheduleChange(f.ctx, f.session, reconcile); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := f.store.LoadScheduleWork(f.ctx, reconcile.OperationID)
+	if err != nil || !recovered.Reconciliation || recovered.ClassRevision != 2 {
+		t.Fatal("reconciliation work", recovered, err)
+	}
+	if err = f.store.RecordScheduleResult(f.ctx, reconcile.OperationID, scheduleMeeting(t, f, recovered)); err != nil {
+		t.Fatal(err)
+	}
+	state, err := read()
+	if err != nil || state.EndedAt == nil || !state.EndedAt.Equal(end) || state.OccurrenceID != "local-occurrence" {
+		t.Fatalf("reconciliation lost verified end: %+v %v", state, err)
+	}
+}
+
+func TestLiveSessionEndSurvivesRevision(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	start, end := now.Add(-time.Hour), now.Add(-time.Minute)
+	a := scheduling.ClassAccess{Class: scheduling.Class{ID: uuid.NewString(), Revision: 2, State: scheduling.Scheduled, StartsAt: start, EndsAt: now.Add(time.Hour), OperationStatus: "confirmed"}, ProviderMeetingID: "12345678901", ProviderOwnerID: "owner"}
+	old := liveAppliedEvent{ClassID: a.Class.ID, ClassRevision: 1, Event: live.ProviderEvent{ReceiptID: uuid.NewString(), Event: "meeting.ended", Supported: true, MeetingID: a.ProviderMeetingID, OwnerID: a.ProviderOwnerID, OccurrenceID: "ended", StartedAt: &start, EndedAt: &end, EventAt: end}}
+	for _, purpose := range []string{"join", "start"} {
+		s, err := liveSessionProjection([]liveAppliedEvent{old}, a, now)
+		if err != nil || s.EndedAt == nil || !s.EndedAt.Equal(end) || liveWindowAllows(a, s, purpose, now) {
+			t.Fatalf("revision reopened %s", purpose)
+		}
+	}
+	fresh := old
+	fresh.ClassRevision, fresh.Event.Event, fresh.Event.OccurrenceID = 2, "meeting.started", "new"
+	freshStart := now.Add(-time.Second)
+	fresh.Event.StartedAt, fresh.Event.EndedAt, fresh.Event.EventAt = &freshStart, nil, now
+	s, err := liveSessionProjection([]liveAppliedEvent{old, fresh}, a, now)
+	if err != nil || s.OccurrenceID != "new" || !liveWindowAllows(a, s, "join", now) {
+		t.Fatalf("proven new occurrence: %+v %v", s, err)
+	}
+	for _, field := range []string{"meeting", "owner"} {
+		foreign := old
+		if field == "meeting" {
+			foreign.Event.MeetingID = "98765432101"
+		} else {
+			foreign.Event.OwnerID = "another-owner"
+		}
+		if s, err := liveSessionProjection([]liveAppliedEvent{foreign}, a, now); err != nil || s != (liveSessionState{}) {
+			t.Fatalf("foreign old %s became current: %+v %v", field, s, err)
+		}
+		if s, err := liveSessionProjection([]liveAppliedEvent{old, foreign}, a, now); !errors.Is(err, live.ErrRecovery) || s != (liveSessionState{}) {
+			t.Fatalf("conflicting occurrence %s accepted: %+v %v", field, s, err)
+		}
+	}
 }
