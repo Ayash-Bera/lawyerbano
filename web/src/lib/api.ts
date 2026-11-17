@@ -20,6 +20,37 @@ import {
 } from "./checkout-contract";
 import { canonicalIdSchema } from "./identifiers";
 import {
+  liveOperationSchema,
+  classSchema,
+  classPageSchema,
+  hostSchema,
+  hostPageSchema,
+  createClassSchema,
+  rescheduleSchema,
+  reasonRequestSchema,
+  substituteSchema,
+  hostChangeSchema,
+  hostReadinessSchema,
+  permitRequestSchema,
+  permitSchema,
+  joinCredentialsSchema,
+  activitySchema,
+  teachingRequestSchema,
+  removalRequestSchema,
+  removalEvidenceSchema,
+  removalAuthorizationSchema,
+  type LiveOperation,
+  type ClassFilters,
+  type CreateClass,
+  type ChangeClass,
+  type HostChange,
+  type HostReadiness,
+  type PermitRequest,
+  type TeachingRequest,
+  type RemovalRequest,
+  type RemovalEvidence,
+} from "./live-contract";
+import {
   financeOperationSchema,
   refundSchema,
   refundViewSchema,
@@ -100,6 +131,9 @@ const capabilitiesSchema = z.object({
   finance_reports: z.boolean().default(false),
   documents: z.boolean().default(false),
   payment_exports: z.boolean().default(false),
+  scheduling: z.boolean().default(false),
+  schedule_changes: z.boolean().default(false),
+  live_classes: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 const errorSchema = z.object({
@@ -168,6 +202,7 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     init?: RequestInit,
     pendingOrder = false,
     financeReceipt = false,
+    liveMode?: "read" | "operation",
   ): Promise<{ data: T; status: number }> {
     if (!origin) throw new ApiError("not_configured");
     let response: Response;
@@ -194,7 +229,11 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     }
     if (!response.ok) {
       const parsed = errorSchema.safeParse(body);
-      if (parsed.success)
+      if (
+        parsed.success &&
+        (!liveMode ||
+          canonicalIdSchema.safeParse(parsed.data.request_id).success)
+      )
         throw new ApiError(
           parsed.data.error.code,
           response.status,
@@ -204,19 +243,31 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       throw new ApiError("unavailable", response.status);
     }
     if (response.status === 202 && !pendingOrder) {
-      const receiptSchema = financeReceipt
-        ? financeOperationSchema.refine(
-            (value) => value.status === "pending" || value.status === "confirmed",
-          )
-        : z.object({
-            operation_id: z.string().min(1),
-            status: z.literal("pending"),
-          });
+      if (liveMode === "read")
+        throw new ApiError("invalid_response", response.status);
+      const receiptSchema =
+        liveMode === "operation"
+          ? liveOperationSchema.refine(
+              (value) =>
+                value.status === "pending" || value.status === "confirmed",
+            )
+          : financeReceipt
+            ? financeOperationSchema.refine(
+                (value) =>
+                  value.status === "pending" || value.status === "confirmed",
+              )
+            : z.object({
+                operation_id: z.string().min(1),
+                status: z.literal("pending"),
+              });
       if (!z.object({ data: receiptSchema }).safeParse(body).success)
         throw new ApiError("invalid_response", response.status);
     }
     const parsed = z
-      .object({ request_id: z.string(), data: schema })
+      .object({
+        request_id: liveMode ? canonicalIdSchema : z.string(),
+        data: schema,
+      })
       .safeParse(body);
     if (!parsed.success)
       throw new ApiError("invalid_response", response.status);
@@ -273,7 +324,296 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       to: body.to,
     });
   }
+  async function liveRead<T>(
+    path: string,
+    schema: z.ZodType<T>,
+    init?: RequestInit,
+    statuses = [200],
+  ) {
+    const result = await requestWithStatus(
+      path,
+      schema,
+      init,
+      false,
+      false,
+      "read",
+    );
+    if (!statuses.includes(result.status))
+      throw new ApiError("invalid_response", result.status);
+    return result.data;
+  }
+  async function liveRequest(
+    path: string,
+    key: string,
+    init?: RequestInit,
+    kind?: LiveOperation["kind"],
+    resourceId?: string,
+  ) {
+    canonicalIdSchema.parse(key);
+    const { data: result, status } = await requestWithStatus(
+      path,
+      liveOperationSchema,
+      init,
+      false,
+      false,
+      "operation",
+    );
+    if (
+      ![200, 201, 202].includes(status) ||
+      result.operation_id !== key ||
+      (kind && result.kind !== kind) ||
+      (resourceId &&
+        result.resource_id !== null &&
+        result.resource_id !== resourceId)
+    )
+      throw new ApiError("invalid_response", status);
+    return result;
+  }
+  const liveId = (id: string) =>
+    encodeURIComponent(canonicalIdSchema.parse(id));
+  function classQuery(filters: ClassFilters) {
+    const params = new URLSearchParams({ limit: "20" });
+    if (filters.cursor)
+      params.set("cursor", canonicalIdSchema.parse(filters.cursor));
+    if (filters.batch_id)
+      params.set("batch_id", canonicalIdSchema.parse(filters.batch_id));
+    if (!!filters.from !== !!filters.to) throw new ApiError("invalid_request");
+    if (filters.from && filters.to) {
+      params.set("from", z.iso.datetime().parse(filters.from));
+      params.set("to", z.iso.datetime().parse(filters.to));
+    }
+    return params;
+  }
   return {
+    liveOperation(key: string) {
+      return liveRequest(`/v1/live/operations/${liveId(key)}`, key);
+    },
+    liveClasses(staff = false, filters: ClassFilters = {}) {
+      return liveRead(
+        `/v1/${staff ? "staff/" : ""}classes?${classQuery(filters)}`,
+        classPageSchema,
+      );
+    },
+    async liveClass(id: string, staff = false) {
+      const row = await liveRead(
+        `/v1/${staff ? "staff/" : ""}classes/${liveId(id)}`,
+        classSchema,
+      );
+      if (row.id !== id) throw new ApiError("invalid_response");
+      return row;
+    },
+    liveHosts(cursor?: string) {
+      return liveRead(
+        `/v1/staff/live-hosts?${classQuery({ cursor })}`,
+        hostPageSchema,
+      );
+    },
+    async liveHost(id: string) {
+      const row = await liveRead(
+        `/v1/staff/live-hosts/${liveId(id)}`,
+        hostSchema,
+      );
+      if (row.id !== id) throw new ApiError("invalid_response");
+      return row;
+    },
+    createClass(csrf: string, batchId: string, body: CreateClass, key: string) {
+      return liveRequest(
+        `/v1/staff/batches/${liveId(batchId)}/classes`,
+        key,
+        mutation("POST", csrf, createClassSchema.parse(body), key),
+        "schedule_change",
+        key,
+      );
+    },
+    changeClass(
+      csrf: string,
+      id: string,
+      action: "reschedule" | "replace" | "substitute" | "cancel" | "reconcile",
+      body: ChangeClass,
+      key: string,
+    ) {
+      const schema =
+        action === "reschedule" || action === "replace"
+          ? rescheduleSchema
+          : action === "substitute"
+            ? substituteSchema
+            : reasonRequestSchema;
+      return liveRequest(
+        `/v1/staff/classes/${liveId(id)}/${action}`,
+        key,
+        mutation("POST", csrf, schema.parse(body), key),
+        "schedule_change",
+        action === "replace" ? key : id,
+      );
+    },
+    saveLiveHost(csrf: string, body: HostChange, key: string, id?: string) {
+      const input = hostChangeSchema.parse(body);
+      if (id ? input.expected_revision === 0 : input.expected_revision !== 0)
+        throw new ApiError("invalid_request");
+      return liveRequest(
+        `/v1/staff/live-hosts${id ? `/${liveId(id)}` : ""}`,
+        key,
+        mutation("POST", csrf, input, key),
+        "host_change",
+        id ?? key,
+      );
+    },
+    checkLiveHost(csrf: string, id: string, body: HostReadiness, key: string) {
+      return liveRequest(
+        `/v1/staff/live-hosts/${liveId(id)}/readiness`,
+        key,
+        mutation("POST", csrf, hostReadinessSchema.parse(body), key),
+        "host_readiness",
+        id,
+      );
+    },
+    async issueLivePermit(
+      csrf: string,
+      id: string,
+      body: PermitRequest,
+      key: string,
+    ) {
+      const result = await liveRead(
+        `/v1/classes/${liveId(id)}/permits`,
+        permitSchema,
+        mutation(
+          "POST",
+          csrf,
+          permitRequestSchema.parse(body),
+          canonicalIdSchema.parse(key),
+        ),
+        [200, 201],
+      );
+      if (
+        result.id !== key ||
+        result.class_id !== id ||
+        result.class_revision !== body.expected_revision ||
+        result.purpose !== body.purpose
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async livePermit(
+      key: string,
+      classId: string,
+      revision: number,
+      purpose: PermitRequest["purpose"],
+    ) {
+      const result = await liveRead(
+        `/v1/live/permits/${liveId(key)}`,
+        permitSchema,
+      );
+      if (
+        result.id !== key ||
+        result.class_id !== classId ||
+        result.class_revision !== revision ||
+        result.purpose !== purpose
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async redeemLivePermit(
+      csrf: string,
+      key: string,
+      classId: string,
+      revision: number,
+      role: "student" | "host",
+    ) {
+      const result = await liveRead(
+        `/v1/live/permits/${liveId(key)}/redeem`,
+        joinCredentialsSchema,
+        mutation("POST", csrf, {}),
+      );
+      if (
+        result.class_id !== classId ||
+        result.class_revision !== revision ||
+        result.role !== role
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    async liveActivity(id: string) {
+      const result = await liveRead(
+        `/v1/classes/${liveId(id)}/activity`,
+        activitySchema,
+      );
+      if (
+        result.class_id !== id ||
+        [
+          ...result.boundaries,
+          ...result.participants,
+          ...result.incidents,
+        ].some((row) => row.class_id !== id)
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    changeTeaching(
+      csrf: string,
+      id: string,
+      body: TeachingRequest,
+      key: string,
+    ) {
+      return liveRequest(
+        `/v1/classes/${liveId(id)}/teaching`,
+        key,
+        mutation("POST", csrf, teachingRequestSchema.parse(body), key),
+        "teaching_change",
+        id,
+      );
+    },
+    requestLiveRemoval(
+      csrf: string,
+      id: string,
+      body: RemovalRequest,
+      key: string,
+    ) {
+      return liveRequest(
+        `/v1/classes/${liveId(id)}/removals`,
+        key,
+        mutation("POST", csrf, removalRequestSchema.parse(body), key),
+        "removal_request",
+        body.participant_id,
+      );
+    },
+    async authorizeLiveRemoval(
+      csrf: string,
+      id: string,
+      key: string,
+      participantId: string,
+      revision: number,
+      occurrence: string,
+    ) {
+      const result = await liveRead(
+        `/v1/classes/${liveId(id)}/removals/${liveId(key)}/authorize`,
+        removalAuthorizationSchema,
+        mutation("POST", csrf, {}),
+      );
+      if (
+        result.class_id !== id ||
+        result.class_revision !== revision ||
+        result.operation_id !== key ||
+        result.participant_id !== participantId ||
+        result.occurrence_id !== occurrence
+      )
+        throw new ApiError("invalid_response");
+      return result;
+    },
+    recordLiveRemoval(
+      csrf: string,
+      id: string,
+      operation: string,
+      body: RemovalEvidence,
+      key: string,
+    ) {
+      return liveRequest(
+        `/v1/classes/${liveId(id)}/removals/${liveId(operation)}/evidence`,
+        key,
+        mutation("POST", csrf, removalEvidenceSchema.parse(body), key),
+        "removal_evidence",
+        body.participant_id,
+      );
+    },
     financeOperation(key: string) {
       return financeRequest(
         `/v1/finance/operations/${encodeURIComponent(key)}`,

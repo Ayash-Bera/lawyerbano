@@ -9,6 +9,9 @@ import { CatalogueAdmin } from "./catalogue-admin";
 import { StaffRefunds } from "./finance-refunds";
 import { FinanceReports, Disputes } from "./finance-reports";
 import { Documents } from "./finance-documents";
+import { LiveSchedule } from "./live-schedule";
+import { LiveClassPage } from "./live-class";
+import { LiveHosts } from "./live-hosts";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -30,6 +33,7 @@ const spaces = {
     links: [
       ["Overview", ""],
       ["My batches", "/batches"],
+      ["Schedule", "/schedule"],
       ["Assignments", "/assignments"],
       ["Materials", "/materials"],
       ["Questions", "/questions"],
@@ -45,6 +49,7 @@ const spaces = {
       ["Enquiries", "/leads"],
       ["Courses", "/courses"],
       ["Schedule", "/schedule"],
+      ["Meeting hosts", "/live-hosts"],
       ["Permissions", "/permissions"],
       ["Refunds", "/refunds"],
       ["Finance", "/finance"],
@@ -119,9 +124,19 @@ export function WorkspaceShell({
               ))}
           </nav>
           <div className="min-w-0">
-            {role === "staff" &&
-            section[0] === "refunds" &&
-            section.length <= 2 ? (
+            {section[0] === "schedule" && section.length <= 2 ? (
+              section[1] ? (
+                <LiveClassPage id={section[1]} space={role} />
+              ) : (
+                <LiveSchedule space={role} />
+              )
+            ) : role === "staff" &&
+              section[0] === "live-hosts" &&
+              section.length <= 2 ? (
+              <LiveHosts id={section[1]} />
+            ) : role === "staff" &&
+              section[0] === "refunds" &&
+              section.length <= 2 ? (
               <StaffRefunds id={section[1]} />
             ) : role === "staff" && current === "/finance" ? (
               <FinanceReports />

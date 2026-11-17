@@ -173,6 +173,9 @@ describe("public API boundary", () => {
       finance_reports: false,
       documents: false,
       payment_exports: false,
+      scheduling: false,
+      schedule_changes: false,
+      live_classes: false,
     });
   });
 });
