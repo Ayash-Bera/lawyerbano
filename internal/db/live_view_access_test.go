@@ -17,12 +17,22 @@ func TestDisposableLiveViewsPurchasedScope(t *testing.T) {
 	f := newRegistrationFixture(t)
 	r := db.NewLiveRepository(f.store)
 	c, err := r.Class(f.ctx, f.session, f.class)
-	if err != nil || c.ID != f.class || !c.AllowedActions.Join || c.AllowedActions.Start || c.AllowedActions.Teach || c.Capacity.EntitledStudents != nil {
+	if err != nil || c.ID != f.class || !c.AllowedActions.Join || c.AllowedActions.Start || c.AllowedActions.Teach || c.Capacity.EntitledStudents == nil || *c.Capacity.EntitledStudents != 1 || c.Capacity.Status != "ready" {
 		t.Fatal("current purchased metadata/admission", c, err)
 	}
 	page, err := r.Classes(f.ctx, f.session, scheduling.ClassFilter{Limit: 20})
 	if err != nil || len(page.Classes) != 1 || page.Classes[0].ID != f.class {
 		t.Fatal("purchased list", page, err)
+	}
+	host, err := f.store.Host(f.ctx, f.sa, c.HostAccountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.store.SetHostReadiness(f.ctx, f.sa, uuid.NewString(), host.ID, scheduling.HostReadiness{ExpectedRevision: host.Revision, PurchasedCapacity: 2, StorageAvailable: true, ObservedAt: time.Now().UTC(), ApprovalReference: "synthetic-approved", Reason: "Synthetic capacity warning"}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = r.Class(f.ctx, f.session, f.class); err != nil || c.Capacity.EntitledStudents == nil || *c.Capacity.EntitledStudents != 1 || c.Capacity.Status != "insufficient" || !c.AllowedActions.Join {
+		t.Fatal("capacity warning changed current admission", c, err)
 	}
 	foreign := f.actor(t, "student")
 	if got, err := r.Class(f.ctx, foreign, f.class); !errors.Is(err, live.ErrNotFound) || got.ID != "" {
@@ -49,6 +59,9 @@ func TestDisposableLiveViewsPurchasedScope(t *testing.T) {
 	}
 	if c, err = r.Class(f.ctx, f.session, uuid.NewString()); err == nil || errors.Is(err, live.ErrNotFound) || c.ID != "" {
 		t.Fatal("unknown resource masked blocked authentication", c, err)
+	}
+	if c, err = r.Class(f.ctx, f.sa, f.class); err != nil || c.Capacity.EntitledStudents == nil || *c.Capacity.EntitledStudents != 1 {
+		t.Fatal("potential turnout incorrectly depends on publication or current login", c, err)
 	}
 }
 
@@ -83,6 +96,9 @@ func TestDisposableLiveViewsPurchasedOutsideWindowAndRevoked(t *testing.T) {
 	if err != nil || page.Classes == nil || len(page.Classes) != 0 {
 		t.Fatal("revoked purchase list", page, err)
 	}
+	if c, err = r.Class(f.ctx, f.sa, f.class); err != nil || c.Capacity.EntitledStudents == nil || *c.Capacity.EntitledStudents != 0 {
+		t.Fatal("revoked purchase remained in potential turnout", c, err)
+	}
 }
 
 func TestDisposableLiveViewsCorruptPurchaseHolds(t *testing.T) {
@@ -101,7 +117,7 @@ func TestDisposableLiveViewsCorruptPurchaseHolds(t *testing.T) {
 		t.Fatal("partial scoped page on corrupt evidence", page, err)
 	}
 	c, err := r.Class(f.ctx, f.sa, f.class)
-	if err != nil || c.ID != f.class || c.AllowedActions != (scheduling.Actions{}) {
+	if err != nil || c.ID != f.class || c.AllowedActions != (scheduling.Actions{}) || c.Capacity.EntitledStudents != nil || c.Capacity.Status != "unknown" {
 		t.Fatal("current staff recovery metadata", c, err)
 	}
 }

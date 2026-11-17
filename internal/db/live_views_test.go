@@ -63,7 +63,7 @@ func TestDisposableLiveViewsListScopeAndCursor(t *testing.T) {
 	filter := scheduling.ClassFilter{BatchID: f.batch, Limit: 1}
 	for i, id := range ids {
 		page, err := r.Classes(f.ctx, actor, filter)
-		if err != nil || len(page.Classes) != 1 || page.Classes[0].ID != id || page.Classes[0].Capacity.EntitledStudents != nil {
+		if err != nil || len(page.Classes) != 1 || page.Classes[0].ID != id || page.Classes[0].Capacity.EntitledStudents == nil || *page.Classes[0].Capacity.EntitledStudents != 0 {
 			t.Fatal("sorted scoped cursor", page, err)
 		}
 		if i < 2 {
@@ -199,6 +199,79 @@ func TestDisposableLiveViewsCurrentAuthorityAfterWait(t *testing.T) {
 	}
 }
 
+func TestDisposableLiveViewsCurrentAfterCapacityWait(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "expired"}[expired], func(t *testing.T) {
+			f := newCapacityFixture(t)
+			o := f.purchase(t, f.student)
+			c := f.change(f.start)
+			scheduleConfirm(t, f.scheduleFixture, c)
+			boundary := scheduleNow(t, f.liveTestFixture).Add(2 * time.Second)
+			if expired {
+				if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_sessions SET access_expires_at=$2 WHERE id=$1", f.session.ID, boundary); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tx, err := f.owner.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(f.ctx, "SELECT order_id FROM app.purchase_enrollments WHERE order_id=$1 FOR UPDATE", o.Order.ID); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				class scheduling.Class
+				err   error
+			}
+			ctx, cancel := context.WithCancel(f.ctx)
+			done := make(chan result, 1)
+			joined := false
+			defer func() {
+				cancel()
+				_ = tx.Rollback(f.ctx)
+				if !joined {
+					<-done
+				}
+			}()
+			go func() {
+				v, e := NewLiveRepository(f.store).Class(ctx, f.session, c.OperationID)
+				done <- result{v, e}
+			}()
+			deadline := time.Now().Add(time.Second)
+			for {
+				var waiting bool
+				if err = tx.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid)))").Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("capacity row wait not reached")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if expired {
+				for scheduleNow(t, f.liveTestFixture).Before(boundary) {
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			if err = tx.Commit(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			got := <-done
+			joined = true
+			if expired {
+				if !errors.Is(got.err, identity.ErrSessionStale) || got.class.ID != "" {
+					t.Fatal("expired authority survived cohort wait", got)
+				}
+			} else if got.err != nil || got.class.ID != c.OperationID || got.class.Capacity.EntitledStudents == nil || *got.class.Capacity.EntitledStudents != 1 {
+				t.Fatal("current capacity after observed wait", got)
+			}
+		})
+	}
+}
+
 func TestDisposableLiveViewsActualEvidence(t *testing.T) {
 	f, class, start := eventScheduleFixture(t)
 	r := NewLiveRepository(f.store)
@@ -212,7 +285,7 @@ func TestDisposableLiveViewsActualEvidence(t *testing.T) {
 		if err != nil {
 			t.Fatal("current metadata", err)
 		}
-		if c.ID != class || c.State != scheduling.Scheduled || c.Capacity.EntitledStudents != nil || c.Blockers == nil {
+		if c.ID != class || c.State != scheduling.Scheduled || c.Capacity.EntitledStudents == nil || *c.Capacity.EntitledStudents != 0 || c.Blockers == nil {
 			t.Fatalf("metadata: %+v", c)
 		}
 		return c

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"sort"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/live"
@@ -149,12 +150,19 @@ func (r *LiveRepository) readLiveViews(ctx context.Context, session identity.Ses
 				out.NextCursor = &next
 				break
 			}
-			if err = r.projectLiveView(ctx, tx, session, &v); err != nil {
-				return out, err
-			}
 			facts = append(facts, v)
 		}
+		if err = r.liveViewCapacities(ctx, tx, facts, p.Learning); err != nil {
+			return out, err
+		}
 		for i := range facts {
+			if err = r.projectLiveView(ctx, tx, session, &facts[i]); err != nil {
+				return out, err
+			}
+			c := &facts[i].Class.Class
+			if n := c.Capacity.EntitledStudents; n != nil {
+				c.Capacity = scheduling.EvaluateCapacity(c.Capacity.Purchased, *n, c.Capacity.StaffConnections)
+			}
 			if err = r.liveViewActions(ctx, tx, session, &facts[i], p.Learning); err != nil {
 				return out, err
 			}
@@ -186,6 +194,37 @@ func (r *LiveRepository) readLiveViews(ctx context.Context, session identity.Ses
 		}
 		return out, nil
 	})
+}
+
+func (s *LiveStore) liveViewCapacities(ctx context.Context, tx pgx.Tx, facts []liveAccessFacts, p learningProof) error {
+	counts := make(map[string]*int, len(facts))
+	var batches []string
+	for _, v := range facts {
+		id := v.Class.Class.BatchID
+		if _, found := counts[id]; !found {
+			counts[id] = nil
+			batches = append(batches, id)
+		}
+	}
+	sort.Strings(batches)
+	// Acquire every cohort's rows before sampling counts so a later wait cannot stale an earlier count.
+	for _, id := range batches {
+		if _, err := s.liveEntitledCountAt(ctx, tx, id, p); err != nil {
+			return err
+		}
+	}
+	for _, id := range batches {
+		n, err := s.liveEntitledCountAt(ctx, tx, id, p)
+		if err != nil {
+			return err
+		}
+		counts[id] = n
+	}
+	for i := range facts {
+		c := &facts[i].Class.Class
+		c.Capacity.EntitledStudents, c.Capacity.Status = counts[c.BatchID], "unknown"
+	}
+	return nil
 }
 
 func liveViewCandidates(ctx context.Context, tx pgx.Tx, filter scheduling.ClassFilter) ([]string, error) {
@@ -243,7 +282,6 @@ func (s *LiveStore) projectLiveView(ctx context.Context, tx pgx.Tx, session iden
 		c.RecordingEvidenceAt = &at
 	}
 	v.Class.ProviderOccurrenceID = state.OccurrenceID
-	c.Capacity.EntitledStudents = nil
 	return nil
 }
 
