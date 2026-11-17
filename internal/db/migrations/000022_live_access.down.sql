@@ -1,0 +1,2 @@
+DROP TABLE app.live_registration_permits,app.live_registration_bindings,app.live_registration_result_heads,app.live_registration_results,app.live_registration_dispatches,app.live_registration_heads,app.live_registration_requests,app.live_permit_consumptions,app.live_permit_requests;
+DROP FUNCTION app.protect_live_registration_head(),app.protect_live_access_history();
