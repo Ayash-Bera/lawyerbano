@@ -151,6 +151,220 @@ func TestDisposableMediaReconciliationClaimPredecessor(t *testing.T) {
 	}
 }
 
+func TestDisposableMediaReconciliationPrivacyRevokesProbe(t *testing.T) {
+	for _, privacy := range []string{"false", "unknown"} {
+		t.Run(privacy, func(t *testing.T) {
+			f, delivery, probe, probeCapability, resolved, inputHash, presentationHash := mediaProbeTaskFixture(t)
+			origin := resolved.Parent.ParentWork
+			preparationCapability, err := f.media.mediaAuthorizeProbePreparation(delivery, origin.TaskID)
+			if err != nil {
+				t.Fatal("original ready preparation prerequisite", err)
+			}
+			record := mediaProbeDecodeFixture(t, f, probe, resolved, inputHash, presentationHash)
+			if _, err := f.media.mediaRetainProbeDecode(delivery, probeCapability, record); err != nil {
+				t.Fatal("confirmed probe proof prerequisite", err)
+			}
+			probeResult := mediaObserved(probe, scheduleNow(t, f.liveTestFixture))
+			probeResult.Probe = &record.Evidence
+			if err := f.media.RecordResult(delivery, probe, probeResult); err != nil {
+				t.Fatal("confirmed ready probe prerequisite", err)
+			}
+			projection := func() (string, string, string) {
+				t.Helper()
+				var immutable, head, proof string
+				if err := f.owner.QueryRow(f.ctx, `SELECT (to_jsonb(a)-'observation_operation_id'-'probe_operation_id')::text,observation_operation_id,coalesce(probe_operation_id::text,'') FROM app.media_assets a WHERE part_id=$1 AND generation=$2`, origin.Encoding.Binding.PartID, origin.Encoding.Binding.Generation).Scan(&immutable, &head, &proof); err != nil {
+					t.Fatal(err)
+				}
+				return immutable, head, proof
+			}
+			resultBody := func(task string) []byte {
+				t.Helper()
+				var body []byte
+				if err := f.owner.QueryRow(f.ctx, "SELECT body FROM app.media_work_results WHERE task_id=$1", task).Scan(&body); err != nil {
+					t.Fatal(err)
+				}
+				return body
+			}
+			immutable, head, proof := projection()
+			if head != resolved.Parent.ParentResultOperationID || proof != mediaKey("result", probe.TaskID, nil) {
+				t.Fatal("ready observation and probe pointers prerequisite", head, proof)
+			}
+			originalResult, originalProbe := resultBody(origin.TaskID), resultBody(probe.TaskID)
+			var originalClaim []byte
+			if err := f.owner.QueryRow(f.ctx, "SELECT claim_body FROM app.media_work_requests WHERE task_id=$1", origin.TaskID).Scan(&originalClaim); err != nil {
+				t.Fatal(err)
+			}
+			intent := mediaReconcileIntentFixture(f, origin)
+			uid := resolved.Parent.Asset.UID
+			intent.Purpose, intent.UID = "poll_asset", &uid
+			poll, err := f.media.mediaPlanReconciliation(f.ctx, origin.TaskID, "", intent)
+			if err != nil {
+				t.Fatal("known UID poll prerequisite", err)
+			}
+			asset := mediaAssetObservation(t, f, poll)
+			asset.SignedOnly = nil
+			if privacy == "false" {
+				no := false
+				asset.SignedOnly = &no
+			}
+			negative := mediaObserved(poll, asset.ObservedAt)
+			negative.Reconcile = &media.ReconciliationResult{Asset: &asset}
+			for _, field := range []string{"uid", "account", "marker", "source_generation", "stream_generation"} {
+				changed := asset
+				switch field {
+				case "uid":
+					changed.UID = strings.Repeat("d", 32)
+				case "account":
+					changed.AccountID = "foreign-account"
+				case "marker":
+					changed.Marker = strings.Repeat("d", 64)
+				case "source_generation":
+					changed.Binding.SourceGeneration++
+				case "stream_generation":
+					changed.Binding.Generation++
+				}
+				invalid := negative
+				invalid.Reconcile = &media.ReconciliationResult{Asset: &changed}
+				if err := f.media.RecordResult(f.ctx, poll, invalid); !errors.Is(err, media.ErrValidation) {
+					t.Fatal("negative privacy bypassed immutable identity validation", field, err)
+				}
+			}
+			for range 2 {
+				if err := f.media.RecordResult(f.ctx, poll, negative); err != nil {
+					t.Fatal("retain exact negative privacy and replay", err)
+				}
+			}
+			negativeBody := resultBody(poll.TaskID)
+			wantBody, err := mediaResultBody(negative)
+			if err != nil || !bytes.Equal(negativeBody, wantBody) {
+				t.Fatal("negative observation bytes changed", err)
+			}
+			gotImmutable, head, proof := projection()
+			if gotImmutable != immutable || head != mediaKey("result", poll.TaskID, nil) || proof != "" {
+				t.Fatal("negative known-UID observation must advance head and invalidate probe without rebinding", head, proof)
+			}
+			if err := delivery.Err(); err != nil {
+				t.Fatal("live delivery prerequisite for stale-capability controls", err)
+			}
+			for _, task := range []string{origin.TaskID, poll.TaskID} {
+				if got, err := f.media.mediaAuthorizeProbePreparation(delivery, task); err == nil || !reflect.DeepEqual(got, mediaPreparationCapability{}) {
+					t.Fatal("stale or nonprivate observation authorized preparation", task, err)
+				}
+			}
+			if err := f.media.mediaRecheckProbePreparation(delivery, preparationCapability); err == nil {
+				t.Fatal("old preparation capability survived negative privacy")
+			}
+			if id, err := f.media.mediaPrepareProbe(delivery, origin.TaskID, resolved.Record); err == nil || id != "" {
+				t.Fatal("old preparation replay survived negative privacy", err)
+			}
+			if err := f.media.mediaRecheckProbe(delivery, probeCapability, probe.Probe.Input); err == nil {
+				t.Fatal("old probe capability survived negative privacy")
+			}
+			if got, err := f.media.mediaResolveProbe(delivery, probeCapability, probe.Probe.Input); err == nil || !reflect.DeepEqual(got, mediaProbeResolved{}) {
+				t.Fatal("old probe descriptor resolution survived negative privacy", err)
+			}
+			successor, err := f.media.mediaPlanReconciliation(f.ctx, origin.TaskID, poll.TaskID, intent)
+			if err != nil || successor.TaskID == poll.TaskID || successor.MutationOperationID != origin.MutationOperationID {
+				t.Fatal("negative observation stranded the same-UID successor", err)
+			}
+			ready := mediaAssetObservation(t, f, successor)
+			positive := mediaObserved(successor, ready.ObservedAt)
+			positive.Reconcile = &media.ReconciliationResult{Asset: &ready}
+			for range 2 {
+				if err := f.media.RecordResult(f.ctx, successor, positive); err != nil {
+					t.Fatal("same-UID signed successor and exact replay", err)
+				}
+			}
+			gotImmutable, head, proof = projection()
+			if gotImmutable != immutable || head != mediaKey("result", successor.TaskID, nil) || proof != "" {
+				t.Fatal("signed successor rebound identity or revived old probe", head, proof)
+			}
+			current, err := f.media.mediaAuthorizeProbePreparation(delivery, successor.TaskID)
+			if err != nil || current.parent.OriginTaskID != origin.TaskID || current.parent.CopyClaimOperationID != origin.MutationOperationID || !reflect.DeepEqual(current.parent.Asset, ready) {
+				t.Fatal("current same-UID readiness did not restore preparation authority", err)
+			}
+			if err := f.media.mediaRecheckProbePreparation(delivery, preparationCapability); err == nil {
+				t.Fatal("new readiness revived old preparation identity")
+			}
+			if !bytes.Equal(originalResult, resultBody(origin.TaskID)) || !bytes.Equal(originalProbe, resultBody(probe.TaskID)) || !bytes.Equal(negativeBody, resultBody(poll.TaskID)) {
+				t.Fatal("privacy recovery rewrote historical result bytes")
+			}
+			var claim []byte
+			if err := f.owner.QueryRow(f.ctx, "SELECT claim_body FROM app.media_work_requests WHERE task_id=$1", origin.TaskID).Scan(&claim); err != nil || !bytes.Equal(claim, originalClaim) {
+				t.Fatal("privacy recovery rewrote original claim bytes", err)
+			}
+			restored, err := f.media.LoadWork(f.ctx, origin.TaskID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dispatch, err := f.media.ClaimDispatch(f.ctx, restored); err != nil || dispatch.Claimed || !dispatch.Work.Reconciliation {
+				t.Fatal("privacy recovery granted another copy dispatch", err)
+			}
+			var claims, dispatches int
+			if err := f.owner.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM app.media_work_claims WHERE task_id IN($1,$2,$3,$4)),(SELECT count(*) FROM app.live_operations WHERE kind='media_dispatch' AND resource_id IN($1,$2,$3,$4))`, origin.TaskID, poll.TaskID, successor.TaskID, probe.TaskID).Scan(&claims, &dispatches); err != nil || claims != 1 || dispatches != 1 {
+				t.Fatal("privacy recovery changed original dispatch count", claims, dispatches, err)
+			}
+		})
+	}
+}
+
+func TestDisposableMediaReconciliationAdoptionPrivacy(t *testing.T) {
+	for _, privacy := range []string{"false", "unknown"} {
+		t.Run(privacy, func(t *testing.T) {
+			f, origin := mediaEncodingFixture(t)
+			origin = mediaClaimWork(t, f, origin)
+			intent := mediaReconcileIntentFixture(f, origin)
+			search, err := f.media.mediaPlanReconciliation(f.ctx, origin.TaskID, "", intent)
+			if err != nil {
+				t.Fatal("uncertain-copy search prerequisite", err)
+			}
+			asset := mediaAssetObservation(t, f, search)
+			one := 1
+			found := mediaObserved(search, asset.ObservedAt)
+			found.Reconcile = &media.ReconciliationResult{Search: &media.StreamPage{Assets: []media.StreamAsset{asset}, Complete: true, Total: &one, ObservedAt: asset.ObservedAt}}
+			if err := f.media.RecordResult(f.ctx, search, found); err != nil {
+				t.Fatal("confirmed unique discovery prerequisite", err)
+			}
+			intent.UID = &asset.UID
+			read, err := f.media.mediaPlanReconciliation(f.ctx, origin.TaskID, search.TaskID, intent)
+			if err != nil {
+				t.Fatal("unique candidate readback prerequisite", err)
+			}
+			asset.ObservedAt = scheduleNow(t, f.liveTestFixture)
+			asset.SignedOnly = nil
+			if privacy == "false" {
+				no := false
+				asset.SignedOnly = &no
+			}
+			negative := mediaObserved(read, asset.ObservedAt)
+			negative.Reconcile = &media.ReconciliationResult{Asset: &asset}
+			for range 2 {
+				if err := f.media.RecordResult(f.ctx, read, negative); err != nil {
+					t.Fatal("retain unadoptable observation and exact replay", err)
+				}
+			}
+			var assets int
+			if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.media_assets WHERE part_id=$1", origin.Encoding.Binding.PartID).Scan(&assets); err != nil || assets != 0 {
+				t.Fatal("false or unknown privacy established first association", assets, err)
+			}
+			successor, err := f.media.mediaPlanReconciliation(f.ctx, origin.TaskID, read.TaskID, intent)
+			if err != nil {
+				t.Fatal("unadopted observation stranded a later read", err)
+			}
+			ready := mediaAssetObservation(t, f, successor)
+			positive := mediaObserved(successor, ready.ObservedAt)
+			positive.Reconcile = &media.ReconciliationResult{Asset: &ready}
+			if err := f.media.RecordResult(f.ctx, successor, positive); err != nil {
+				t.Fatal("exact signed successor could not establish first association", err)
+			}
+			var uid, copyID, initial, head string
+			if err := f.owner.QueryRow(f.ctx, "SELECT uid,copy_operation_id,initial_observation_operation_id,observation_operation_id FROM app.media_assets WHERE part_id=$1", origin.Encoding.Binding.PartID).Scan(&uid, &copyID, &initial, &head); err != nil || uid != asset.UID || copyID != origin.MutationOperationID || initial != mediaKey("result", successor.TaskID, nil) || head != initial {
+				t.Fatal("first signed association lost original identity", err)
+			}
+		})
+	}
+}
+
 func TestDisposableMediaEncodingPreflightCapacity(t *testing.T) {
 	f, work := mediaEncodingFixture(t)
 	at := scheduleNow(t, f.liveTestFixture)

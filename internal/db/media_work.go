@@ -553,9 +553,6 @@ func mediaApplyAsset(ctx context.Context, tx pgx.Tx, r mediaRequest, result medi
 	if err != nil || claim == nil || asset.ObservedAt.Before(claim.ClaimedAt) {
 		return media.ErrRecovery
 	}
-	if r.Work.Reconcile != nil && (asset.SignedOnly == nil || !*asset.SignedOnly) {
-		return nil
-	}
 	e := origin.Work.Encoding
 	if asset.AccountID != e.AccountID || asset.Binding != e.Binding || asset.Marker != e.Marker {
 		return media.ErrRecovery
@@ -588,6 +585,9 @@ func mediaApplyAsset(ctx context.Context, tx pgx.Tx, r mediaRequest, result medi
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if r.Work.Reconcile != nil && (asset.SignedOnly == nil || !*asset.SignedOnly) {
+		return nil
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.media_assets(id,part_id,stream_account_id,uid,generation,source_id,source_generation,source_sha256,copy_operation_id,marker,observation_operation_id,
  origin_task_id,origin_envelope_sha256,source_plan_operation_id,original_claimed_at,initial_observation_operation_id)
