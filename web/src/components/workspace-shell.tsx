@@ -12,6 +12,8 @@ import { Documents } from "./finance-documents";
 import { LiveSchedule } from "./live-schedule";
 import { LiveClassPage } from "./live-class";
 import { LiveHosts } from "./live-hosts";
+import { DiscussionWorkspace } from "./discussions";
+import { AnnouncementWorkspace } from "./announcements";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -24,6 +26,7 @@ const spaces = {
       ["Materials", "/materials"],
       ["Assignments", "/assignments"],
       ["Questions", "/questions"],
+      ["Announcements", "/announcements"],
       ["Certificates", "/certificates"],
     ],
   },
@@ -37,6 +40,7 @@ const spaces = {
       ["Assignments", "/assignments"],
       ["Materials", "/materials"],
       ["Questions", "/questions"],
+      ["Announcements", "/announcements"],
     ],
   },
   staff: {
@@ -50,6 +54,8 @@ const spaces = {
       ["Courses", "/courses"],
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
+      ["Questions", "/questions"],
+      ["Announcements", "/announcements"],
       ["Permissions", "/permissions"],
       ["Refunds", "/refunds"],
       ["Finance", "/finance"],
@@ -66,7 +72,7 @@ export function WorkspaceShell({
   role: keyof typeof spaces;
   section?: string[];
 }) {
-  const { state } = useSession();
+  const { state, controller } = useSession();
   const space = spaces[role];
   const current = section.length ? "/" + section.join("/") : "";
   return (
@@ -109,7 +115,7 @@ export function WorkspaceShell({
             {space.links
               .filter(
                 ([, path]) =>
-                  path !== "/permissions" ||
+                  (path !== "/permissions" && !(role === "staff" && path === "/questions")) ||
                   (state.status === "authenticated" &&
                     state.me.account.role === "super_admin"),
               )
@@ -124,7 +130,11 @@ export function WorkspaceShell({
               ))}
           </nav>
           <div className="min-w-0">
-            {section[0] === "schedule" && section.length <= 2 ? (
+            {section[0] === "questions" && section.length <= 3 ? (
+              <DiscussionWorkspace space={role} client={controller.client.discussions} batchId={section[1]} questionId={section[2]} />
+            ) : current === "/announcements" ? (
+              <AnnouncementWorkspace space={role} client={controller.client.announcements} />
+            ) : section[0] === "schedule" && section.length <= 2 ? (
               section[1] ? (
                 <LiveClassPage id={section[1]} space={role} />
               ) : (
