@@ -1,11 +1,13 @@
 # LawyerBano
 
-Local development foundation for the LawyerBano course platform.
+Local implementation of the LawyerBano course platform, with release and recovery gates still open.
 
-The Go API serves published courses and available batches from Postgres and stores validated callback requests. Managed identity, durable sessions, profile completion, scoped staff operations and catalogue administration have local implementations. One-time purchase quotes, guarded order creation, verification, owned recovery and signed webhook intake are implemented behind closed configuration and recovery gates. Live classes, recordings and learning workflows remain unavailable. The default financial/media recovery barrier stays held.
+The Go API serves published courses and available batches from Postgres and stores validated callback requests. Managed identity, durable sessions, catalogue administration, purchases, finance workflows, teaching schedules and live-class entry are wired to the application. Their availability depends on explicit configuration, current authority and independent recovery evidence. The default financial/media recovery barrier stays held.
+
+Recording webhook applications can be projected into durable discovery jobs behind a separate default-false planning flag. The worker confirms and reloads the original discovery Work; it performs no media provider effects. Recording inventory, transfer, verification, encoding, playback, retention execution and complete learning-resource journeys remain unfinished. Source wiring does not establish hosted provider, commercial or device readiness.
 
 Read [configuration](docs/configuration.md) for setup, environment variables and checks. Read [public API](docs/public-api.md) for frontend integration. The reviewed launch plan remains the registered session artifact, not a second repository document.
 
-Run commands with fish. Go selects the project toolchain from go.mod. Node and frontend scripts are defined in web/package.json after the frontend slice is integrated.
+Run commands with fish. Go selects the project toolchain from go.mod. Frontend setup and checks are documented in [web/README.md](web/README.md), with scripts in web/package.json. Backend verification uses `fish scripts/check.fish` and a separate disposable database run with `fish scripts/test-db.fish`; unit runs without explicit test database URLs skip database integration.
 
 No production provider setup or deployment is included. See the identity limits and external proof gates in the configuration guide before enabling account access.

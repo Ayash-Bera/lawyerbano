@@ -82,8 +82,8 @@ func liveWorkerFixture(t *testing.T) (*liveDeliveryStore, liveJobHandler) {
 			return nil
 		}
 	}
-	return s, liveJobHandler{store: s, intake: true, scheduling: true, joining: true,
-		event: processor("event"), host: processor("host"), schedule: processor("schedule"), registration: processor("registration"), recording: processor("recording")}
+	return s, liveJobHandler{store: s, intake: true, scheduling: true, joining: true, discovery: true,
+		event: processor("event"), host: processor("host"), schedule: processor("schedule"), registration: processor("registration"), recording: processor("recording"), prepareDiscovery: processor("discovery")}
 }
 
 func liveMessage(kind string) jobs.Message {
@@ -101,6 +101,7 @@ func TestLiveWorkerRoutesOneDelivery(t *testing.T) {
 		{"live_registration", liveJobKey, []string{"begin", "registration", "complete"}},
 		{"live_permit_registration", liveRegistrationKey, []string{"begin", "prepare", "registration", "complete"}},
 		{"live_recording", liveJobKey, []string{"begin", "recording", "complete"}},
+		{"live_media_prepare", liveJobKey, []string{"begin", "discovery", "complete"}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			s, h := liveWorkerFixture(t)

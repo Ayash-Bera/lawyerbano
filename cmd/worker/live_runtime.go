@@ -10,6 +10,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/Ayash-Bera/lawyerbano/internal/live"
+	"github.com/Ayash-Bera/lawyerbano/internal/media"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/Ayash-Bera/lawyerbano/internal/scheduling"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,7 +18,30 @@ import (
 
 type liveWorkerRuntime struct {
 	store   *db.LiveStore
+	media   *db.MediaStore
 	handler liveJobHandler
+}
+
+func (r *liveWorkerRuntime) configureDiscovery(c config.Media) error {
+	if !c.DiscoveryPlanning {
+		return nil
+	}
+	if r.store == nil || !r.handler.intake || c.StreamAccountID == "" || (c.Environment != "development" && c.Environment != "test" && c.Environment != "production") {
+		return media.ErrUnavailable
+	}
+	r.media = db.NewMediaStore(r.store, db.MediaOptions{Environment: c.Environment, StreamAccountID: c.StreamAccountID, DiscoveryPlanning: true})
+	r.handler.discovery = true
+	r.handler.prepareDiscovery = r.media.PrepareRecordingDiscovery
+	return nil
+}
+
+func (r liveWorkerRuntime) enqueue(ctx context.Context) error {
+	if r.media != nil && r.handler.discovery {
+		if err := r.media.EnqueueRecordingDiscovery(ctx, 100); err != nil {
+			return err
+		}
+	}
+	return r.store.EnqueueLiveTasks(ctx, r.handler.intake, r.handler.scheduling, r.handler.joining, 100)
 }
 
 func newWorkerLiveRuntime(c config.Live, pool *pgxpool.Pool, accounts *db.IdentityStore, payments *db.PaymentStore, journal recovery.EvidenceJournal) (liveWorkerRuntime, error) {
@@ -55,7 +79,7 @@ func newWorkerLiveRuntime(c config.Live, pool *pgxpool.Pool, accounts *db.Identi
 func routeLiveJobs(h liveJobHandler, other func(context.Context, jobs.Message) error) func(context.Context, jobs.Message) error {
 	return func(ctx context.Context, message jobs.Message) error {
 		switch message.Kind {
-		case "live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording":
+		case "live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording", "live_media_prepare":
 			return h.Handle(ctx, message)
 		default:
 			return other(ctx, message)

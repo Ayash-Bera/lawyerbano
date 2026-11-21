@@ -15,6 +15,13 @@ type LiveQueue struct {
 	*Store
 	live                        *LiveStore
 	intake, scheduling, joining bool
+	discovery                   bool
+}
+
+func NewMediaDiscoveryQueue(store *Store, live *LiveStore, intake, scheduling, joining, discovery bool) *LiveQueue {
+	q := NewLiveQueue(store, live, intake, scheduling, joining)
+	q.discovery = intake && discovery
+	return q
 }
 
 func NewLiveQueue(store *Store, live *LiveStore, intake, scheduling, joining bool) *LiveQueue {
@@ -62,7 +69,7 @@ func (q *LiveQueue) Next(ctx context.Context) (*jobs.Message, error) {
 				}
 			}
 			var out liveQueueMessage
-			err := tx.QueryRow(ctx, "SELECT msg_id,read_count,message FROM app.read_live_job($1,$2,$3)", enabled && q.intake, enabled && q.scheduling, enabled && q.joining).Scan(&out.id, &out.count, &out.raw)
+			err := tx.QueryRow(ctx, "SELECT msg_id,read_count,message FROM app.read_live_job($1,$2,$3,$4)", enabled && q.intake, enabled && q.scheduling, enabled && q.joining, enabled && q.discovery).Scan(&out.id, &out.count, &out.raw)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return liveQueueMessage{}, nil
 			}
@@ -83,6 +90,39 @@ func (q *LiveQueue) Next(ctx context.Context) (*jobs.Message, error) {
 	msg, err := jobs.Decode(out.id, out.raw)
 	msg.ReadCount = out.count
 	return &msg, err
+}
+
+func (q *LiveQueue) Archive(ctx context.Context, msg jobs.Message) error {
+	if msg.Kind != "live_media_prepare" {
+		return q.Store.Archive(ctx, msg)
+	}
+	if !q.discovery || q.live == nil {
+		return live.ErrUnavailable
+	}
+	p, err := q.live.proof(ctx, "", "")
+	if err != nil {
+		return err
+	}
+	learning, err := q.live.learningProof(ctx)
+	if err != nil {
+		return err
+	}
+	return withTxErr(ctx, q.Store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := q.live.checkProof(ctx, tx, p); err != nil {
+			return err
+		}
+		if err := q.live.checkLearningProof(ctx, tx, learning); err != nil {
+			return err
+		}
+		var ok bool
+		if err := tx.QueryRow(ctx, "SELECT app.archive_job($1,$2)", msg.ID, msg.ReadCount).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return ErrStaleAttempt
+		}
+		return nil
+	})
 }
 
 type liveQueueMessage struct {

@@ -20,7 +20,10 @@ import (
 
 var mediaEnvironment = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-type MediaOptions struct{ Environment, StreamAccountID string }
+type MediaOptions struct {
+	Environment, StreamAccountID string
+	DiscoveryPlanning            bool
+}
 
 type MediaStore struct {
 	live    *LiveStore
@@ -297,8 +300,18 @@ func (s *MediaStore) mediaReadStateFinal(ctx context.Context, task, own string, 
 		if _, err = s.mediaPlanAuthority(ctx, tx, state.Request.Plan, state.Request.Work, learning, extraTasks...); err != nil {
 			return mediaState{}, err
 		}
-		state.Work.CheckedAt, err = scheduleClock(ctx, tx)
-		if err != nil || media.ValidateWork(state.Work, state.Work.CheckedAt) != nil {
+		now, err := scheduleClock(ctx, tx)
+		state.Work.CheckedAt = now
+		if state.Work.Stage == media.StageDiscovery {
+			var retained bool
+			if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.media_discovery_requests WHERE task_id=$1)", state.Work.TaskID).Scan(&retained); err != nil {
+				return mediaState{}, err
+			}
+			if retained {
+				state.Work.CheckedAt = state.Request.Work.CheckedAt
+			}
+		}
+		if err != nil || media.ValidateWork(state.Work, now) != nil {
 			return mediaState{}, media.ErrRecovery
 		}
 		if err = checkLiveDelivery(ctx, tx); err != nil {
@@ -344,6 +357,18 @@ func (s *MediaStore) mediaPlanWork(ctx context.Context, work media.Work, receipt
 		return mediaError(err)
 	}
 	auth := func(ctx context.Context, tx pgx.Tx) (live.Authority, error) {
+		retained, err := discoveryRequestAt(ctx, tx, work.TaskID)
+		if err == nil {
+			if !s.options.DiscoveryPlanning {
+				return live.Authority{}, media.ErrUnavailable
+			}
+			bound, err := discoveryDeliveryAt(ctx, tx, work.ClassID)
+			if err != nil || bound.ID != retained.ID {
+				return live.Authority{}, ErrStaleAttempt
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return live.Authority{}, err
+		}
 		return s.mediaPlanAuthority(ctx, tx, request.Plan, work, learning)
 	}
 	_, err = s.live.critical(ctx, liveCommand{ID: work.OperationID, Kind: "media_plan", ActorID: work.Authority.AccountID, ResourceKind: "media_task", ResourceID: work.TaskID, Payload: request.Plan}, auth,
@@ -433,6 +458,9 @@ func (s *MediaStore) mediaPlanAuthority(ctx context.Context, tx pgx.Tx, plan med
 		keys = append(keys, "media_task:"+ancestor.Work.TaskID)
 	}
 	if err = scheduleLocks(ctx, tx, keys...); err != nil {
+		return live.Authority{}, err
+	}
+	if err = s.discoveryPlanAt(ctx, tx, plan, work); err != nil {
 		return live.Authority{}, err
 	}
 	stored, _, err := mediaPlanAt(ctx, tx, work.TaskID)

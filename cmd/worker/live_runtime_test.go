@@ -25,7 +25,7 @@ func (noRuntimeJournal) Verify(context.Context, int64, []recovery.Evidence) erro
 }
 
 func TestLiveRuntimeRouting(t *testing.T) {
-	for _, kind := range []string{"live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording"} {
+	for _, kind := range []string{"live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording", "live_media_prepare"} {
 		t.Run(kind, func(t *testing.T) {
 			calls := 0
 			h := routeLiveJobs(liveJobHandler{}, func(context.Context, jobs.Message) error { calls++; return nil })
@@ -101,6 +101,30 @@ func TestLiveRuntimeConstruction(t *testing.T) {
 		if err == nil || v.store != nil {
 			t.Fatal("missing runtime dependency accepted", missing)
 		}
+	}
+}
+
+func TestDiscoveryRuntimeComposition(t *testing.T) {
+	pool := &pgxpool.Pool{}
+	j := noRuntimeJournal{}
+	accounts := db.NewIdentityStore(pool, j)
+	payments := db.NewPaymentStore(pool, accounts, j, db.PaymentOptions{})
+	c := config.Live{Configured: true, Webhooks: true, Provider: live.ZoomConfig{AccountID: "fixture-account"}, InboxEncryptionKey: make([]byte, 32)}
+	r, err := newWorkerLiveRuntime(c, pool, accounts, payments, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.configureDiscovery(config.Media{}); err != nil || r.media != nil || r.handler.discovery {
+		t.Fatal("default discovery enabled", err)
+	}
+	if err = r.configureDiscovery(config.Media{DiscoveryPlanning: true, Environment: "test", StreamAccountID: "fixture-stream"}); err != nil {
+		t.Fatal(err)
+	}
+	if r.media == nil || r.handler.prepareDiscovery == nil || !r.handler.discovery || r.handler.host != nil || r.handler.schedule != nil || r.handler.registration != nil {
+		t.Fatal("planning constructed provider effects")
+	}
+	if err = r.handler.prepareDiscovery(context.Background(), "invalid"); !errors.Is(err, live.ErrValidation) {
+		t.Fatal("production factory callback missing", err)
 	}
 }
 

@@ -23,12 +23,19 @@ import (
 )
 
 func eventScheduleFixture(t *testing.T) (scheduleFixture, string, time.Time) {
+	return eventScheduleFixtureAfter(t, nil)
+}
+
+func eventScheduleFixtureAfter(t *testing.T, after func(scheduleFixture, string)) (scheduleFixture, string, time.Time) {
 	t.Helper()
 	f := newScheduleFixture(t)
 	f.store.payments = NewPaymentStore(f.store.pool, f.store.accounts, &liveTestJournal{records: map[string]string{}}, PaymentOptions{MerchantContext: "local"})
 	f.assign(t, f.instructor, scheduleNow(t, f.liveTestFixture).Add(-2*time.Hour), f.start.Add(24*time.Hour))
 	c := f.change(f.start)
 	scheduleConfirm(t, f, c)
+	if after != nil {
+		after(f, c.OperationID)
+	}
 	start := scheduleNow(t, f.liveTestFixture).Truncate(time.Minute).Add(-30 * time.Minute)
 	oldStart, oldEnd := f.start.Format(time.RFC3339Nano), f.start.Add(time.Hour).Format(time.RFC3339Nano)
 	newStart, newEnd := start.Format(time.RFC3339Nano), start.Add(time.Hour).Format(time.RFC3339Nano)
@@ -96,7 +103,7 @@ func eventScheduleFixture(t *testing.T) (scheduleFixture, string, time.Time) {
 				{"UPDATE app.classes SET result_id=NULL WHERE result_id=$1", []any{oldID}},
 				{"UPDATE app.schedule_results SET operation_id=$1 WHERE operation_id=$2", []any{op.ID, oldID}},
 				{"UPDATE app.schedule_result_heads SET operation_id=$1 WHERE operation_id=$2", []any{op.ID, oldID}},
-				{"UPDATE app.classes SET result_id=$1 WHERE id=$2", []any{op.ID, c.OperationID}},
+				{"UPDATE app.classes SET result_id=$1 WHERE id=$2 AND request_id=$2", []any{op.ID, c.OperationID}},
 				{"DELETE FROM app.live_operations WHERE id=$1", []any{oldID}},
 			} {
 				if _, err = tx.Exec(f.ctx, statement.sql, statement.args...); err != nil {
@@ -113,7 +120,7 @@ func eventScheduleFixture(t *testing.T) (scheduleFixture, string, time.Time) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = tx.Exec(f.ctx, "UPDATE app.schedule_reservations SET starts_at=starts_at+($2::timestamptz-$3::timestamptz),ends_at=ends_at+($2::timestamptz-$3::timestamptz) WHERE class_id=$1", c.OperationID, start, f.start); err != nil {
+	if _, err = tx.Exec(f.ctx, "UPDATE app.schedule_reservations SET starts_at=starts_at+($2::timestamptz-$3::timestamptz),ends_at=ends_at+($2::timestamptz-$3::timestamptz) WHERE request_id=$1", c.OperationID, start, f.start); err != nil {
 		t.Fatal(err)
 	}
 	for _, table := range tables {

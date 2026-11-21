@@ -19,7 +19,9 @@ type liveJobStore interface {
 type liveJobHandler struct {
 	store                                          liveJobStore
 	intake, scheduling, joining                    bool
+	discovery                                      bool
 	event, host, schedule, registration, recording func(context.Context, string) error
+	prepareDiscovery                               func(context.Context, string) error
 }
 
 func (h liveJobHandler) Handle(parent context.Context, message jobs.Message) error {
@@ -45,6 +47,8 @@ func (h liveJobHandler) Handle(parent context.Context, message jobs.Message) err
 		process, enabled = h.registration, enabled && h.scheduling && h.joining
 	case "live_recording":
 		process = h.recording
+	case "live_media_prepare":
+		process, enabled = h.prepareDiscovery, enabled && h.discovery
 	default:
 		return jobs.ErrInvalidContract
 	}

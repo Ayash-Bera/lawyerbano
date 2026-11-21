@@ -96,6 +96,9 @@ func run() error {
 			return err
 		}
 	}
+	if err := liveRuntime.configureDiscovery(cfg.Media); err != nil {
+		return fmt.Errorf("initialize recording discovery planning: %w", err)
+	}
 	handle := func(ctx context.Context, message jobs.Message) error {
 		if message.Kind == "finance_report" || message.Kind == "document_render" || message.Kind == "export_csv" {
 			return financeJobs.Handle(ctx, message)
@@ -148,9 +151,7 @@ func run() error {
 				return
 			case <-ticker.C:
 				if liveRuntime.handler.intake {
-					err := cycleLive(ctx, liveRuntime.store.ReconcileLive, func(c context.Context) error {
-						return liveRuntime.store.EnqueueLiveTasks(c, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, 100)
-					})
+					err := cycleLive(ctx, liveRuntime.store.ReconcileLive, liveRuntime.enqueue)
 					if err != nil && ctx.Err() == nil {
 						log.Warn("live reconciliation or enqueue deferred")
 					}
@@ -189,6 +190,6 @@ func run() error {
 		}
 	}()
 	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
-	queue := db.NewLiveQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining)
+	queue := db.NewMediaDiscoveryQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, cfg.Media.DiscoveryPlanning)
 	return (jobs.Worker{Queue: queue, Handle: routeLiveJobs(liveRuntime.handler, handle), PollInterval: time.Second, Logger: log}).Run(ctx)
 }

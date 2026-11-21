@@ -1,11 +1,12 @@
 # LawyerBano web
 
-Public course discovery and callback requests, with managed sign-in entry, account/profile screens and protected staff views. Account functionality requires the Go identity service and a configured provider. The local public service currently reports authentication unavailable; there is no substitute login or sample account in the application.
+Public course discovery and callback requests, managed sign-in, account/profile screens, purchases, finance views and teaching schedules are wired through the Go API. Live-class entry includes the separate SDK application. Account functionality requires the Go identity service and a configured provider. Capabilities describe the configured service state; this document does not report a running tenant or enabled release settings.
 
 Use Node 22.22 or a compatible supported version. Dependencies are pinned in `package.json` and `package-lock.json`.
 
 ```fish
 npm ci
+npm run sdk:install
 cp .env.example .env.local
 npm run dev -- --hostname 127.0.0.1 --port 3104
 ```
@@ -26,7 +27,7 @@ The session controller shares concurrent renewal within a tab and uses [Web Lock
 
 TanStack Query holds lists in memory, with automatic retries disabled. Logout and account, role or revision changes clear private queries; an epoch fence rejects older responses. Profile and security changes carry CSRF and UUID idempotency keys. A `202 pending` receipt stays pending until an explicit operation check confirms it, followed by a current-record reload.
 
-Students and instructors cannot request platform contact lists. Admin / Moderator has view-only student and enquiry screens. Only super admin sees account role, block and scoped-permission controls. These are interface restrictions in addition to the API's authoritative authorization. Unimplemented purchases, instructor rosters, exports and learning-resource workflows remain unavailable. Phone numbers are required for profile completion but are not verified with an OTP.
+Students and instructors cannot request platform contact lists. Admin / Moderator has view-only student and enquiry screens. Only super admin sees account role, block and scoped-permission controls. These are interface restrictions in addition to the API's authoritative authorization. Purchase history, checkout, refund/document views, financial exports, schedules and live-class entry have mounted journeys with dependency and permission gates. Instructor rosters, complete purchased-batch/assigned-instructor overviews, materials, discussions and recording playback remain unfinished. Phone numbers are required for profile completion but are not verified with an OTP.
 
 Development course fixtures belong to the backend's explicit local seed command. This frontend never creates or implicitly substitutes course data. Fixtures used for review must remain labeled as local development data.
 
@@ -69,4 +70,4 @@ The audit is a point-in-time dependency check, not a claim of complete security 
 
 Final operator/tax details, privacy and retention notices, grievance contact designation, recording notices and per-course refund policies require approval before publication. Current policy routes communicate this status and preserve the sixteen legacy footer destinations through redirects. No tax rate or registration identifier is inferred.
 
-Actual hosted sign-in, provider callbacks, cookie delivery, cross-tab provider rotation, account conflict handling and protected data operations still require a configured tenant and end-to-end verification. Recovery/email/DNS setup remains deferred. Course checkout and protected learning resources are not implemented. Callback receipt means the request was stored, not that a call was scheduled or a notification was delivered. Production delivery and the remaining reviewed launch gates are separate work.
+Actual hosted sign-in, provider callbacks, cookie delivery, cross-tab provider rotation, account conflict handling and protected data operations still require a configured tenant and end-to-end verification. Recovery/email/DNS setup remains deferred. Checkout and live entry source wiring do not establish working merchant or meeting accounts. The backend discovery-planning flag adds no recording player or learning-content release. Callback receipt means the request was stored, not that a call was scheduled or a notification was delivered. Production delivery and the remaining reviewed launch gates are separate work.

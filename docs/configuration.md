@@ -1,6 +1,6 @@
 # Local configuration
 
-This checkout includes the local foundation, identity and authorization, public catalogue and callbacks, purchases, and financial operations described below. The complete launch plan is not finished. Managed identity, payments and private storage have local protocol and repository checks, with no real tenant, merchant or cloud integration proof. Zoom, Stream, general uploads and notification delivery remain later work.
+This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry and recording discovery planning. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, general uploads, complete learning-resource journeys and notification delivery remain unfinished.
 
 ## Start locally
 
@@ -98,7 +98,7 @@ R2 bucket-lock retention is separate operator configuration. This adapter does n
 
 Only an operator can run `go run ./cmd/bootstrap-admin --account-id <existing-account-uuid> --operation-id <stable-uuid>`. It requires complete identity configuration, current independent history and a verified, profile-complete account. There is no public bootstrap route. The shared guard records bootstrap once and protects the last active super admin across concurrent self-demotions. Reuse the same operation UUID when investigating a lost response. This command has not been run against a real account.
 
-Staff lists are current database views of students, callback leads and account permissions. Admin/moderator is one canonical admin role. Only super admins mutate roles, blocks, individual grants and catalogue resources; reserved actions remain nondelegable. Catalogue reads distinguish platform staff from current assigned instructor ancestry. Owned purchase history is separate from learning access. Full finance administration, teaching schedules and media controls remain later work.
+Staff lists are current database views of students, callback leads and account permissions. Admin/moderator is one canonical admin role. Only super admins mutate roles, blocks, individual grants and catalogue resources; reserved actions remain nondelegable. Catalogue reads distinguish platform staff from current assigned instructor ancestry. Owned purchase history is separate from learning access. Finance administration and teaching schedules have configured routes and worker paths described below; recording controls and complete learning-resource journeys remain unfinished.
 
 ## Dependency inventory
 
@@ -167,6 +167,25 @@ Webhook intake can remain enabled while financial effects are held. These flags
 do not clear the recovery barrier or establish vendor, host, recording, device or
 commercial readiness. Server and worker wiring must apply the flags independently
 to each effect path. No local environment values are changed by the example.
+
+`MEDIA_DISCOVERY_PLAN_RELEASE_APPROVED` defaults to false. Enabling it requires
+the exact `APP_ENV`, an explicit `STREAM_ACCOUNT_ID`, configured managed identity
+and purchase history, and configured, released live webhook intake. It does not
+enable scheduling, joining, media transfer or publication. The planning worker
+constructs no media provider adapters and makes no recording, storage or Stream calls.
+
+The bounded scheduler projects independently confirmed `recording.completed`
+applications into immutable discovery requests and receipt aliases. Request,
+class-bound `live_media_prepare` schedule and queue message commit together.
+Replay retains the original schedule snapshot, file manifest, UTC recording day,
+layout policy, task identifiers and Work bytes, including ended or later
+rescheduled occurrences. The existing `live_recording` alert remains separate.
+The worker requires the original message and current delivery lease, confirms the
+plan through the critical journal path, and reloads confirmed discovery work
+before completion. Recovery holds do not spend queue attempts. Pending journal
+confirmation preserves the original operation; aged aborted plans and exhausted
+five-delivery schedules require later operator resolution and are not recreated.
+Discovery planning does not establish a downloaded, verified or playable recording.
 
 ## Financial operations and private artifacts
 

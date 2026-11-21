@@ -25,6 +25,7 @@ type Config struct {
 	Payments             Payments
 	Finance              Finance
 	Live                 Live
+	Media                Media
 }
 
 func Load() (Config, error) {
@@ -99,6 +100,10 @@ func Parse(get func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Live, err = parseLive(get, c.Identity, c.Payments)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Media, err = parseMedia(get, c.Environment, c.Live)
 	if err != nil {
 		return Config{}, err
 	}

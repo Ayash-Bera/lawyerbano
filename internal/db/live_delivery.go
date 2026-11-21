@@ -16,7 +16,7 @@ func (s *LiveStore) BeginLiveDelivery(ctx context.Context, msg jobs.Message) (co
 		return nil, jobs.ErrInvalidContract
 	}
 	switch msg.Kind {
-	case "live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording":
+	case "live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording", "live_media_prepare":
 	default:
 		return nil, jobs.ErrInvalidContract
 	}
@@ -48,7 +48,28 @@ func (s *LiveStore) CompleteLiveDelivery(ctx context.Context) error {
 	if !ok {
 		return ErrStaleAttempt
 	}
+	var proof liveProof
+	var learning learningProof
+	if msg.Kind == "live_media_prepare" {
+		var err error
+		proof, err = s.proof(ctx, "", "")
+		if err != nil {
+			return err
+		}
+		learning, err = s.learningProof(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if msg.Kind == "live_media_prepare" {
+			if err := s.checkProof(ctx, tx, proof); err != nil {
+				return err
+			}
+			if err := s.checkLearningProof(ctx, tx, learning); err != nil {
+				return err
+			}
+		}
 		var completed bool
 		if err := tx.QueryRow(ctx, "SELECT app.complete_live_delivery($1,$2,$3,$4)", msg.ID, msg.ReadCount, msg.Kind, msg.OperationKey).Scan(&completed); err != nil {
 			return fmt.Errorf("complete live delivery: %w", err)
