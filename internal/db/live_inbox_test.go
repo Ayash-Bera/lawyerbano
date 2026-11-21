@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -190,15 +191,60 @@ func TestDisposableLiveInboxChallengeAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
+	entries, err := os.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dependents []string
+	for i := len(entries) - 1; i >= 0; i-- {
+		name := entries[i].Name()
+		if !strings.HasSuffix(name, ".down.sql") || name <= "000023_zz" {
+			continue
+		}
+		body, err := os.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(f.ctx, string(body)); err != nil {
+			t.Fatal("remove dependent migration", name, err)
+		}
+		dependents = append(dependents, strings.TrimSuffix(name, ".down.sql"))
+	}
 	if _, err = tx.Exec(f.ctx, string(down)); err != nil {
 		t.Fatal("down migration", err)
 	}
 	if _, err = tx.Exec(f.ctx, string(up)); err != nil {
 		t.Fatal("up migration", err)
 	}
+	for i := len(dependents) - 1; i >= 0; i-- {
+		body, err := os.ReadFile("migrations/" + dependents[i] + ".up.sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(f.ctx, string(body)); err != nil {
+			t.Fatal("restore dependent migration", dependents[i], err)
+		}
+	}
 	var n int
 	if err = tx.QueryRow(f.ctx, "SELECT count(*) FROM pg_class WHERE oid IN('app.live_webhook_receipts'::regclass,'app.live_webhook_queue'::regclass) AND relrowsecurity").Scan(&n); err != nil || n != 2 {
 		t.Fatal("inbox RLS", n, err)
+	}
+	const receiptFKs = `SELECT count(*) FROM pg_constraint c JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=c.conkey[1]
+ WHERE c.contype='f' AND c.convalidated AND cardinality(c.conkey)=1 AND c.confrelid='app.live_webhook_receipts'::regclass
+ AND ((c.conrelid='app.media_work_requests'::regclass AND a.attname='event_receipt_id')
+ OR (c.conrelid='app.media_discovery_requests'::regclass AND a.attname='primary_receipt_id')
+ OR (c.conrelid='app.media_discovery_receipts'::regclass AND a.attname='receipt_id'))`
+	if err = tx.QueryRow(f.ctx, receiptFKs).Scan(&n); err != nil || n != 3 {
+		t.Fatal("restored media receipt foreign keys", n, err)
+	}
+	if err = tx.Rollback(f.ctx); err != nil {
+		t.Fatal("restore original schema transaction", err)
+	}
+	if v, err := s.LoadLiveWebhook(f.ctx, id); err != nil || !bytes.Equal(v.Raw, raw) {
+		t.Fatal("rollback preserved original receipt", err)
+	}
+	if err = f.owner.QueryRow(f.ctx, receiptFKs).Scan(&n); err != nil || n != 3 {
+		t.Fatal("rollback preserved media receipt foreign keys", n, err)
 	}
 }
 
