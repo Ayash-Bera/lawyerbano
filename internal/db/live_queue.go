@@ -114,6 +114,9 @@ func (q *LiveQueue) Archive(ctx context.Context, msg jobs.Message) error {
 		if err := q.live.checkLearningProof(ctx, tx, learning); err != nil {
 			return err
 		}
+		if err := q.live.discoveryConfirmedDeliveryAt(ctx, tx, msg); err != nil {
+			return err
+		}
 		var ok bool
 		if err := tx.QueryRow(ctx, "SELECT app.archive_job($1,$2)", msg.ID, msg.ReadCount).Scan(&ok); err != nil {
 			return err

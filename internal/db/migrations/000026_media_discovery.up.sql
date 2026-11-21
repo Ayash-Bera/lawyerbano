@@ -67,7 +67,7 @@ BEGIN
  IF r.class_id::text IS DISTINCT FROM e->>'ClassID' OR r.class_revision::text IS DISTINCT FROM e->>'ClassRevision'
   OR r.provider_account_id IS DISTINCT FROM e->'Event'->>'AccountID' OR r.owner_id IS DISTINCT FROM e->'Event'->>'OwnerID'
   OR r.meeting_id IS DISTINCT FROM e->'Event'->>'MeetingID' OR r.occurrence_id IS DISTINCT FROM e->'Event'->>'OccurrenceID'
-  OR r.file_ids IS DISTINCT FROM ARRAY(SELECT DISTINCT jsonb_array_elements_text(e->'Event'->'RecordingFileIDs') ORDER BY 1)
+  OR r.file_ids COLLATE "C" IS DISTINCT FROM ARRAY(SELECT DISTINCT value COLLATE "C" FROM jsonb_array_elements_text(e->'Event'->'RecordingFileIDs') AS files(value) ORDER BY 1)
  THEN RAISE EXCEPTION 'discovery scope mismatch'; END IF;
  SELECT body INTO original FROM app.class_revisions WHERE class_id=r.class_id AND revision=r.class_revision;
  IF NOT FOUND OR original IS DISTINCT FROM r.snapshot_body THEN RAISE EXCEPTION 'discovery original snapshot mismatch'; END IF;

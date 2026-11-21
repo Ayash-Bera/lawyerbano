@@ -107,18 +107,44 @@ func (s *MediaStore) discoveryOriginalAt(ctx context.Context, tx pgx.Tx, d disco
 	if d.Semantic.Environment != s.options.Environment || d.StreamAccount != s.options.StreamAccountID {
 		return media.ErrRecovery
 	}
-	r, err := s.live.liveEventSchedule(ctx, tx, d.Event)
+	return s.live.discoveryOriginalAt(ctx, tx, d)
+}
+
+func (s *LiveStore) discoveryOriginalAt(ctx context.Context, tx pgx.Tx, d discoveryRequest) error {
+	r, err := s.liveEventSchedule(ctx, tx, d.Event)
 	if err != nil || !bytes.Equal(scheduleJSON(r.Mutation), d.Snapshot) {
 		return media.ErrRecovery
 	}
-	chain, frozen, err := s.live.liveEventChainAt(ctx, tx, d.Event.Event)
-	if err != nil || chain.ID != d.ApplyID || frozen == nil || !bytes.Equal(scheduleJSON(*frozen), scheduleJSON(d.Event)) {
+	return s.discoveryAliasAt(ctx, tx, d, d.Event)
+}
+
+func (s *LiveStore) discoveryAliasAt(ctx context.Context, tx pgx.Tx, d discoveryRequest, event liveAppliedEvent) error {
+	var request, apply string
+	var body, hash []byte
+	if err := tx.QueryRow(ctx, "SELECT request_id,apply_operation_id,event_body,event_sha256 FROM app.media_discovery_receipts WHERE receipt_id=$1", event.Event.ReceiptID).Scan(&request, &apply, &body, &hash); err != nil {
 		return media.ErrRecovery
 	}
-	if _, _, err = scheduleOperation(ctx, tx, d.ApplyID, "webhook_apply", "webhook", d.Event.Event.ReceiptID, d.Event); err != nil {
-		return err
+	if request != d.ID || !bytes.Equal(body, scheduleJSON(event)) || !bytes.Equal(hash, hashBytes(body)) ||
+		event.Event.ReceiptID == d.Event.Event.ReceiptID && (apply != d.ApplyID || !bytes.Equal(body, scheduleJSON(d.Event))) {
+		return media.ErrRecovery
 	}
-	return liveEventReceiptAt(ctx, tx, d.Event.Event, nil)
+	var snapshot scheduleMutation
+	if json.Unmarshal(d.Snapshot, &snapshot) != nil {
+		return media.ErrRecovery
+	}
+	meaning, err := discoveryMeaning(d.Semantic.Environment, event, scheduleRequest{Mutation: snapshot}, d.Semantic.Layout)
+	if err != nil || !bytes.Equal(scheduleJSON(meaning), scheduleJSON(d.Semantic)) {
+		return media.ErrRecovery
+	}
+	chain, frozen, err := s.liveEventChainAt(ctx, tx, event.Event)
+	if err != nil || chain.ID != apply || frozen == nil || !bytes.Equal(scheduleJSON(*frozen), body) {
+		return media.ErrRecovery
+	}
+	op, authority, err := scheduleOperation(ctx, tx, apply, "webhook_apply", "webhook", event.Event.ReceiptID, event)
+	if err != nil || op.State != "confirmed" || authority != snapshot.Work.Authority || scheduleApplied(op, event) != nil {
+		return media.ErrRecovery
+	}
+	return liveEventReceiptAt(ctx, tx, event.Event, nil)
 }
 
 func (s *MediaStore) EnqueueRecordingDiscovery(ctx context.Context, limit int) error {
@@ -160,21 +186,19 @@ func (s *MediaStore) EnqueueRecordingDiscovery(ctx context.Context, limit int) e
 				return err
 			}
 			if retained {
-				var task, apply string
-				var body, hash []byte
-				if err = tx.QueryRow(ctx, `SELECT r.task_id,a.apply_operation_id,a.event_body,a.event_sha256 FROM app.media_discovery_receipts a JOIN app.media_discovery_requests r ON r.id=a.request_id WHERE a.receipt_id=$1`, event.Event.ReceiptID).Scan(&task, &apply, &body, &hash); err != nil {
+				var task string
+				if err = tx.QueryRow(ctx, `SELECT r.task_id FROM app.media_discovery_receipts a JOIN app.media_discovery_requests r ON r.id=a.request_id WHERE a.receipt_id=$1`, event.Event.ReceiptID).Scan(&task); err != nil {
 					return media.ErrRecovery
 				}
 				d, err := discoveryRequestAt(ctx, tx, task)
-				if err != nil || !bytes.Equal(body, scheduleJSON(event)) || !bytes.Equal(hash, hashBytes(body)) {
+				if err != nil {
 					return media.ErrRecovery
 				}
 				if err = s.discoveryOriginalAt(ctx, tx, d); err != nil {
 					return err
 				}
-				chain, _, err := s.live.liveEventChainAt(ctx, tx, event.Event)
-				if err != nil || chain.ID != apply {
-					return media.ErrRecovery
+				if err = s.live.discoveryAliasAt(ctx, tx, d, event); err != nil {
+					return err
 				}
 				var scheduled bool
 				if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.live_job_schedules WHERE kind='live_media_prepare' AND operation_key=$1 AND generation=$2)", d.Semantic.Class, d.Generation).Scan(&scheduled); err != nil || !scheduled {
@@ -213,6 +237,9 @@ func (s *MediaStore) EnqueueRecordingDiscovery(ctx context.Context, limit int) e
 				if err != nil || !bytes.Equal(scheduleJSON(d.Semantic), scheduleJSON(meaning)) || !bytes.Equal(d.Snapshot, scheduleJSON(r.Mutation)) {
 					return media.ErrRecovery
 				}
+				if err = s.discoveryOriginalAt(ctx, tx, d); err != nil {
+					return err
+				}
 			} else if errors.Is(err, pgx.ErrNoRows) {
 				var generation int64
 				if err = tx.QueryRow(ctx, "SELECT coalesce(max(generation),0)+1 FROM app.media_discovery_requests WHERE class_id=$1", meaning.Class).Scan(&generation); err != nil {
@@ -228,16 +255,14 @@ func (s *MediaStore) EnqueueRecordingDiscovery(ctx context.Context, limit int) e
 			} else {
 				return err
 			}
-			if err = s.discoveryOriginalAt(ctx, tx, d); err != nil {
-				return err
-			}
 			if _, err = tx.Exec(ctx, `INSERT INTO app.media_discovery_receipts(receipt_id,apply_operation_id,request_id,event_body,event_sha256) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, event.Event.ReceiptID, chain.ID, d.ID, scheduleJSON(event), hashBytes(scheduleJSON(event))); err != nil {
 				return err
 			}
-			var requestID, applyID string
-			var body []byte
-			if err = tx.QueryRow(ctx, "SELECT request_id,apply_operation_id,event_body FROM app.media_discovery_receipts WHERE receipt_id=$1", event.Event.ReceiptID).Scan(&requestID, &applyID, &body); err != nil || requestID != d.ID || applyID != chain.ID || !bytes.Equal(body, scheduleJSON(event)) {
-				return media.ErrRecovery
+			if err = s.discoveryOriginalAt(ctx, tx, d); err != nil {
+				return err
+			}
+			if err = s.live.discoveryAliasAt(ctx, tx, d, event); err != nil {
+				return err
 			}
 			if _, err = tx.Exec(ctx, "SELECT app.enqueue_live_job('live_media_prepare',$1,$2)", meaning.Class, d.Generation); err != nil {
 				return err
@@ -293,6 +318,26 @@ func discoveryDeliveryAt(ctx context.Context, tx pgx.Tx, class string) (discover
 		return discoveryRequest{}, media.ErrRecovery
 	}
 	return discoveryRequestAt(ctx, tx, task)
+}
+
+func (s *LiveStore) discoveryConfirmedDeliveryAt(ctx context.Context, tx pgx.Tx, msg jobs.Message) error {
+	ctx = context.WithValue(ctx, liveDeliveryKey{}, msg)
+	d, err := discoveryDeliveryAt(ctx, tx, msg.OperationKey)
+	if err != nil {
+		return err
+	}
+	if err = s.discoveryOriginalAt(ctx, tx, d); err != nil {
+		return err
+	}
+	r, err := mediaRequestAt(ctx, tx, d.Request.Work.TaskID)
+	if err != nil || r.Plan != d.Request.Plan || !bytes.Equal(r.Raw, d.Request.Raw) {
+		return media.ErrRecovery
+	}
+	op, authority, err := scheduleOperation(ctx, tx, r.Work.OperationID, "media_plan", "media_task", r.Work.TaskID, r.Plan)
+	if err != nil || op.State != "confirmed" || authority != r.Work.Authority || scheduleApplied(op, r.Plan) != nil {
+		return media.ErrRecovery
+	}
+	return nil
 }
 
 func (s *MediaStore) PrepareRecordingDiscovery(ctx context.Context, class string) error {

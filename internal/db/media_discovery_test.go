@@ -121,14 +121,17 @@ func newDiscoveryFixture(t *testing.T) discoveryFixture {
 	return newDiscoveryFixtureAfter(t, nil)
 }
 
-func newDiscoveryFixtureAfter(t *testing.T, after func(scheduleFixture, string)) discoveryFixture {
+func newDiscoveryFixtureAfter(t *testing.T, after func(scheduleFixture, string), files ...string) discoveryFixture {
 	t.Helper()
 	f, class, start := eventScheduleFixtureAfter(t, after)
 	if _, err := f.owner.Exec(f.ctx, "TRUNCATE pgmq.q_lawyerbano_jobs,pgmq.a_lawyerbano_jobs,app.live_job_schedules,app.live_delivery_attempts"); err != nil {
 		t.Fatal(err)
 	}
 	d := discoveryFixture{scheduleFixture: f, media: NewMediaStore(f.store, MediaOptions{Environment: "test", StreamAccountID: "fixture-stream", DiscoveryPlanning: true}), inbox: eventInbox(t, f.liveTestFixture), class: class, start: start}
-	d.receipt = d.recording(t, []string{"file-b", "file-a"}, "initial")
+	if len(files) == 0 {
+		files = []string{"file-b", "file-a"}
+	}
+	d.receipt = d.recording(t, files, "initial")
 	return d
 }
 

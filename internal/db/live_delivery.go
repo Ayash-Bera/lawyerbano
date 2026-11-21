@@ -69,6 +69,9 @@ func (s *LiveStore) CompleteLiveDelivery(ctx context.Context) error {
 			if err := s.checkLearningProof(ctx, tx, learning); err != nil {
 				return err
 			}
+			if err := s.discoveryConfirmedDeliveryAt(ctx, tx, msg); err != nil {
+				return err
+			}
 		}
 		var completed bool
 		if err := tx.QueryRow(ctx, "SELECT app.complete_live_delivery($1,$2,$3,$4)", msg.ID, msg.ReadCount, msg.Kind, msg.OperationKey).Scan(&completed); err != nil {
