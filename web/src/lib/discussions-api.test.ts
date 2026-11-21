@@ -1,0 +1,65 @@
+import { expect, it, vi } from "vitest";
+import {
+  createDiscussionClient,
+  type ProductTransport,
+} from "./discussions-api";
+import { createAnnouncementClient } from "./announcements-api";
+const id = "11111111-1111-4111-8111-111111111111",
+  key = "22222222-2222-4222-8222-222222222222";
+it("binds discussion mutations to the central transport and current revision", async () => {
+  const calls = vi.fn();
+  const request: ProductTransport["request"] = async (path, schema, init) => {
+    calls(path, schema, init);
+    return schema.parse({ question_id: id, reply_id: null, revision: 2 });
+  };
+  const mutation = vi.fn(
+    (method: string, csrf: string, body?: unknown, k?: string) => ({
+      method,
+      headers: { "X-CSRF-Token": csrf, "Idempotency-Key": k ?? "" },
+      body: JSON.stringify(body),
+    }),
+  );
+  const client = createDiscussionClient({ request, mutation });
+  await client.reply(
+    id,
+    id,
+    { body: "<script>plain text</script>", expected_revision: 1 },
+    "csrf",
+    key,
+  );
+  expect(calls).toHaveBeenCalledTimes(1);
+  expect(calls.mock.calls[0][0]).toBe(
+    `/v1/batches/${id}/questions/${id}/replies`,
+  );
+  expect(mutation).toHaveBeenCalledWith(
+    "POST",
+    "csrf",
+    { body: "<script>plain text</script>", expected_revision: 1 },
+    key,
+  );
+  await expect(
+    client.reply(id, id, { body: "", expected_revision: 1 }, "csrf", key),
+  ).rejects.toThrow();
+  expect(calls).toHaveBeenCalledTimes(1);
+});
+it("publishes only explicit scope and revision without recipient input", async () => {
+  const calls = vi.fn();
+  const request: ProductTransport["request"] = async (path, schema, init) => {
+    calls(path, schema, init);
+    return schema.parse({ id, revision: 2, publication: null });
+  };
+  const mutation = vi.fn((method: string) => ({ method }));
+  const client = createAnnouncementClient({ request, mutation });
+  await client.publish(id, { kind: "course", id }, 2, "csrf", key);
+  expect(mutation).toHaveBeenCalledWith(
+    "POST",
+    "csrf",
+    { scope_kind: "course", scope_id: id, expected_revision: 2 },
+    key,
+  );
+  await expect(
+    // @ts-expect-error Exercise invalid scope received at runtime.
+    client.publish(id, { kind: "platform", id }, 2, "csrf", key),
+  ).rejects.toThrow();
+  expect(calls).toHaveBeenCalledTimes(1);
+});

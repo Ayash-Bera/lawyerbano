@@ -1,0 +1,1 @@
+DROP TABLE app.announcement_commands,app.announcement_outbox,app.announcement_recipient_batches,app.announcement_recipients,app.announcement_publications,app.announcement_revisions,app.announcements;
