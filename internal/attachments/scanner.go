@@ -26,7 +26,7 @@ type Scanner interface {
 type ClamdScanner struct{ options ScannerOptions }
 
 func NewClamdScanner(options ScannerOptions) (*ClamdScanner, error) {
-	if options.ConfigVersion == "" || options.ParserPolicyVersion != "text-prose-v2" || options.MaxSignatureAge <= 0 || options.Timeout <= 0 || options.Timeout > 120*time.Second || options.MaxBytes <= 0 || options.MaxBytes > 250<<20 {
+	if options.ConfigVersion == "" || options.ParserPolicyVersion != "text-prose-v3" || options.MaxSignatureAge <= 0 || options.Timeout <= 0 || options.Timeout > 120*time.Second || options.MaxBytes <= 0 || options.MaxBytes > 250<<20 {
 		return nil, ErrValidation
 	}
 	switch options.Network {
@@ -207,12 +207,18 @@ func scannerReply(conn net.Conn) (string, error) {
 	return strings.TrimSuffix(reply, "\x00"), nil
 }
 
+// Complete coverage means this restricted ASCII prose grammar, not arbitrary
+// text decoding: lines <=512 bytes, words <=24 letters (lowercase, title case,
+// or acronyms <=5), decimals <=8 digits, and the separators listed below.
+// At most one decimal or hex-only word may occur between other prose words.
+// Separators and stream chunks cannot reset that ambiguity check.
 type textInspector struct {
-	supported bool
-	token     []byte
-	lineBytes int
-	letters   bool
-	last      byte
+	supported    bool
+	token        []byte
+	lineBytes    int
+	letters      bool
+	last         byte
+	ambiguousRun int
 }
 
 func (p *textInspector) consume(data []byte) {
@@ -251,7 +257,11 @@ func (p *textInspector) finishToken() {
 		return
 	}
 	lower, upper, digits := 0, 0, 0
+	hexOnly := true
 	for _, b := range p.token {
+		if !(b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') {
+			hexOnly = false
+		}
 		switch {
 		case b >= 'a' && b <= 'z':
 			lower++
@@ -265,6 +275,14 @@ func (p *textInspector) finishToken() {
 	number := digits == len(p.token) && digits <= 8
 	if !word && !number {
 		p.supported = false
+	}
+	if number || word && hexOnly {
+		p.ambiguousRun++
+		if p.ambiguousRun > 1 {
+			p.supported = false
+		}
+	} else if word {
+		p.ambiguousRun = 0
 	}
 	if word {
 		p.letters = true

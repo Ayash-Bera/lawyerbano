@@ -28,12 +28,12 @@ func TestLocalClamdCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := fmt.Sprintf("%x", sha256.Sum256(config))
-	options := ScannerOptions{Network: "unix", Address: socket, ConfigVersion: version, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 72 * time.Hour, Timeout: 10 * time.Second, MaxBytes: 2 << 20}
+	options := ScannerOptions{Network: "unix", Address: socket, ConfigVersion: version, ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 72 * time.Hour, Timeout: 10 * time.Second, MaxBytes: 2 << 20}
 	scanner, err := NewClamdScanner(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := ScanPolicy{ConfigVersion: version, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 72 * time.Hour, Formats: []string{"text/plain"}}
+	policy := ScanPolicy{ConfigVersion: version, ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 72 * time.Hour, Formats: []string{"text/plain"}}
 	for _, tc := range []struct {
 		name     string
 		content  []byte
@@ -41,6 +41,9 @@ func TestLocalClamdCorpus(t *testing.T) {
 		coverage string
 	}{
 		{"clean unverified runtime", []byte("Course notes: contract formation.\n"), InspectionRequired, "complete"},
+		{"prose with number and hex word", []byte("The deed is recorded in 2026.\n"), InspectionRequired, "complete"},
+		{"decimal bytes across chunk", []byte(strings.Repeat("Course notes\n", 1260) + "  67 111 117 114"), InspectionRequired, "unsupported"},
+		{"hex words across chunk", []byte(strings.Repeat("Course notes\n", 1260) + "  de ad be ef"), InspectionRequired, "unsupported"},
 		{"late armor", []byte(strings.Repeat("Course notes\n", 50) + "-----BEGIN PGP MESSAGE-----\nYWJjZA=="), InspectionRequired, "unsupported"},
 		{"infected", []byte("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"), Blocked, "unsupported"},
 		{"encrypted", encryptedCorpusZip(t), InspectionRequired, "encrypted"},

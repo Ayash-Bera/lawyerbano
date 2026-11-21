@@ -25,7 +25,7 @@ func (s *stalledScanSource) Read([]byte) (int, error) { <-s.closed; return 0, io
 func (s *stalledScanSource) Close() error             { s.once.Do(func() { close(s.closed) }); return nil }
 func TestClamdDeadlineClosesStalledObject(t *testing.T) {
 	path := scannerProtocolServer(t, "stream: OK", 0, false)
-	s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Timeout: 30 * time.Millisecond, MaxBytes: 100})
+	s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Timeout: 30 * time.Millisecond, MaxBytes: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,6 +54,13 @@ func TestClamdProtocolRequiresExactBytesAndCoverage(t *testing.T) {
 		wrongHash                               bool
 	}{
 		{"text", "Current course notes\n", "stream: OK", "complete", "clean", false},
+		{"prose with number and hex word", "The deed is recorded in 2026.\n", "stream: OK", "complete", "clean", false},
+		{"decimal byte run", "Course notes\n67 111 117 114 115 101", "stream: OK", "unsupported", "clean", false},
+		{"lowercase hex run", "Course notes\nde ad be ef", "stream: OK", "unsupported", "clean", false},
+		{"decimal run across separators", "Course notes\n67,\n111; 117", "stream: OK", "unsupported", "clean", false},
+		{"hex run across separators", "Course notes\nde,\nad; be", "stream: OK", "unsupported", "clean", false},
+		{"decimal bytes across chunk", strings.Repeat("Course notes\n", 1260) + "  67 111 117 114", "stream: OK", "unsupported", "clean", false},
+		{"hex words across chunk", strings.Repeat("Course notes\n", 1260) + "  de ad be ef", "stream: OK", "unsupported", "clean", false},
 		{"infected", "test marker", "stream: TestSignature FOUND", "complete", "infected", false},
 		{"encrypted alert", "test marker", "stream: Heuristics.Encrypted.Zip FOUND", "encrypted", "incomplete", false},
 		{"limit alert", "test marker", "stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND", "limit_exceeded", "incomplete", false},
@@ -72,7 +79,7 @@ func TestClamdProtocolRequiresExactBytesAndCoverage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := scannerProtocolServer(t, tc.reply, 0, false)
-			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test-config", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 64 << 10})
+			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test-config", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 64 << 10})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +98,7 @@ func TestClamdProtocolRequiresExactBytesAndCoverage(t *testing.T) {
 				t.Fatalf("scan %+v: %v", evidence, err)
 			}
 			if tc.coverage == "unsupported" {
-				policy := ScanPolicy{ConfigVersion: "test-config", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}
+				policy := ScanPolicy{ConfigVersion: "test-config", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}
 				if state := EvaluateScan(FrozenObject{SHA256: digest, Bytes: int64(len(tc.content))}, evidence, policy, time.Now().UTC()); state != InspectionRequired {
 					t.Fatal("unsupported content released", state)
 				}
@@ -116,7 +123,7 @@ func TestClamdDoesNotAttestCallerConfiguration(t *testing.T) {
 					runtimeConfig.Store("parsers-disabled")
 				}
 			})
-			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: configured, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 1024})
+			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: configured, ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 1024})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -135,7 +142,7 @@ func TestClamdDoesNotAttestCallerConfiguration(t *testing.T) {
 			if scanner.ReleaseReady() {
 				t.Fatal("unverified runtime advertised release")
 			}
-			policy := ScanPolicy{ConfigVersion: configured, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}
+			policy := ScanPolicy{ConfigVersion: configured, ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}
 			if got := EvaluateScan(object, evidence, policy, time.Now().UTC()); got != InspectionRequired {
 				t.Fatal("unproved daemon released", got)
 			}
@@ -158,7 +165,7 @@ func TestClamdRefusesStaleTimeoutChangedSignaturesAndLimits(t *testing.T) {
 			if tc.stale {
 				age = time.Nanosecond
 			}
-			s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: age, Timeout: 50 * time.Millisecond, MaxBytes: 1024})
+			s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: age, Timeout: 50 * time.Millisecond, MaxBytes: 1024})
 			if err != nil {
 				t.Fatal(err)
 			}

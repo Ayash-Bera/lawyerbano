@@ -40,6 +40,57 @@ func (s *blockedFreezeStore) Read(ctx context.Context, ref ObjectRef) (io.ReadCl
 	}
 	return s.freezeMemory.Read(ctx, ref)
 }
+func waitForBlockedFreeze(ctx context.Context, entered, finished <-chan struct{}, budget time.Duration) error {
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case <-entered:
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("context ended before blocked entry was observed: %w", err)
+		}
+		return nil
+	case <-finished:
+		return errors.New("freeze returned before blocked entry was observed")
+	case <-ctx.Done():
+		return fmt.Errorf("context ended before blocked entry: %w", ctx.Err())
+	case <-timer.C:
+		return errors.New("blocked entry exceeded test wait budget")
+	}
+}
+
+func TestFreezeEntryWaitIsBounded(t *testing.T) {
+	for _, kind := range []string{"deadline before entry", "return before entry", "no entry"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			entered, finished := make(chan struct{}), make(chan struct{})
+			if kind == "deadline before entry" {
+				cancel()
+				ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+				defer cancel()
+			}
+			if kind == "return before entry" {
+				close(finished)
+			}
+			done := make(chan error, 1)
+			go func() { done <- waitForBlockedFreeze(ctx, entered, finished, 10*time.Millisecond) }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("unreached blocked read counted as evidence")
+				}
+			case <-time.After(100 * time.Millisecond):
+				close(entered)
+				select {
+				case <-done:
+				case <-time.After(100 * time.Millisecond):
+					t.Error("entry waiter did not exit after cleanup")
+				}
+				t.Fatal("entry waiter exceeded bounded failure window")
+			}
+		})
+	}
+}
 func TestFreezeCancellationClosesOwnedReaders(t *testing.T) {
 	for _, stage := range []string{"staging/", "frozen/"} {
 		for _, deadline := range []bool{false, true} {
@@ -49,7 +100,7 @@ func TestFreezeCancellationClosesOwnedReaders(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				if deadline {
 					cancel()
-					ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+					ctx, cancel = context.WithTimeout(context.Background(), 250*time.Millisecond)
 				}
 				defer cancel()
 				type outcome struct {
@@ -57,11 +108,24 @@ func TestFreezeCancellationClosesOwnedReaders(t *testing.T) {
 					err    error
 				}
 				done := make(chan outcome, 1)
+				finished := make(chan struct{})
 				go func() {
+					defer close(finished)
 					object, err := (Freezer{Store: store, TempDir: dir}).Freeze(ctx, freezePlan(), func(context.Context) error { return nil }, func(context.Context, FreezePlan) error { return nil })
 					done <- outcome{object, err}
 				}()
-				<-store.source.entered
+				defer func() {
+					cancel()
+					_ = store.source.Close()
+					select {
+					case <-finished:
+					case <-time.After(200 * time.Millisecond):
+						t.Error("owned freeze did not exit during bounded cleanup")
+					}
+				}()
+				if err := waitForBlockedFreeze(ctx, store.source.entered, finished, 100*time.Millisecond); err != nil {
+					t.Fatal("cancellation target was not established:", err)
+				}
 				if !deadline {
 					cancel()
 				}
@@ -70,9 +134,7 @@ func TestFreezeCancellationClosesOwnedReaders(t *testing.T) {
 					if result.object != (FrozenObject{}) || !errors.Is(result.err, ctx.Err()) {
 						t.Fatal("canceled freeze emitted object", result)
 					}
-				case <-time.After(200 * time.Millisecond):
-					_ = store.source.Close()
-					<-done
+				case <-time.After(500 * time.Millisecond):
 					t.Fatal("cancellation did not close owned read")
 				}
 				if stage == "staging/" && store.frozen != "" {
