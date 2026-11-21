@@ -17,6 +17,7 @@ var (
 	ErrLeaseLost   = errors.New("attachment work lease lost")
 	ErrIntegrity   = errors.New("attachment byte integrity mismatch")
 	ErrNotFound    = errors.New("attachment not found")
+	ErrScanRetry   = errors.New("attachment inspection retry scheduled")
 )
 
 type Purpose string

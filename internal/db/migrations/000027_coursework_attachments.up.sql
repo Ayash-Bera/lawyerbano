@@ -161,6 +161,7 @@ CREATE TABLE app.attachment_work (
  reason text NOT NULL DEFAULT '' CHECK(length(reason)<=100),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(upload_id,kind,operation_generation),
+ UNIQUE(id,upload_id),
  CHECK(message_id IS NULL OR message_id>0),
  CHECK((first_started_at IS NULL)=(deadline_at IS NULL)),
  CHECK(deadline_at=first_started_at+5*budget_ms*interval '1 millisecond'),
@@ -235,7 +236,8 @@ CREATE TABLE app.attachment_receipts (
     OR (purpose='submission' AND assignment_id IS NOT NULL AND material_id IS NULL)),
  UNIQUE(id,material_id,batch_id),
  UNIQUE(id,assignment_id,batch_id,owner_id),
- UNIQUE(id,sha256,byte_length)
+ UNIQUE(id,sha256,byte_length),
+ UNIQUE(id,upload_id)
 );
 CREATE INDEX attachment_receipt_material ON app.attachment_receipts(material_id,batch_id);
 CREATE INDEX attachment_receipt_assignment ON app.attachment_receipts(assignment_id,batch_id,owner_id);
@@ -243,6 +245,9 @@ CREATE INDEX attachment_receipt_owner ON app.attachment_receipts(owner_id);
 CREATE INDEX attachment_receipt_batch ON app.attachment_receipts(batch_id);
 CREATE TABLE app.attachment_scan_attempts (
  id uuid PRIMARY KEY,
+ work_id uuid NOT NULL,
+ upload_id uuid NOT NULL,
+ lease_generation bigint NOT NULL CHECK(lease_generation BETWEEN 1 AND 5),
  receipt_id uuid NOT NULL REFERENCES app.attachment_receipts(id),
  sha256 bytea NOT NULL CHECK(octet_length(sha256)=32),
  byte_length bigint NOT NULL CHECK(byte_length>0),
@@ -250,9 +255,14 @@ CREATE TABLE app.attachment_scan_attempts (
  evidence jsonb NOT NULL CHECK(jsonb_typeof(evidence)='object'),
  finished_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  released_at timestamptz,
+ retry_at timestamptz,
+ CHECK(retry_at IS NULL OR (state='scan_error' AND retry_at>finished_at)),
  CHECK((state='released')=(released_at IS NOT NULL)),
  CHECK(released_at IS NULL OR released_at>=finished_at),
  FOREIGN KEY(receipt_id,sha256,byte_length) REFERENCES app.attachment_receipts(id,sha256,byte_length),
+ FOREIGN KEY(work_id,upload_id) REFERENCES app.attachment_work(id,upload_id),
+ FOREIGN KEY(receipt_id,upload_id) REFERENCES app.attachment_receipts(id,upload_id),
+ UNIQUE(work_id,lease_generation),
  UNIQUE(id,receipt_id,state)
 );
 CREATE INDEX attachment_scan_receipt ON app.attachment_scan_attempts(receipt_id,finished_at,id);
@@ -340,6 +350,9 @@ BEGIN
  OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RETURN; END IF;
  SELECT * INTO w FROM app.attachment_work WHERE id=target FOR UPDATE;
  IF NOT FOUND OR w.message_id IS DISTINCT FROM message OR w.kind<>task_kind OR w.state='held' THEN RETURN; END IF;
+ IF w.phase='scan' AND w.state<>'complete' AND EXISTS(
+  SELECT 1 FROM app.attachment_scan_attempts a WHERE a.work_id=w.id
+   AND (a.lease_generation=delivery OR a.retry_at>clock_timestamp())) THEN RETURN; END IF;
  IF w.read_count=delivery THEN
   IF w.lease_until>clock_timestamp() AND w.deadline_at>clock_timestamp() THEN RETURN QUERY SELECT w.lease_generation,w.lease_until; END IF;
   RETURN;
@@ -386,7 +399,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
    AND r.object_key='frozen/'||u.id::text||'/'||w.id::text AND r.sha256=w.prepared_hash AND r.byte_length=u.expected_bytes)
   WHEN 'scan' THEN EXISTS(SELECT 1 FROM app.attachment_receipts r JOIN app.attachment_scan_heads h ON h.receipt_id=r.id
    JOIN app.attachment_scan_attempts a ON a.id=h.scan_id AND a.receipt_id=r.id AND a.state=h.state
-   WHERE r.upload_id=u.id AND a.id=w.id AND a.sha256=r.sha256 AND a.byte_length=r.byte_length)
+   WHERE r.upload_id=u.id AND a.work_id=w.id AND a.retry_at IS NULL AND a.sha256=r.sha256 AND a.byte_length=r.byte_length)
   WHEN 'cleanup' THEN u.state IN ('canceled','expired')
   ELSE false END);
 $$;
@@ -410,5 +423,22 @@ BEGIN
  RETURN app.check_attachment_delivery(message,delivery,operation,generation) AND app.attachment_effect_complete(operation);
 END $$;
 
+CREATE FUNCTION app.defer_attachment_scan(message bigint,delivery integer,target uuid,generation bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE retry_at timestamptz;
+BEGIN
+ IF app.check_attachment_delivery(message,delivery,target,generation) IS NOT TRUE THEN RETURN false; END IF;
+ SELECT a.retry_at INTO retry_at FROM app.attachment_scan_attempts a JOIN app.attachment_work w ON w.id=a.work_id
+  JOIN app.attachment_scan_heads h ON h.scan_id=a.id AND h.receipt_id=a.receipt_id
+  WHERE w.id=target AND w.kind='attachment_scan' AND w.state='running' AND a.lease_generation=generation
+   AND a.state='scan_error' AND a.retry_at>clock_timestamp() AND a.retry_at<w.deadline_at AND delivery<5;
+ IF NOT FOUND THEN RETURN false; END IF;
+ UPDATE pgmq.q_lawyerbano_jobs SET vt=retry_at WHERE msg_id=$1;
+ UPDATE app.attachment_work SET lease_until=least(lease_until,retry_at) WHERE id=target;
+ RETURN true;
+END $$;
+
 REVOKE ALL ON FUNCTION app.enqueue_attachment_work(uuid),app.claim_attachment_delivery(bigint,integer,text,uuid),app.check_attachment_delivery(bigint,integer,uuid,bigint),app.renew_attachment_delivery(bigint,integer,uuid,bigint),app.finish_attachment_delivery(bigint,integer,uuid,bigint),app.attachment_delivery_completed(bigint,integer,text,text),app.attachment_effect_complete(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.enqueue_attachment_work(uuid),app.claim_attachment_delivery(bigint,integer,text,uuid),app.check_attachment_delivery(bigint,integer,uuid,bigint),app.renew_attachment_delivery(bigint,integer,uuid,bigint),app.finish_attachment_delivery(bigint,integer,uuid,bigint),app.attachment_delivery_completed(bigint,integer,text,text) TO lawyerbano_runtime;
+REVOKE ALL ON FUNCTION app.defer_attachment_scan(bigint,integer,uuid,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.defer_attachment_scan(bigint,integer,uuid,bigint) TO lawyerbano_runtime;

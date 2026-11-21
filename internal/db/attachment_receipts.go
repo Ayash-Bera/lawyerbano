@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
+	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"strings"
@@ -85,7 +86,8 @@ func (s *AttachmentStore) CommitReceipt(ctx context.Context, w attachments.Work,
 	})
 }
 func (s *AttachmentStore) CommitScan(ctx context.Context, w attachments.Work, evidence attachments.ScanEvidence, policy attachments.ScanPolicy) error {
-	return s.workChange(ctx, w, func(ctx context.Context, tx pgx.Tx, current attachments.Work) error {
+	retry := false
+	err := s.workChange(ctx, w, func(ctx context.Context, tx pgx.Tx, current attachments.Work) error {
 		if current.Phase != "scan" || current.Upload.Receipt == nil {
 			return attachments.ErrConflict
 		}
@@ -96,11 +98,20 @@ func (s *AttachmentStore) CommitScan(ctx context.Context, w attachments.Work, ev
 		if evidence.SHA256 != r.Object.SHA256 || evidence.Bytes != r.Object.Bytes {
 			return attachments.ErrIntegrity
 		}
-		if current.State != "running" || current.Upload.State != attachments.Quarantined || current.Upload.Revision != current.ExpectedRevision {
+		var attempts, lastGeneration int64
+		if err := tx.QueryRow(ctx, `SELECT count(*),coalesce(max(lease_generation),0) FROM app.attachment_scan_attempts WHERE work_id=$1`, current.Message.OperationKey).Scan(&attempts, &lastGeneration); err != nil {
+			return err
+		}
+		if lastGeneration == current.LeaseGeneration {
+			retry = true
+			return nil
+		}
+		allowedState := current.Upload.State == attachments.Quarantined && attempts == 0 || current.Upload.State == attachments.ScanError && attempts > 0
+		if current.State != "running" || !allowedState || current.Upload.Revision != current.ExpectedRevision+uint64(attempts) {
 			return attachments.ErrConflict
 		}
-		var now time.Time
-		if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		var now, deadline time.Time
+		if err := tx.QueryRow(ctx, "SELECT clock_timestamp(),deadline_at FROM app.attachment_work WHERE id=$1", current.Message.OperationKey).Scan(&now, &deadline); err != nil {
 			return err
 		}
 		state := attachments.EvaluateScan(r.Object, evidence, policy, now)
@@ -116,20 +127,45 @@ func (s *AttachmentStore) CommitScan(ctx context.Context, w attachments.Work, ev
 		if state == attachments.Released {
 			releasedAt = &now
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO app.attachment_scan_attempts(id,receipt_id,sha256,byte_length,state,evidence,finished_at,released_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, current.Message.OperationKey, r.ID, digest, r.Object.Bytes, state, string(body), now, releasedAt); err != nil {
+		var retryAt *time.Time
+		next := now.Add(time.Second * time.Duration(1<<uint(current.Message.ReadCount-1)))
+		if state == attachments.ScanError && current.Message.ReadCount < jobs.MaxDeliveries && next.Before(deadline) {
+			retryAt = &next
+		}
+		attemptID := current.Message.OperationKey
+		if attempts > 0 {
+			attemptID = uuid.NewString()
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO app.attachment_scan_attempts(id,work_id,upload_id,lease_generation,receipt_id,sha256,byte_length,state,evidence,finished_at,released_at,retry_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, attemptID, current.Message.OperationKey, current.Upload.ID, current.LeaseGeneration, r.ID, digest, r.Object.Bytes, state, string(body), now, releasedAt, retryAt); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO app.attachment_scan_heads(receipt_id,scan_id,state) VALUES($1,$2,$3)`, r.ID, current.Message.OperationKey, state); err != nil {
+		if _, err = tx.Exec(ctx, `INSERT INTO app.attachment_scan_heads(receipt_id,scan_id,state) VALUES($1,$2,$3) ON CONFLICT(receipt_id) DO UPDATE SET scan_id=EXCLUDED.scan_id,state=EXCLUDED.state`, r.ID, attemptID, state); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE app.attachment_uploads SET state=$2,revision=revision+1 WHERE id=$1`, current.Upload.ID, state); err != nil {
 			return err
+		}
+		if retryAt != nil {
+			if _, err = tx.Exec(ctx, `UPDATE app.attachment_work SET reason='scan_retry_pending' WHERE id=$1`, current.Message.OperationKey); err != nil {
+				return err
+			}
+			if err = tx.QueryRow(ctx, "SELECT app.defer_attachment_scan($1,$2,$3,$4)", current.Message.ID, current.Message.ReadCount, current.Message.OperationKey, current.LeaseGeneration).Scan(&retry); err != nil {
+				return err
+			}
+			if !retry {
+				return attachments.ErrLeaseLost
+			}
+			return nil
 		}
 		if _, err = tx.Exec(ctx, `UPDATE app.attachment_work SET state='complete',reason=$2 WHERE id=$1`, current.Message.OperationKey, string(state)); err != nil {
 			return err
 		}
 		return finishAttachmentWork(ctx, tx, current)
 	})
+	if err == nil && retry {
+		return attachments.ErrScanRetry
+	}
+	return err
 }
 
 func readAttachmentReceipt(ctx context.Context, tx pgx.Tx, u attachments.Upload) (*attachments.Receipt, error) {
