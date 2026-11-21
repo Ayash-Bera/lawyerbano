@@ -132,13 +132,13 @@ func (s *CourseworkStore) Batches(ctx context.Context, session identity.Session,
 		}
 		for _, b := range candidates {
 			if student {
-				if b.AccessState == "active" {
-					_, err = s.learning.learningAt(ctx, tx, session, b.ID, true, lp)
-					if errors.Is(err, identity.ErrForbidden) {
+				_, err = s.learning.learningAt(ctx, tx, session, b.ID, true, lp)
+				if errors.Is(err, identity.ErrForbidden) {
+					if b.AccessState == "active" {
 						b.AccessState = "unavailable"
-					} else if err != nil {
-						return out, err
 					}
+				} else if err != nil {
+					return out, err
 				}
 			} else {
 				if _, err = s.staffAt(ctx, tx, session, b.ID, authorization.ViewLearningState, p); errors.Is(err, identity.ErrForbidden) {
