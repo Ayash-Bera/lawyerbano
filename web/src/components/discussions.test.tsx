@@ -211,3 +211,74 @@ it("shows publication as pending delivery and retains immutable history access",
   ).toBeTruthy();
   expect(document.querySelector("img[src=x]")).toBeNull();
 });
+
+it("retains an accepted announcement command through attempted audience changes", async () => {
+  const posts: { key: string | null; body: unknown }[] = [];
+  const accepted = new Set<string>();
+  let release: (() => void) | undefined;
+  const h = await setup("super_admin", async (_path, init) => {
+    if (init?.method === "POST") {
+      const key = new Headers(init.headers).get("Idempotency-Key");
+      posts.push({ key, body: JSON.parse(String(init.body)) });
+      accepted.add(key!);
+      if (posts.length === 1) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        throw new TypeError("Accepted response lost");
+      }
+      return { id, revision: 1, publication: null };
+    }
+    return { items: [], next_cursor: null };
+  });
+  render(
+    <SessionProvider controller={h.controller}>
+      <AnnouncementWorkspace space="staff" client={h.announcements} />
+    </SessionProvider>,
+  );
+  fireEvent.change(await screen.findByLabelText("Title"), {
+    target: { value: "Original draft" },
+  });
+  fireEvent.change(screen.getByLabelText("Message"), {
+    target: { value: "Original body" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(
+    (screen.getByLabelText("Audience") as HTMLSelectElement).disabled,
+  ).toBe(true);
+  fireEvent.change(screen.getByLabelText("Audience"), {
+    target: { value: "course" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Load audience drafts" }));
+  release!();
+  const retry = await screen.findByRole("button", {
+    name: "Retry original request",
+  });
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Load audience drafts",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  fireEvent.click(retry);
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toEqual(posts[0]);
+  expect(accepted.size).toBe(1);
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("Audience") as HTMLSelectElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.change(screen.getByLabelText("Audience"), {
+    target: { value: "batch" },
+  });
+  fireEvent.change(screen.getByLabelText("Batch reference"), {
+    target: { value: batch },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Load audience drafts" }));
+  expect(
+    await screen.findByText(`Selected audience: batch (${batch})`),
+  ).toBeTruthy();
+});

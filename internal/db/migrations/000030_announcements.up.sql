@@ -48,6 +48,7 @@ GRANT SELECT,INSERT ON app.announcement_revisions,app.announcement_publications,
 DO $$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['announcements','announcement_revisions','announcement_publications','announcement_recipients','announcement_recipient_batches','announcement_outbox','announcement_commands'] LOOP
   EXECUTE format('ALTER TABLE app.%I ENABLE ROW LEVEL SECURITY',t);
+  EXECUTE format('ALTER TABLE app.%I FORCE ROW LEVEL SECURITY',t);
   EXECUTE format('CREATE POLICY %I ON app.%I TO lawyerbano_runtime USING(true) WITH CHECK(true)',t||'_backend',t);
   IF t<>'announcements' THEN
    EXECUTE format('CREATE TRIGGER %I BEFORE UPDATE OR DELETE ON app.%I FOR EACH ROW EXECUTE FUNCTION app.immutable_catalog_version()',t||'_immutable',t);

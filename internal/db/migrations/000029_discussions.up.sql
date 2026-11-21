@@ -32,15 +32,39 @@ CREATE TABLE app.discussion_commands (
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(), PRIMARY KEY(actor_id,command_key)
 );
 CREATE INDEX discussion_command_question ON app.discussion_commands(question_id);
-GRANT SELECT,INSERT,UPDATE ON app.discussion_questions,app.discussion_replies TO lawyerbano_runtime;
+GRANT SELECT,INSERT ON app.discussion_questions,app.discussion_replies TO lawyerbano_runtime;
+GRANT UPDATE(title,body,revision,hidden,updated_at) ON app.discussion_questions TO lawyerbano_runtime;
+GRANT UPDATE(body,hidden) ON app.discussion_replies TO lawyerbano_runtime;
 GRANT SELECT,INSERT ON app.discussion_history,app.discussion_commands TO lawyerbano_runtime;
 ALTER TABLE app.discussion_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.discussion_replies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.discussion_history ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.discussion_commands ENABLE ROW LEVEL SECURITY;
+ALTER TABLE app.discussion_questions FORCE ROW LEVEL SECURITY;
+ALTER TABLE app.discussion_replies FORCE ROW LEVEL SECURITY;
+ALTER TABLE app.discussion_history FORCE ROW LEVEL SECURITY;
+ALTER TABLE app.discussion_commands FORCE ROW LEVEL SECURITY;
 CREATE POLICY discussion_questions_backend ON app.discussion_questions TO lawyerbano_runtime USING(true) WITH CHECK(true);
 CREATE POLICY discussion_replies_backend ON app.discussion_replies TO lawyerbano_runtime USING(true) WITH CHECK(true);
 CREATE POLICY discussion_history_backend ON app.discussion_history TO lawyerbano_runtime USING(true) WITH CHECK(true);
 CREATE POLICY discussion_commands_backend ON app.discussion_commands TO lawyerbano_runtime USING(true) WITH CHECK(true);
 CREATE TRIGGER discussion_history_immutable BEFORE UPDATE OR DELETE ON app.discussion_history FOR EACH ROW EXECUTE FUNCTION app.immutable_catalog_version();
 CREATE TRIGGER discussion_commands_immutable BEFORE UPDATE OR DELETE ON app.discussion_commands FOR EACH ROW EXECUTE FUNCTION app.immutable_catalog_version();
+CREATE FUNCTION app.discussion_identity_immutable() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF TG_TABLE_NAME='discussion_questions' THEN
+  IF (NEW.id,NEW.batch_id,NEW.owner_id,NEW.created_at) IS DISTINCT FROM (OLD.id,OLD.batch_id,OLD.owner_id,OLD.created_at) THEN
+   RAISE EXCEPTION 'discussion identity is immutable';
+  END IF;
+ ELSE
+  IF (NEW.id,NEW.question_id,NEW.batch_id,NEW.author_id,NEW.created_at) IS DISTINCT FROM (OLD.id,OLD.question_id,OLD.batch_id,OLD.author_id,OLD.created_at) THEN
+   RAISE EXCEPTION 'discussion identity is immutable';
+  END IF;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION app.discussion_identity_immutable() FROM PUBLIC;
+CREATE TRIGGER discussion_question_identity BEFORE UPDATE ON app.discussion_questions FOR EACH ROW EXECUTE FUNCTION app.discussion_identity_immutable();
+CREATE TRIGGER discussion_reply_identity BEFORE UPDATE ON app.discussion_replies FOR EACH ROW EXECUTE FUNCTION app.discussion_identity_immutable();

@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AnnouncementClient } from "@/lib/announcements-api";
 import {
   announcementScopeSchema,
@@ -96,6 +96,10 @@ function AnnouncementInbox({ client }: { client: AnnouncementClient }) {
   );
 }
 function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
+  const queries = useQueryClient();
+  const command = useProductCommand<AnnouncementReceipt>(() =>
+    queries.invalidateQueries({ queryKey: ["announcements"] }),
+  );
   const [scope, setScope] = useState<AnnouncementScope>({
     kind: "platform",
     id: "",
@@ -108,19 +112,27 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
         batches. Publication records the recipients; external delivery remains
         pending.
       </p>
-      <ScopeForm onSelect={setScope} />
+      <ScopeForm
+        disabled={command.busy}
+        onSelect={(value) => {
+          if (!command.busy) setScope(value);
+        }}
+      />
       <AnnouncementDrafts
         key={`${scope.kind}:${scope.id}`}
         client={client}
         scope={scope}
+        command={command}
       />
     </section>
   );
 }
 function ScopeForm({
   onSelect,
+  disabled,
 }: {
   onSelect: (scope: AnnouncementScope) => void;
+  disabled: boolean;
 }) {
   const [kind, setKind] = useState("platform"),
     [id, setID] = useState(""),
@@ -130,6 +142,7 @@ function ScopeForm({
       className="space-y-3"
       onSubmit={(e) => {
         e.preventDefault();
+        if (disabled) return;
         const parsed = announcementScopeSchema.safeParse({
           kind,
           id: kind === "platform" ? "" : id.trim(),
@@ -143,6 +156,7 @@ function ScopeForm({
         id="announcement-scope"
         className="block w-full rounded-md border bg-background p-2"
         value={kind}
+        disabled={disabled}
         onChange={(e) => setKind(e.target.value)}
       >
         <option value="platform">Platform</option>
@@ -158,6 +172,7 @@ function ScopeForm({
             id="announcement-scope-id"
             value={id}
             required
+            disabled={disabled}
             onChange={(e) => setID(e.target.value)}
           />
           <p className="text-sm text-muted-foreground">
@@ -165,7 +180,7 @@ function ScopeForm({
           </p>
         </>
       )}
-      <Button variant="outline" type="submit">
+      <Button variant="outline" type="submit" disabled={disabled}>
         Load audience drafts
       </Button>
       {invalid && <p role="alert">Enter a valid course or batch reference.</p>}
@@ -175,9 +190,11 @@ function ScopeForm({
 function AnnouncementDrafts({
   client,
   scope,
+  command,
 }: {
   client: AnnouncementClient;
   scope: AnnouncementScope;
+  command: ReturnType<typeof useProductCommand<AnnouncementReceipt>>;
 }) {
   const { controller, identity } = useProductIdentity();
   const [cursor, setCursor] = useState<string>();
@@ -185,7 +202,6 @@ function AnnouncementDrafts({
     queryKey: ["announcements", identity, "drafts", scope, cursor],
     queryFn: () => controller.request(() => client.list(scope, { cursor })),
   });
-  const command = useProductCommand<AnnouncementReceipt>(() => q.refetch());
   const receipt = command.receipt;
   const message = receipt?.publication
     ? `Publication saved for ${receipt.publication.recipient_count} recipients. Delivery is pending.`
