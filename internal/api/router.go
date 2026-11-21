@@ -34,6 +34,8 @@ type Options struct {
 	Scheduling     *SchedulingOptions
 	Live           *LiveOptions
 	LiveWebhooks   *LiveWebhookOptions
+	Discussions    *DiscussionOptions
+	Announcements  *AnnouncementOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -85,6 +87,7 @@ func New(o Options) http.Handler {
 		catalogueAvailable := available && o.Identity.Catalogue != nil
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
+		productReady := available && liveIdentityReady(o.Identity) && o.Payments != nil && !nilLiveDependency(o.Payments.Repository) && o.Payments.ready.Load()
 		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil,
 			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
 			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
@@ -92,7 +95,9 @@ func New(o Options) http.Handler {
 			"payment_exports":  available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
 			"scheduling":       available && scheduleConfigured,
 			"schedule_changes": checkoutReady && scheduling.Enabled,
-			"live_classes":     checkoutReady && live.Enabled})
+			"live_classes":     checkoutReady && live.Enabled,
+			"discussions":      productReady && o.Discussions != nil && !nilLiveDependency(o.Discussions.Repository),
+			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository)})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -236,6 +241,8 @@ func New(o Options) http.Handler {
 	o.Finance.mount(r, o.Identity)
 	o.FinanceReports.mount(r, o.Identity)
 	o.FinanceAssets.mount(r, o.Identity)
+	MountDiscussions(r, o.Identity, o.Discussions)
+	MountAnnouncements(r, o.Identity, o.Announcements)
 	currentEffects := func(ctx context.Context) error {
 		if !effectsConfigured || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery

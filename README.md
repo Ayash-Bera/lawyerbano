@@ -6,6 +6,8 @@ The Go API serves published courses and available batches from Postgres and stor
 
 Recording webhook applications can be projected into durable discovery jobs behind a separate default-false planning flag. The worker confirms and reloads the original discovery Work; it performs no media provider effects. Recording inventory, transfer, verification, encoding, playback, retention execution and complete learning-resource journeys remain unfinished. Source wiring does not establish hosted provider, commercial or device readiness.
 
+Batch questions and announcement APIs are mounted through the identity and financial proof stores, independently of live-provider release settings. Questions include a current purchased/assigned batch chooser, instructor replies and super-admin moderation. Announcement publication stores an immutable recipient snapshot and a pending-delivery outbox; it does not deliver a notification. Shared browser integration and complete learning overviews remain under verification.
+
 Read [configuration](docs/configuration.md) for setup, environment variables and checks. Read [public API](docs/public-api.md) for frontend integration. The reviewed launch plan remains the registered session artifact, not a second repository document.
 
 Run commands with fish. Go selects the project toolchain from go.mod. Frontend setup and checks are documented in [web/README.md](web/README.md), with scripts in web/package.json. Backend verification uses `fish scripts/check.fish` and a separate disposable database run with `fish scripts/test-db.fish`; unit runs without explicit test database URLs skip database integration.

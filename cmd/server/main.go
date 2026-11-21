@@ -59,6 +59,8 @@ func run() error {
 	var liveAPI *api.LiveOptions
 	var webhookAPI *api.LiveWebhookOptions
 	var liveStore *db.LiveStore
+	var discussionAPI *api.DiscussionOptions
+	var announcementAPI *api.AnnouncementOptions
 	if cfg.Identity.Enabled {
 		journal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -102,6 +104,10 @@ func run() error {
 				}
 				assetAPI.Service = finance.NewDownloadService(financial, objects)
 			}
+		}
+		if financial != nil {
+			discussionAPI = &api.DiscussionOptions{Repository: db.NewDiscussionStore(pool, repository, financial)}
+			announcementAPI = &api.AnnouncementOptions{Repository: db.NewAnnouncementStore(pool, repository, financial)}
 		}
 		if cfg.Live.Configured {
 			liveJournal, err := recovery.NewLiveR2Journal(cfg.Identity.Journal)
@@ -157,7 +163,7 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil, "live_configured", liveAPI != nil)

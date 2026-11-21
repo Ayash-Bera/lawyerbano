@@ -1,6 +1,8 @@
 # Local configuration
 
-This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry and recording discovery planning. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, general uploads, complete learning-resource journeys and notification delivery remain unfinished.
+This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions and announcement APIs. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, general uploads, complete learning-resource journeys and notification delivery remain unfinished.
+
+Discussion and announcement stores are constructed when identity and financial proof dependencies are configured. Their routes do not require `Live.Enabled`, Zoom configuration or payment-effect release. The `discussions` and `announcements` capabilities require configured repositories and last observed identity/financial readiness; each request independently checks current session, ownership or assignment, and journal evidence. There are no new environment flags for these APIs. Announcement publication remains `pending_delivery`; neither an outbox row nor a capability flag proves notification delivery. Actual browser composition is verified separately from API wiring.
 
 ## Start locally
 
