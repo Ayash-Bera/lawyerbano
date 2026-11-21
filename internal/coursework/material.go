@@ -73,5 +73,6 @@ type Operation struct {
 	Status     string `json:"status"`
 	BatchID    string `json:"batch_id"`
 	MaterialID string `json:"material_id"`
+	UploadID   string `json:"upload_id,omitempty"`
 	Revision   uint64 `json:"revision"`
 }

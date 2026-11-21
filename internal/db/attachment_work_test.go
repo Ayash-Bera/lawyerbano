@@ -22,7 +22,7 @@ func TestDisposableAttachmentWorkProvenance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err = f.pool.Exec(f.ctx, `INSERT INTO app.attachment_work(id,upload_id,kind,phase,expected_revision) VALUES($1,$2,'attachment_finalize','complete',1)`, work, upload); err != nil {
+	if _, err = f.pool.Exec(f.ctx, `INSERT INTO app.attachment_work(id,upload_id,kind,phase,expected_revision,budget_ms) VALUES($1,$2,'attachment_finalize','complete',1,20000)`, work, upload); err != nil {
 		t.Fatal(err)
 	}
 	deny := func(begin func() (pgx.Tx, error), change string) {

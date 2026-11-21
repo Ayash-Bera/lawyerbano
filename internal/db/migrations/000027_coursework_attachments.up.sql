@@ -117,6 +117,28 @@ CREATE TABLE app.attachment_parts (
  etag text CHECK(length(etag) BETWEEN 1 AND 256),
  PRIMARY KEY(upload_id,part_number)
 );
+CREATE FUNCTION app.protect_attachment_transfer() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF TG_TABLE_NAME='attachment_uploads' THEN
+  IF ROW(NEW.id,NEW.owner_id,NEW.session_id,NEW.batch_id,NEW.material_id,NEW.assignment_id,NEW.purpose,NEW.filename,NEW.expected_bytes,NEW.expires_at,NEW.created_at)
+   IS DISTINCT FROM ROW(OLD.id,OLD.owner_id,OLD.session_id,OLD.batch_id,OLD.material_id,OLD.assignment_id,OLD.purpose,OLD.filename,OLD.expected_bytes,OLD.expires_at,OLD.created_at)
+   OR (OLD.multipart_id IS NOT NULL AND NEW.multipart_id IS DISTINCT FROM OLD.multipart_id) THEN
+   RAISE EXCEPTION 'attachment transfer provenance is immutable' USING ERRCODE='23514';
+  END IF;
+  IF NEW.revision<>OLD.revision AND NEW.revision<>OLD.revision+1 THEN
+   RAISE EXCEPTION 'invalid attachment revision transition' USING ERRCODE='23514';
+  END IF;
+ ELSE
+  IF ROW(NEW.upload_id,NEW.part_number,NEW.byte_length) IS DISTINCT FROM ROW(OLD.upload_id,OLD.part_number,OLD.byte_length)
+   OR (OLD.etag IS NOT NULL AND NEW.etag IS DISTINCT FROM OLD.etag) THEN
+   RAISE EXCEPTION 'attachment part provenance is immutable' USING ERRCODE='23514';
+  END IF;
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.protect_attachment_transfer() FROM PUBLIC,lawyerbano_runtime;
+CREATE TRIGGER attachment_upload_provenance BEFORE UPDATE ON app.attachment_uploads FOR EACH ROW EXECUTE FUNCTION app.protect_attachment_transfer();
+CREATE TRIGGER attachment_part_provenance BEFORE UPDATE ON app.attachment_parts FOR EACH ROW EXECUTE FUNCTION app.protect_attachment_transfer();
 CREATE TABLE app.attachment_work (
  id uuid PRIMARY KEY,
  upload_id uuid NOT NULL REFERENCES app.attachment_uploads(id),
@@ -124,6 +146,9 @@ CREATE TABLE app.attachment_work (
  phase text NOT NULL CHECK(phase IN ('initiate','complete','freeze','scan','cleanup')),
  operation_generation bigint NOT NULL DEFAULT 1 CHECK(operation_generation>0),
  expected_revision bigint NOT NULL CHECK(expected_revision>0),
+ budget_ms integer NOT NULL CHECK(budget_ms BETWEEN 1 AND 20000),
+ first_started_at timestamptz,
+ deadline_at timestamptz,
  state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','running','uncertain','complete','held')),
  source_etag text,
  source_version text NOT NULL DEFAULT '',
@@ -137,6 +162,8 @@ CREATE TABLE app.attachment_work (
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(upload_id,kind,operation_generation),
  CHECK(message_id IS NULL OR message_id>0),
+ CHECK((first_started_at IS NULL)=(deadline_at IS NULL)),
+ CHECK(deadline_at=first_started_at+5*budget_ms*interval '1 millisecond'),
  CHECK((kind='attachment_finalize' AND phase IN ('initiate','complete','freeze')) OR (kind='attachment_scan' AND phase='scan') OR (kind='attachment_cleanup' AND phase='cleanup')),
  CHECK(source_etag IS NULL OR (phase='freeze' AND length(source_etag) BETWEEN 1 AND 256)),
  CHECK(source_etag IS NOT NULL OR source_version=''),
@@ -148,19 +175,20 @@ CREATE INDEX attachment_work_pending ON app.attachment_work(state,created_at) WH
 CREATE FUNCTION app.protect_attachment_work() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,app AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
-  IF NEW.state<>'pending' OR NEW.phase='freeze' OR NEW.source_etag IS NOT NULL OR NEW.source_version<>'' OR NEW.prepared_hash IS NOT NULL OR NEW.message_id IS NOT NULL OR NEW.read_count<>0 OR NEW.lease_generation<>0 OR NEW.lease_until IS NOT NULL OR NEW.completed_at IS NOT NULL THEN
+  IF NEW.state<>'pending' OR NEW.phase='freeze' OR NEW.source_etag IS NOT NULL OR NEW.source_version<>'' OR NEW.prepared_hash IS NOT NULL OR NEW.message_id IS NOT NULL OR NEW.read_count<>0 OR NEW.lease_generation<>0 OR NEW.lease_until IS NOT NULL OR NEW.completed_at IS NOT NULL OR NEW.first_started_at IS NOT NULL OR NEW.deadline_at IS NOT NULL THEN
    RAISE EXCEPTION 'attachment work must start unprepared' USING ERRCODE='23514';
   END IF;
   RETURN NEW;
  END IF;
- IF ROW(NEW.id,NEW.upload_id,NEW.kind,NEW.operation_generation,NEW.expected_revision,NEW.created_at) IS DISTINCT FROM ROW(OLD.id,OLD.upload_id,OLD.kind,OLD.operation_generation,OLD.expected_revision,OLD.created_at)
+ IF ROW(NEW.id,NEW.upload_id,NEW.kind,NEW.operation_generation,NEW.expected_revision,NEW.created_at,NEW.budget_ms) IS DISTINCT FROM ROW(OLD.id,OLD.upload_id,OLD.kind,OLD.operation_generation,OLD.expected_revision,OLD.created_at,OLD.budget_ms)
  OR (OLD.message_id IS NOT NULL AND NEW.message_id IS DISTINCT FROM OLD.message_id)
  OR (OLD.source_etag IS NOT NULL AND ROW(NEW.source_etag,NEW.source_version) IS DISTINCT FROM ROW(OLD.source_etag,OLD.source_version))
  OR (OLD.prepared_hash IS NOT NULL AND NEW.prepared_hash IS DISTINCT FROM OLD.prepared_hash)
+ OR (OLD.first_started_at IS NOT NULL AND ROW(NEW.first_started_at,NEW.deadline_at) IS DISTINCT FROM ROW(OLD.first_started_at,OLD.deadline_at))
  OR (OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at) THEN
   RAISE EXCEPTION 'attachment work provenance is immutable' USING ERRCODE='23514';
  END IF;
- IF NEW.phase<>OLD.phase AND NOT (OLD.phase='complete' AND NEW.phase='freeze' AND OLD.state='running' AND NEW.state='running' AND NEW.source_etag IS NOT NULL) THEN
+ IF NEW.phase<>OLD.phase AND NOT (OLD.phase='complete' AND NEW.phase='freeze' AND OLD.state IN ('running','uncertain') AND NEW.state='running' AND NEW.source_etag IS NOT NULL) THEN
   RAISE EXCEPTION 'invalid attachment phase transition' USING ERRCODE='23514';
  END IF;
  IF NEW.state<>OLD.state AND NOT ((OLD.state='pending' AND NEW.state IN ('running','held')) OR (OLD.state='running' AND NEW.state IN ('uncertain','complete','held')) OR (OLD.state='uncertain' AND NEW.state IN ('running','complete','held'))) THEN
@@ -221,6 +249,9 @@ CREATE TABLE app.attachment_scan_attempts (
  state text NOT NULL CHECK(state IN ('released','blocked','inspection_required','scan_error')),
  evidence jsonb NOT NULL CHECK(jsonb_typeof(evidence)='object'),
  finished_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+ released_at timestamptz,
+ CHECK((state='released')=(released_at IS NOT NULL)),
+ CHECK(released_at IS NULL OR released_at>=finished_at),
  FOREIGN KEY(receipt_id,sha256,byte_length) REFERENCES app.attachment_receipts(id,sha256,byte_length),
  UNIQUE(id,receipt_id,state)
 );
@@ -284,3 +315,100 @@ GRANT UPDATE(etag) ON app.attachment_parts TO lawyerbano_runtime;
 GRANT UPDATE(state,phase,source_etag,source_version,prepared_hash,reason) ON app.attachment_work TO lawyerbano_runtime;
 GRANT UPDATE ON app.attachment_scan_heads TO lawyerbano_runtime;
 GRANT UPDATE(consumed_at) ON app.attachment_download_grants TO lawyerbano_runtime;
+
+CREATE FUNCTION app.enqueue_attachment_work(target uuid) RETURNS bigint
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE w app.attachment_work; queued bigint;
+BEGIN
+ SELECT * INTO w FROM app.attachment_work WHERE id=target FOR UPDATE;
+ IF NOT FOUND OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RAISE EXCEPTION 'attachment work unavailable'; END IF;
+ IF w.message_id IS NOT NULL THEN RETURN w.message_id; END IF;
+ IF w.state<>'pending' THEN RAISE EXCEPTION 'attachment work already started'; END IF;
+ SELECT pgmq.send('lawyerbano_jobs',jsonb_build_object('kind',w.kind,'operation_key',w.id::text)) INTO queued;
+ UPDATE app.attachment_work SET message_id=queued WHERE id=target;
+ RETURN queued;
+END $$;
+
+CREATE FUNCTION app.claim_attachment_delivery(message bigint,delivery integer,task_kind text,target uuid)
+RETURNS TABLE(lease_generation bigint,lease_until timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE q record; w app.attachment_work; started timestamptz; deadline timestamptz; until_at timestamptz;
+BEGIN
+ SELECT read_ct,vt,qj.message INTO q FROM pgmq.q_lawyerbano_jobs qj WHERE msg_id=$1 FOR UPDATE;
+ IF NOT FOUND OR delivery IS NULL OR delivery NOT BETWEEN 1 AND 5 OR q.read_ct<>delivery OR q.vt<=clock_timestamp()
+ OR task_kind IS NULL OR target IS NULL OR q.message<>jsonb_build_object('kind',task_kind,'operation_key',target::text)
+ OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RETURN; END IF;
+ SELECT * INTO w FROM app.attachment_work WHERE id=target FOR UPDATE;
+ IF NOT FOUND OR w.message_id IS DISTINCT FROM message OR w.kind<>task_kind OR w.state='held' THEN RETURN; END IF;
+ IF w.read_count=delivery THEN
+  IF w.lease_until>clock_timestamp() AND w.deadline_at>clock_timestamp() THEN RETURN QUERY SELECT w.lease_generation,w.lease_until; END IF;
+  RETURN;
+ END IF;
+ IF delivery<>w.read_count+1 THEN RETURN; END IF;
+ started:=coalesce(w.first_started_at,clock_timestamp());
+ deadline:=coalesce(w.deadline_at,started+5*w.budget_ms*interval '1 millisecond');
+ IF deadline<=clock_timestamp() THEN RETURN; END IF;
+ until_at:=least(q.vt,clock_timestamp()+w.budget_ms*interval '1 millisecond',deadline);
+ UPDATE app.attachment_work SET first_started_at=started,deadline_at=deadline,read_count=delivery,
+  lease_generation=w.lease_generation+1,lease_until=until_at,state=CASE WHEN w.state='pending' THEN 'running' ELSE w.state END WHERE id=target;
+ RETURN QUERY SELECT w.lease_generation+1,until_at;
+END $$;
+
+CREATE FUNCTION app.check_attachment_delivery(message bigint,delivery integer,target uuid,generation bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE q record; w app.attachment_work;
+BEGIN
+ SELECT read_ct,vt,qj.message INTO q FROM pgmq.q_lawyerbano_jobs qj WHERE msg_id=$1 FOR UPDATE;
+ IF NOT FOUND OR delivery IS NULL OR delivery NOT BETWEEN 1 AND 5 OR q.read_ct<>delivery OR q.vt<=clock_timestamp()
+ OR target IS NULL OR generation IS NULL OR generation<=0
+ OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RETURN false; END IF;
+ SELECT * INTO w FROM app.attachment_work WHERE id=target FOR UPDATE;
+ RETURN FOUND AND w.message_id=message AND w.read_count=delivery AND w.lease_generation=generation
+  AND w.lease_until>clock_timestamp() AND w.deadline_at>clock_timestamp() AND w.state<>'held'
+  AND q.message=jsonb_build_object('kind',w.kind,'operation_key',w.id::text);
+END $$;
+
+CREATE FUNCTION app.renew_attachment_delivery(message bigint,delivery integer,target uuid,generation bigint) RETURNS timestamptz
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE until_at timestamptz;
+BEGIN
+ IF app.check_attachment_delivery(message,delivery,target,generation) IS NOT TRUE THEN RETURN NULL; END IF;
+ SELECT lease_until INTO until_at FROM app.attachment_work WHERE id=target;
+ RETURN until_at;
+END $$;
+
+CREATE FUNCTION app.attachment_effect_complete(target uuid) RETURNS boolean
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
+ SELECT EXISTS(SELECT 1 FROM app.attachment_work w JOIN app.attachment_uploads u ON u.id=w.upload_id
+ WHERE w.id=target AND w.state='complete' AND CASE w.phase
+  WHEN 'initiate' THEN u.multipart_id IS NOT NULL AND u.revision>=w.expected_revision+1
+  WHEN 'freeze' THEN EXISTS(SELECT 1 FROM app.attachment_receipts r WHERE r.upload_id=u.id
+   AND r.object_key='frozen/'||u.id::text||'/'||w.id::text AND r.sha256=w.prepared_hash AND r.byte_length=u.expected_bytes)
+  WHEN 'scan' THEN EXISTS(SELECT 1 FROM app.attachment_receipts r JOIN app.attachment_scan_heads h ON h.receipt_id=r.id
+   JOIN app.attachment_scan_attempts a ON a.id=h.scan_id AND a.receipt_id=r.id AND a.state=h.state
+   WHERE r.upload_id=u.id AND a.id=w.id AND a.sha256=r.sha256 AND a.byte_length=r.byte_length)
+  WHEN 'cleanup' THEN u.state IN ('canceled','expired')
+  ELSE false END);
+$$;
+
+CREATE FUNCTION app.finish_attachment_delivery(message bigint,delivery integer,target uuid,generation bigint) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+ IF app.check_attachment_delivery(message,delivery,target,generation) IS NOT TRUE OR NOT app.attachment_effect_complete(target) THEN RETURN false; END IF;
+ UPDATE app.attachment_work SET completed_at=coalesce(completed_at,clock_timestamp()) WHERE id=target;
+ RETURN FOUND;
+END $$;
+
+CREATE FUNCTION app.attachment_delivery_completed(message bigint,delivery integer,task_kind text,target text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE operation uuid; generation bigint;
+BEGIN
+ IF target IS NULL OR target !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN RETURN false; END IF;
+ operation:=target::uuid;
+ SELECT lease_generation INTO generation FROM app.attachment_work WHERE id=operation AND kind=task_kind AND completed_at IS NOT NULL;
+ IF NOT FOUND THEN RETURN false; END IF;
+ RETURN app.check_attachment_delivery(message,delivery,operation,generation) AND app.attachment_effect_complete(operation);
+END $$;
+
+REVOKE ALL ON FUNCTION app.enqueue_attachment_work(uuid),app.claim_attachment_delivery(bigint,integer,text,uuid),app.check_attachment_delivery(bigint,integer,uuid,bigint),app.renew_attachment_delivery(bigint,integer,uuid,bigint),app.finish_attachment_delivery(bigint,integer,uuid,bigint),app.attachment_delivery_completed(bigint,integer,text,text),app.attachment_effect_complete(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.enqueue_attachment_work(uuid),app.claim_attachment_delivery(bigint,integer,text,uuid),app.check_attachment_delivery(bigint,integer,uuid,bigint),app.renew_attachment_delivery(bigint,integer,uuid,bigint),app.finish_attachment_delivery(bigint,integer,uuid,bigint),app.attachment_delivery_completed(bigint,integer,text,text) TO lawyerbano_runtime;
