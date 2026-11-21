@@ -92,6 +92,36 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
 
+describe("composed discussion and announcement transport", () => {
+  const batch = "11111111-1111-4111-8111-111111111111";
+  const item = "22222222-2222-4222-8222-222222222222";
+  const key = "33333333-3333-4333-8333-333333333333";
+  it("sends an instructor reply through the central mutation boundary", async () => {
+    status = 201;
+    reply = { request_id: "reply", data: { question_id: item, reply_id: key, revision: 2 } };
+    await createApiClient(origin).discussions.reply(batch, item, { body: "Answer", expected_revision: 1 }, "local-csrf", key);
+    expect(receivedUrl).toBe(`/v1/batches/${batch}/questions/${item}/replies`);
+    expect(receivedMethod).toBe("POST");
+    expect(receivedHeaders["x-csrf-token"]).toBe("local-csrf");
+    expect(receivedHeaders["idempotency-key"]).toBe(key);
+    expect(JSON.parse(receivedBody)).toEqual({ body: "Answer", expected_revision: 1 });
+  });
+  it("retains the publication scope and key across a transport retry", async () => {
+    const client = createApiClient(origin);
+    status = 503;
+    reply = { request_id: "held", error: { code: "resource_unavailable", message: "Held" } };
+    await expect(client.announcements.publish(item, { kind: "batch", id: batch }, 2, "local-csrf", key)).rejects.toMatchObject({ status: 503 });
+    const original = receivedBody;
+    status = 200;
+    reply = { request_id: "confirmed", data: { id: item, revision: 2, publication: null } };
+    await client.announcements.publish(item, { kind: "batch", id: batch }, 2, "local-csrf", key);
+    expect(receivedUrl).toBe(`/v1/staff/announcements/${item}/publish`);
+    expect(receivedBody).toBe(original);
+    expect(JSON.parse(receivedBody)).toEqual({ scope_kind: "batch", scope_id: batch, expected_revision: 2 });
+    expect(receivedHeaders["idempotency-key"]).toBe(key);
+  });
+});
+
 describe("public API boundary", () => {
   it("encodes search and cursor without turning terms into extra parameters", async () => {
     status = 200;
