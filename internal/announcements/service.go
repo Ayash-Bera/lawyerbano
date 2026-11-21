@@ -14,6 +14,7 @@ type Scope struct {
 }
 type Change struct {
 	Kind, Key, ID, Title, Body string
+	Category                   string `json:",omitempty"`
 	Scope                      Scope
 	ExpectedRevision           uint64
 }
@@ -37,17 +38,23 @@ func (c Change) Validate() error {
 	}
 	switch c.Kind {
 	case "create", "edit":
-		if !discussions.ValidText(c.Title, 160) || !discussions.ValidText(c.Body, 4000) {
+		if c.Category != "" || !discussions.ValidText(c.Title, 160) || !discussions.ValidText(c.Body, 4000) {
 			return ErrValidation
 		}
 	case "publish":
-		if c.Title != "" || c.Body != "" {
+		if c.Title != "" || c.Body != "" || !ValidCategory(c.Category) {
 			return ErrValidation
 		}
 	default:
 		return ErrValidation
 	}
 	return nil
+}
+
+const HeldUnclassified = "held_unclassified"
+
+func ValidCategory(category string) bool {
+	return category == "operational" || category == "promotional"
 }
 
 var ErrValidation = discussions.ErrValidation
@@ -65,6 +72,7 @@ type Announcement struct {
 	Publication *Publication `json:"publication"`
 }
 type Publication struct {
+	Category       string    `json:"category"`
 	EventID        string    `json:"event_id"`
 	Revision       uint64    `json:"revision"`
 	RecipientCount int       `json:"recipient_count"`
@@ -77,6 +85,7 @@ type Receipt struct {
 	Publication *Publication `json:"publication"`
 }
 type Notice struct {
+	Category       string    `json:"category"`
 	EventID        string    `json:"event_id"`
 	AnnouncementID string    `json:"announcement_id"`
 	Revision       uint64    `json:"revision"`

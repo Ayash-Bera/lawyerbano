@@ -62,6 +62,16 @@ func (s *AnnouncementStore) Change(ctx context.Context, session identity.Session
 			if json.Unmarshal(raw, &out) != nil {
 				return out, identity.ErrRecoveryUnavailable
 			}
+			if out.Publication != nil {
+				proof, e := announcementPublicationAt(ctx, tx, out.Publication.EventID)
+				if e != nil {
+					return announcements.Receipt{}, e
+				}
+				if proof.Notice.AnnouncementID != out.ID || proof.Publication.Revision != out.Revision || proof.Publication.Category != c.Category {
+					return announcements.Receipt{}, identity.ErrRecoveryUnavailable
+				}
+				out.Publication = &proof.Publication
+			}
 			_, err = s.author(ctx, tx, session, c.Scope)
 			return out, err
 		}
@@ -103,6 +113,9 @@ func (s *AnnouncementStore) Change(ctx context.Context, session identity.Session
 		if c.Kind == "create" || c.Kind == "edit" {
 			_, err = tx.Exec(ctx, "INSERT INTO app.announcement_revisions(id,announcement_id,revision,author_id,title,body) VALUES($1,$2,$3,$4,$5,$6)", uuid.NewString(), out.ID, out.Revision, a.ID, c.Title, c.Body)
 		} else if v.Publication != nil {
+			if v.Publication.Category != c.Category {
+				return out, announcements.ErrConflict
+			}
 			out.Publication = v.Publication
 		} else {
 			recipients := map[string][]string{}
@@ -114,8 +127,10 @@ func (s *AnnouncementStore) Change(ctx context.Context, session identity.Session
 				}
 				recipients[r.AccountID] = append(recipients[r.AccountID], r.BatchID)
 			}
-			publication := announcements.Publication{EventID: uuid.NewString(), Revision: out.Revision, RecipientCount: len(recipients), DeliveryStatus: "pending_delivery"}
-			err = tx.QueryRow(ctx, "INSERT INTO app.announcement_publications(event_id,announcement_id,revision,publisher_id,recipient_count) VALUES($1,$2,$3,$4,$5) RETURNING created_at", publication.EventID, out.ID, out.Revision, a.ID, len(recipients)).Scan(&publication.CreatedAt)
+			publication := announcements.Publication{EventID: uuid.NewString(), Revision: out.Revision, Category: c.Category, RecipientCount: len(recipients), DeliveryStatus: "pending_delivery"}
+			notice := announcements.Notice{EventID: publication.EventID, AnnouncementID: out.ID, Revision: out.Revision, Category: c.Category, Scope: v.Scope, Title: v.Title, Body: v.Body}
+			body := announcementPublicationBody(notice, a.ID, c.Key, hash, len(recipients))
+			err = tx.QueryRow(ctx, "INSERT INTO app.announcement_publications(event_id,announcement_id,revision,publisher_id,recipient_count,category,command_key,request_hash,canonical_body,body_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING created_at", publication.EventID, out.ID, out.Revision, a.ID, len(recipients), c.Category, c.Key, hash, body, hashBytes(body)).Scan(&publication.CreatedAt)
 			if err != nil {
 				return out, err
 			}
@@ -162,15 +177,18 @@ func announcementAt(ctx context.Context, tx pgx.Tx, id string, revision uint64) 
 	if err != nil {
 		return a, err
 	}
-	var p announcements.Publication
-	err = tx.QueryRow(ctx, "SELECT event_id,revision,recipient_count,created_at FROM app.announcement_publications WHERE announcement_id=$1 AND revision=$2", a.ID, a.Revision).Scan(&p.EventID, &p.Revision, &p.RecipientCount, &p.CreatedAt)
+	var event string
+	err = tx.QueryRow(ctx, "SELECT event_id FROM app.announcement_publications WHERE announcement_id=$1 AND revision=$2", a.ID, a.Revision).Scan(&event)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, nil
 	}
 	if err != nil {
 		return a, err
 	}
-	p.DeliveryStatus = "pending_delivery"
-	a.Publication = &p
+	proof, err := announcementPublicationAt(ctx, tx, event)
+	if err != nil {
+		return a, err
+	}
+	a.Publication = &proof.Publication
 	return a, nil
 }

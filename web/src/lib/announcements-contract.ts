@@ -9,12 +9,20 @@ export const announcementScopeSchema = z.discriminatedUnion("kind", [
 export const announcementTextSchema = z
   .object({ title: plainText(160), body: plainText(4000) })
   .strict();
+export const publicationCategorySchema = z.enum(["operational", "promotional"]);
+export type PublicationCategory = z.infer<typeof publicationCategorySchema>;
+const storedCategorySchema = z.enum([
+  "operational",
+  "promotional",
+  "held_unclassified",
+]);
 export const publicationSchema = z.object({
+  category: storedCategorySchema,
   event_id: id,
   revision: revisionSchema,
   recipient_count: z.number().int().nonnegative(),
   created_at: z.iso.datetime({ offset: true }),
-  delivery_status: z.literal("pending_delivery"),
+  delivery_status: z.enum(["pending_delivery", "held_unclassified"]),
 });
 export const announcementSchema = z.object({
   id,
@@ -31,6 +39,7 @@ export const announcementReceiptSchema = z.object({
   publication: publicationSchema.nullable(),
 });
 export const noticeSchema = z.object({
+  category: storedCategorySchema,
   event_id: id,
   announcement_id: id,
   revision: revisionSchema,

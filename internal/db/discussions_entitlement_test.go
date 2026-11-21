@@ -27,7 +27,7 @@ func TestDisposableDiscussionsRevocationRaceAndAnnouncementDelivery(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := a.Change(f.ctx, super, announcements.Change{Kind: "publish", Key: uuid.NewString(), ID: draft.ID, Scope: scope, ExpectedRevision: 1})
+	p, err := a.Change(f.ctx, super, announcements.Change{Kind: "publish", Category: "operational", Key: uuid.NewString(), ID: draft.ID, Scope: scope, ExpectedRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

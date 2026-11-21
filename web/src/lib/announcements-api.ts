@@ -11,6 +11,8 @@ import {
   announcementSchema,
   announcementReceiptSchema,
   noticeSchema,
+  publicationCategorySchema,
+  type PublicationCategory,
   type AnnouncementScope,
   type AnnouncementText,
 } from "./announcements-contract";
@@ -91,6 +93,7 @@ export function createAnnouncementClient(io: ProductTransport) {
       item: string,
       scope: AnnouncementScope,
       revision: number,
+      category: PublicationCategory,
       csrf: string,
       key: string,
     ) =>
@@ -100,6 +103,7 @@ export function createAnnouncementClient(io: ProductTransport) {
         {
           ...scopeBody(scope),
           expected_revision: revisionSchema.parse(revision),
+          category: publicationCategorySchema.parse(category),
         },
         csrf,
         key,

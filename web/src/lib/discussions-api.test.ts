@@ -42,6 +42,31 @@ it("binds discussion mutations to the central transport and current revision", a
   ).rejects.toThrow();
   expect(calls).toHaveBeenCalledTimes(1);
 });
+it("rejects missing and unknown publication categories before transport", async () => {
+  const request = vi.fn();
+  const mutation = vi.fn();
+  const client = createAnnouncementClient({ request, mutation });
+  for (const category of [
+    undefined,
+    "",
+    "transactional",
+    "held_unclassified",
+  ]) {
+    await expect(
+      client.publish(
+        id,
+        { kind: "platform", id: "" },
+        1,
+        // @ts-expect-error Exercise untrusted runtime category input.
+        category,
+        "csrf",
+        key,
+      ),
+    ).rejects.toThrow();
+  }
+  expect(request).not.toHaveBeenCalled();
+  expect(mutation).not.toHaveBeenCalled();
+});
 it("publishes only explicit scope and revision without recipient input", async () => {
   const calls = vi.fn();
   const request: ProductTransport["request"] = async (path, schema, init) => {
@@ -50,16 +75,28 @@ it("publishes only explicit scope and revision without recipient input", async (
   };
   const mutation = vi.fn((method: string) => ({ method }));
   const client = createAnnouncementClient({ request, mutation });
-  await client.publish(id, { kind: "course", id }, 2, "csrf", key);
+  await client.publish(
+    id,
+    { kind: "course", id },
+    2,
+    "operational",
+    "csrf",
+    key,
+  );
   expect(mutation).toHaveBeenCalledWith(
     "POST",
     "csrf",
-    { scope_kind: "course", scope_id: id, expected_revision: 2 },
+    {
+      scope_kind: "course",
+      scope_id: id,
+      expected_revision: 2,
+      category: "operational",
+    },
     key,
   );
   await expect(
     // @ts-expect-error Exercise invalid scope received at runtime.
-    client.publish(id, { kind: "platform", id }, 2, "csrf", key),
+    client.publish(id, { kind: "platform", id }, 2, "operational", "csrf", key),
   ).rejects.toThrow();
   expect(calls).toHaveBeenCalledTimes(1);
 });
