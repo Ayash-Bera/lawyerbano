@@ -28,22 +28,24 @@ func TestLocalClamdCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := fmt.Sprintf("%x", sha256.Sum256(config))
-	options := ScannerOptions{Network: "unix", Address: socket, ConfigVersion: version, ParserPolicyVersion: "text-utf8-v1", MaxSignatureAge: 72 * time.Hour, Timeout: 10 * time.Second, MaxBytes: 2 << 20}
+	options := ScannerOptions{Network: "unix", Address: socket, ConfigVersion: version, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 72 * time.Hour, Timeout: 10 * time.Second, MaxBytes: 2 << 20}
 	scanner, err := NewClamdScanner(options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := ScanPolicy{ConfigVersion: version, ParserPolicyVersion: "text-utf8-v1", MaxSignatureAge: 72 * time.Hour, Formats: []string{"text/plain"}}
+	policy := ScanPolicy{ConfigVersion: version, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 72 * time.Hour, Formats: []string{"text/plain"}}
 	for _, tc := range []struct {
-		name    string
-		content []byte
-		state   State
+		name     string
+		content  []byte
+		state    State
+		coverage string
 	}{
-		{"clean", []byte("Course notes: contract formation.\n"), Released},
-		{"infected", []byte("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"), Blocked},
-		{"encrypted", encryptedCorpusZip(t), InspectionRequired},
-		{"unsupported", []byte{0, 1, 2, 3, 255, 128}, InspectionRequired},
-		{"members", memberCorpusZip(t, 12), InspectionRequired},
+		{"clean unverified runtime", []byte("Course notes: contract formation.\n"), InspectionRequired, "complete"},
+		{"late armor", []byte(strings.Repeat("Course notes\n", 50) + "-----BEGIN PGP MESSAGE-----\nYWJjZA=="), InspectionRequired, "unsupported"},
+		{"infected", []byte("X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"), Blocked, "unsupported"},
+		{"encrypted", encryptedCorpusZip(t), InspectionRequired, "encrypted"},
+		{"unsupported", []byte{0, 1, 2, 3, 255, 128}, InspectionRequired, "unsupported"},
+		{"members", memberCorpusZip(t, 12), InspectionRequired, "limit_exceeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			object := FrozenObject{SHA256: fmt.Sprintf("%x", sha256.Sum256(tc.content)), Bytes: int64(len(tc.content))}
@@ -54,7 +56,10 @@ func TestLocalClamdCorpus(t *testing.T) {
 			if state := EvaluateScan(object, evidence, policy, time.Now().UTC()); state != tc.state {
 				t.Fatalf("state %s, want %s; evidence %+v", state, tc.state, evidence)
 			}
-			t.Logf("state=%s coverage=%s engine=%s signatures=%s signature_time=%s config=%s", tc.state, evidence.Coverage, evidence.EngineVersion, evidence.SignatureVersion, evidence.SignatureUpdatedAt.Format(time.RFC3339), version)
+			if evidence.Coverage != tc.coverage || evidence.ConfigVersion != "" {
+				t.Fatalf("coverage/config evidence %+v", evidence)
+			}
+			t.Logf("state=%s coverage=%s engine=%s signatures=%s signature_time=%s requested_config=%s observed_config=%q", tc.state, evidence.Coverage, evidence.EngineVersion, evidence.SignatureVersion, evidence.SignatureUpdatedAt.Format(time.RFC3339), version, evidence.ConfigVersion)
 		})
 	}
 	object := FrozenObject{SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("notes"))), Bytes: 5}

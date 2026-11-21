@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,7 +25,7 @@ func (s *stalledScanSource) Read([]byte) (int, error) { <-s.closed; return 0, io
 func (s *stalledScanSource) Close() error             { s.once.Do(func() { close(s.closed) }); return nil }
 func TestClamdDeadlineClosesStalledObject(t *testing.T) {
 	path := scannerProtocolServer(t, "stream: OK", 0, false)
-	s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-utf8-v1", MaxSignatureAge: 48 * time.Hour, Timeout: 30 * time.Millisecond, MaxBytes: 100})
+	s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Timeout: 30 * time.Millisecond, MaxBytes: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,13 +59,20 @@ func TestClamdProtocolRequiresExactBytesAndCoverage(t *testing.T) {
 		{"limit alert", "test marker", "stream: Heuristics.Limits.Exceeded.MaxScanSize FOUND", "limit_exceeded", "incomplete", false},
 		{"binary", "PK\x03\x04\x00encrypted", "stream: OK", "unsupported", "clean", false},
 		{"markup", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", "stream: OK", "unsupported", "clean", false},
+		{"embedded armor", "Course notes\n-----BEGIN PGP MESSAGE-----\nYWJjZA==\n-----END PGP MESSAGE-----", "stream: OK", "unsupported", "clean", false},
+		{"late armor", strings.Repeat("Course notes\n", 50) + "-----BEGIN PGP MESSAGE-----\nYWJjZA==", "stream: OK", "unsupported", "clean", false},
+		{"armor after stream chunk", strings.Repeat("Course notes\n", 1500) + "-----BEGIN PGP MESSAGE-----\nYWJjZA==", "stream: OK", "unsupported", "clean", false},
+		{"late markup", strings.Repeat("Course notes\n", 50) + "<svg></svg>", "stream: OK", "unsupported", "clean", false},
+		{"encoded payload", "Course notes\nVGhpcyBpcyBhbiBlbmNvZGVkIHBheWxvYWQ", "stream: OK", "unsupported", "clean", false},
+		{"wrapped encoding", "Course notes\nVGhpcyBp\ncyBhbiBl\nbmNvZGVk\nIHBheWxv\nYWQ=", "stream: OK", "unsupported", "clean", false},
+		{"hex encoding", "Course notes\n48656c6c6f20776f726c64", "stream: OK", "unsupported", "clean", false},
 		{"bad utf8", "abc\xff", "stream: OK", "unsupported", "clean", false},
 		{"invalid response", "notes", "OK", "", "", false},
 		{"wrong bytes", "notes", "stream: OK", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := scannerProtocolServer(t, tc.reply, 0, false)
-			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test-config", ParserPolicyVersion: "text-utf8-v1", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 1024})
+			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test-config", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 64 << 10})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,6 +89,55 @@ func TestClamdProtocolRequiresExactBytesAndCoverage(t *testing.T) {
 			}
 			if err != nil || evidence.Coverage != tc.coverage || evidence.Malware != tc.malware || evidence.SHA256 != digest || evidence.Bytes != int64(len(tc.content)) {
 				t.Fatalf("scan %+v: %v", evidence, err)
+			}
+			if tc.coverage == "unsupported" {
+				policy := ScanPolicy{ConfigVersion: "test-config", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}
+				if state := EvaluateScan(FrozenObject{SHA256: digest, Bytes: int64(len(tc.content))}, evidence, policy, time.Now().UTC()); state != InspectionRequired {
+					t.Fatal("unsupported content released", state)
+				}
+			}
+		})
+	}
+}
+
+func TestClamdDoesNotAttestCallerConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name, configured string
+		changed          bool
+	}{{"unattested match", "approved-config", false}, {"unattested mismatch", "mismatched-config", false}, {"change with stable VERSION", "approved-config", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			configured := tc.configured
+			var streamSeen atomic.Bool
+			var runtimeConfig atomic.Value
+			runtimeConfig.Store("approved-config")
+			path := scannerProtocolServer(t, "stream: OK", 0, false, func() {
+				streamSeen.Store(true)
+				if tc.changed {
+					runtimeConfig.Store("parsers-disabled")
+				}
+			})
+			scanner, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: configured, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Timeout: time.Second, MaxBytes: 1024})
+			if err != nil {
+				t.Fatal(err)
+			}
+			content := "Course notes: contract formation.\n"
+			object := FrozenObject{SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(content))), Bytes: int64(len(content))}
+			evidence, err := scanner.Scan(context.Background(), object, io.NopCloser(strings.NewReader(content)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if evidence.ConfigVersion != "" || evidence.Reason != "runtime_configuration_unverified" {
+				t.Fatalf("caller configuration attested: %+v", evidence)
+			}
+			if !streamSeen.Load() || tc.changed && runtimeConfig.Load() != "parsers-disabled" {
+				t.Fatal("configuration-change fixture did not run")
+			}
+			if scanner.ReleaseReady() {
+				t.Fatal("unverified runtime advertised release")
+			}
+			policy := ScanPolicy{ConfigVersion: configured, ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}
+			if got := EvaluateScan(object, evidence, policy, time.Now().UTC()); got != InspectionRequired {
+				t.Fatal("unproved daemon released", got)
 			}
 		})
 	}
@@ -101,7 +158,7 @@ func TestClamdRefusesStaleTimeoutChangedSignaturesAndLimits(t *testing.T) {
 			if tc.stale {
 				age = time.Nanosecond
 			}
-			s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-utf8-v1", MaxSignatureAge: age, Timeout: 50 * time.Millisecond, MaxBytes: 1024})
+			s, err := NewClamdScanner(ScannerOptions{Network: "unix", Address: path, ConfigVersion: "test", ParserPolicyVersion: "text-prose-v2", MaxSignatureAge: age, Timeout: 50 * time.Millisecond, MaxBytes: 1024})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +170,7 @@ func TestClamdRefusesStaleTimeoutChangedSignaturesAndLimits(t *testing.T) {
 	}
 }
 
-func scannerProtocolServer(t *testing.T, reply string, delay time.Duration, change bool) string {
+func scannerProtocolServer(t *testing.T, reply string, delay time.Duration, change bool, onStream ...func()) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "clamd.sock")
 	listener, err := net.Listen("unix", path)
@@ -152,6 +209,9 @@ func scannerProtocolServer(t *testing.T, reply string, delay time.Duration, chan
 				}
 				if command != "zINSTREAM\x00" {
 					return
+				}
+				for _, action := range onStream {
+					action()
 				}
 				for {
 					var size uint32

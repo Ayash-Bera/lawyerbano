@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 type ScannerOptions struct {
@@ -28,7 +26,7 @@ type Scanner interface {
 type ClamdScanner struct{ options ScannerOptions }
 
 func NewClamdScanner(options ScannerOptions) (*ClamdScanner, error) {
-	if options.ConfigVersion == "" || options.ParserPolicyVersion != "text-utf8-v1" || options.MaxSignatureAge <= 0 || options.Timeout <= 0 || options.Timeout > 120*time.Second || options.MaxBytes <= 0 || options.MaxBytes > 250<<20 {
+	if options.ConfigVersion == "" || options.ParserPolicyVersion != "text-prose-v2" || options.MaxSignatureAge <= 0 || options.Timeout <= 0 || options.Timeout > 120*time.Second || options.MaxBytes <= 0 || options.MaxBytes > 250<<20 {
 		return nil, ErrValidation
 	}
 	switch options.Network {
@@ -47,6 +45,9 @@ func NewClamdScanner(options ScannerOptions) (*ClamdScanner, error) {
 	}
 	return &ClamdScanner{options: options}, nil
 }
+
+// VERSION cannot attest the effective daemon configuration or its continuity.
+func (s *ClamdScanner) ReleaseReady() bool { return false }
 
 func (s *ClamdScanner) Scan(ctx context.Context, object FrozenObject, source io.ReadCloser) (evidence ScanEvidence, err error) {
 	if s == nil || source == nil {
@@ -139,11 +140,11 @@ func (s *ClamdScanner) Scan(ctx context.Context, object FrozenObject, source io.
 	if before != after {
 		return ScanEvidence{}, ErrUnavailable
 	}
-	evidence = ScanEvidence{SHA256: object.SHA256, Bytes: length, Malware: malware, Coverage: "unsupported", EngineVersion: before.engine, SignatureVersion: before.signature, SignatureUpdatedAt: before.updated, ConfigVersion: s.options.ConfigVersion, ParserPolicyVersion: s.options.ParserPolicyVersion, FinishedAt: time.Now().UTC(), Reason: "format_requires_complete_inspection"}
+	evidence = ScanEvidence{SHA256: object.SHA256, Bytes: length, Malware: malware, Coverage: "unsupported", EngineVersion: before.engine, SignatureVersion: before.signature, SignatureUpdatedAt: before.updated, ParserPolicyVersion: s.options.ParserPolicyVersion, FinishedAt: time.Now().UTC(), Reason: "format_requires_complete_inspection"}
 	if parser.complete() {
 		evidence.Coverage = "complete"
 		evidence.Format = "text/plain"
-		evidence.Reason = ""
+		evidence.Reason = "runtime_configuration_unverified"
 	}
 	if coverageAlert != "" {
 		evidence.Coverage, evidence.Reason, evidence.Format = coverageAlert, coverageAlert, ""
@@ -208,43 +209,69 @@ func scannerReply(conn net.Conn) (string, error) {
 
 type textInspector struct {
 	supported bool
-	tail      []byte
-	prefix    []byte
+	token     []byte
+	lineBytes int
+	letters   bool
+	last      byte
 }
 
 func (p *textInspector) consume(data []byte) {
-	if len(p.prefix) < 512 {
-		n := min(512-len(p.prefix), len(data))
-		p.prefix = append(p.prefix, data[:n]...)
-	}
-	if !p.supported {
-		return
-	}
-	data = append(p.tail, data...)
-	p.tail = nil
-	for len(data) > 0 {
-		if !utf8.FullRune(data) {
-			p.tail = append([]byte(nil), data...)
+	for _, b := range data {
+		if !p.supported {
 			return
 		}
-		r, size := utf8.DecodeRune(data)
-		if r == utf8.RuneError && size == 1 || unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+		p.lineBytes++
+		if b == '\n' {
+			p.lineBytes = 0
+		}
+		if p.lineBytes > 512 {
 			p.supported = false
 			return
 		}
-		data = data[size:]
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' {
+			p.token = append(p.token, b)
+			if len(p.token) > 24 {
+				p.supported = false
+				return
+			}
+		} else {
+			p.finishToken()
+			// Restrict complete coverage to prose grammar; other text needs a parser.
+			if !strings.ContainsRune(" \t\r\n.,:;?!'()-", rune(b)) || b == '-' && p.last == '-' {
+				p.supported = false
+				return
+			}
+		}
+		p.last = b
 	}
 }
-func (p *textInspector) complete() bool {
-	if !p.supported || len(p.tail) != 0 {
-		return false
+
+func (p *textInspector) finishToken() {
+	if len(p.token) == 0 {
+		return
 	}
-	prefix := strings.TrimSpace(strings.TrimPrefix(string(p.prefix), "\ufeff"))
-	lower := strings.ToLower(prefix)
-	for _, magic := range []string{"<", "%pdf-", "%!ps", "{\\rtf", "begin ", "-----begin ", "pk\x03\x04"} {
-		if strings.HasPrefix(lower, magic) {
-			return false
+	lower, upper, digits := 0, 0, 0
+	for _, b := range p.token {
+		switch {
+		case b >= 'a' && b <= 'z':
+			lower++
+		case b >= 'A' && b <= 'Z':
+			upper++
+		default:
+			digits++
 		}
 	}
-	return true
+	word := digits == 0 && (upper == 0 || lower == 0 && upper <= 5 || upper == 1 && p.token[0] >= 'A' && p.token[0] <= 'Z')
+	number := digits == len(p.token) && digits <= 8
+	if !word && !number {
+		p.supported = false
+	}
+	if word {
+		p.letters = true
+	}
+	p.token = p.token[:0]
+}
+func (p *textInspector) complete() bool {
+	p.finishToken()
+	return p.supported && p.letters
 }

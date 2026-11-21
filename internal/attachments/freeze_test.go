@@ -3,10 +3,12 @@ package attachments
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 type freezeMemory struct {
@@ -15,6 +17,99 @@ type freezeMemory struct {
 	metadata                          FreezePlan
 	changeStaging, corrupt, uncertain bool
 	lease                             *bool
+}
+
+type blockedFreezeStore struct {
+	*freezeMemory
+	blockPrefix string
+	source      *blockedFreezeReader
+}
+type blockedFreezeReader struct {
+	stalledScanSource
+	entered chan struct{}
+}
+
+func (s *blockedFreezeReader) Read(b []byte) (int, error) {
+	close(s.entered)
+	return s.stalledScanSource.Read(b)
+}
+
+func (s *blockedFreezeStore) Read(ctx context.Context, ref ObjectRef) (io.ReadCloser, error) {
+	if strings.HasPrefix(ref.Key, s.blockPrefix) {
+		return s.source, nil
+	}
+	return s.freezeMemory.Read(ctx, ref)
+}
+func TestFreezeCancellationClosesOwnedReaders(t *testing.T) {
+	for _, stage := range []string{"staging/", "frozen/"} {
+		for _, deadline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/deadline=%t", stage, deadline), func(t *testing.T) {
+				store := &blockedFreezeStore{freezeMemory: &freezeMemory{staging: "abc"}, blockPrefix: stage, source: &blockedFreezeReader{stalledScanSource: stalledScanSource{closed: make(chan struct{})}, entered: make(chan struct{})}}
+				dir := t.TempDir()
+				ctx, cancel := context.WithCancel(context.Background())
+				if deadline {
+					cancel()
+					ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+				}
+				defer cancel()
+				type outcome struct {
+					object FrozenObject
+					err    error
+				}
+				done := make(chan outcome, 1)
+				go func() {
+					object, err := (Freezer{Store: store, TempDir: dir}).Freeze(ctx, freezePlan(), func(context.Context) error { return nil }, func(context.Context, FreezePlan) error { return nil })
+					done <- outcome{object, err}
+				}()
+				<-store.source.entered
+				if !deadline {
+					cancel()
+				}
+				select {
+				case result := <-done:
+					if result.object != (FrozenObject{}) || !errors.Is(result.err, ctx.Err()) {
+						t.Fatal("canceled freeze emitted object", result)
+					}
+				case <-time.After(200 * time.Millisecond):
+					_ = store.source.Close()
+					<-done
+					t.Fatal("cancellation did not close owned read")
+				}
+				if stage == "staging/" && store.frozen != "" {
+					t.Fatal("created frozen object after canceled staging read")
+				}
+				select {
+				case <-store.source.closed:
+				default:
+					t.Fatal("owned stream not closed")
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil || len(entries) != 0 {
+					t.Fatal("spool retained", entries, err)
+				}
+			})
+		}
+	}
+}
+
+func TestFreezeCanceledBeforeCreate(t *testing.T) {
+	for _, preCanceled := range []bool{true, false} {
+		store := &freezeMemory{staging: "abc"}
+		ctx, cancel := context.WithCancel(context.Background())
+		if preCanceled {
+			cancel()
+		}
+		dir := t.TempDir()
+		object, err := (Freezer{Store: store, TempDir: dir}).Freeze(ctx, freezePlan(), func(context.Context) error { return nil }, func(context.Context, FreezePlan) error { cancel(); return nil })
+		cancel()
+		if !errors.Is(err, context.Canceled) || object != (FrozenObject{}) || store.frozen != "" {
+			t.Fatal("created after cancellation", object, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 0 {
+			t.Fatal("spool retained", entries, err)
+		}
+	}
 }
 
 func (s *freezeMemory) Read(_ context.Context, ref ObjectRef) (io.ReadCloser, error) {

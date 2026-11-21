@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 )
 
 type ObjectRef struct {
@@ -41,6 +42,9 @@ func (f Freezer) Freeze(ctx context.Context, plan FreezePlan, current func(conte
 	if !validFreeze(plan) || plan.SHA256 != "" {
 		return result, ErrValidation
 	}
+	if err = ctx.Err(); err != nil {
+		return result, err
+	}
 	if err = current(ctx); err != nil {
 		return result, err
 	}
@@ -61,8 +65,7 @@ func (f Freezer) Freeze(ctx context.Context, plan FreezePlan, current func(conte
 		return result, fmt.Errorf("read selected staging object: %w", err)
 	}
 	digest := sha256.New()
-	copyErr := copyExact(ctx, io.MultiWriter(file, digest), source, plan.Source.Bytes)
-	if err = errors.Join(copyErr, source.Close()); err != nil {
+	if err = copyOwned(ctx, io.MultiWriter(file, digest), source, plan.Source.Bytes); err != nil {
 		return result, fmt.Errorf("spool selected staging object: %w", err)
 	}
 	plan.SHA256 = hex.EncodeToString(digest.Sum(nil))
@@ -70,6 +73,9 @@ func (f Freezer) Freeze(ctx context.Context, plan FreezePlan, current func(conte
 		return result, err
 	}
 	if err = prepare(ctx, plan); err != nil {
+		return result, err
+	}
+	if err = ctx.Err(); err != nil {
 		return result, err
 	}
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
@@ -114,8 +120,7 @@ func (f Freezer) verify(ctx context.Context, plan FreezePlan, ref ObjectRef, cur
 		return FrozenObject{}, fmt.Errorf("read frozen object: %w", err)
 	}
 	digest := sha256.New()
-	copyErr := copyExact(ctx, digest, body, plan.Source.Bytes)
-	if err = errors.Join(copyErr, body.Close()); err != nil {
+	if err = copyOwned(ctx, digest, body, plan.Source.Bytes); err != nil {
 		return FrozenObject{}, fmt.Errorf("verify frozen object: %w", err)
 	}
 	if hex.EncodeToString(digest.Sum(nil)) != plan.SHA256 {
@@ -124,7 +129,27 @@ func (f Freezer) verify(ctx context.Context, plan FreezePlan, ref ObjectRef, cur
 	if err = current(ctx); err != nil {
 		return FrozenObject{}, err
 	}
+	if err = ctx.Err(); err != nil {
+		return FrozenObject{}, err
+	}
 	return FrozenObject{Key: ref.Key, Version: ref.Version, ETag: ref.ETag, Bytes: ref.Bytes, SHA256: plan.SHA256}, nil
+}
+
+// Store readers must allow Close to interrupt Read, as HTTP response bodies do.
+func copyOwned(ctx context.Context, destination io.Writer, source io.ReadCloser, size int64) (err error) {
+	var once sync.Once
+	var closeErr error
+	closeSource := func() { once.Do(func() { closeErr = source.Close() }) }
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { closeSource(); close(closed) })
+	defer func() {
+		if !stop() {
+			<-closed
+		}
+		closeSource()
+		err = errors.Join(err, ctx.Err(), closeErr)
+	}()
+	return copyExact(ctx, destination, source, size)
 }
 
 func validFreeze(p FreezePlan) bool {

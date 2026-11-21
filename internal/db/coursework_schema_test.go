@@ -1,21 +1,66 @@
 package db_test
 
 import (
+	"context"
+	"os"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
+
+func TestDisposableCourseworkMigrationRoundTrip(t *testing.T) {
+	f := newFinanceFixture(t)
+	tx, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(f.ctx)
+	for _, path := range []string{"migrations/000027_coursework_attachments.down.sql", "migrations/000027_coursework_attachments.up.sql"} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(f.ctx, string(body)); err != nil {
+			t.Fatal(path, err)
+		}
+	}
+	var forced bool
+	if err = tx.QueryRow(f.ctx, "SELECT relforcerowsecurity FROM pg_class WHERE oid='app.attachment_work'::regclass").Scan(&forced); err != nil || !forced {
+		t.Fatal("restored protections", forced, err)
+	}
+}
 
 func TestDisposableCourseworkSchema(t *testing.T) {
 	f := newFinanceFixture(t)
-	for _, table := range []string{"coursework_materials", "coursework_material_revisions", "attachment_uploads", "attachment_receipts", "attachment_scan_attempts", "attachment_download_grants"} {
+	for _, table := range []string{"coursework_materials", "coursework_material_revisions", "coursework_assignments", "coursework_assignment_revisions", "coursework_operations", "attachment_uploads", "attachment_parts", "attachment_work", "attachment_receipts", "attachment_scan_attempts", "attachment_scan_heads", "coursework_material_files", "attachment_download_grants"} {
 		var count int
 		if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app."+table).Scan(&count); err != nil {
 			t.Fatal("missing runtime schema", table, err)
 		}
-		var rls bool
-		if err := f.owner.QueryRow(f.ctx, "SELECT relrowsecurity FROM pg_class WHERE oid=$1::regclass", "app."+table).Scan(&rls); err != nil || !rls {
+		var rls, force bool
+		if err := f.owner.QueryRow(f.ctx, "SELECT relrowsecurity,relforcerowsecurity FROM pg_class WHERE oid=$1::regclass", "app."+table).Scan(&rls, &force); err != nil || !rls || !force {
 			t.Fatal("private table", table, err)
+		}
+		for role, pool := range map[string]interface {
+			QueryRow(context.Context, string, ...any) pgx.Row
+			Begin(context.Context) (pgx.Tx, error)
+		}{"owner": f.owner, "runtime": f.pool} {
+			if err := pool.QueryRow(f.ctx, "SELECT count(*) FROM app."+table).Scan(&count); err != nil {
+				t.Fatal("scoped role policy denied", role, table, err)
+			}
+			tx, err := pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(f.ctx, "SET LOCAL row_security=off"); err != nil {
+				t.Fatal(err)
+			}
+			_, err = tx.Exec(f.ctx, "SELECT * FROM app."+table)
+			_ = tx.Rollback(f.ctx)
+			if err == nil {
+				t.Fatal("role bypassed row security", role, table)
+			}
 		}
 		if _, err := f.pool.Exec(f.ctx, "DELETE FROM app."+table); err == nil {
 			t.Fatal("runtime hard delete", table)

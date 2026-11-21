@@ -136,10 +136,56 @@ CREATE TABLE app.attachment_work (
  reason text NOT NULL DEFAULT '' CHECK(length(reason)<=100),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(upload_id,kind,operation_generation),
- CHECK(message_id IS NULL OR message_id>0)
+ CHECK(message_id IS NULL OR message_id>0),
+ CHECK((kind='attachment_finalize' AND phase IN ('initiate','complete','freeze')) OR (kind='attachment_scan' AND phase='scan') OR (kind='attachment_cleanup' AND phase='cleanup')),
+ CHECK(source_etag IS NULL OR (phase='freeze' AND length(source_etag) BETWEEN 1 AND 256)),
+ CHECK(source_etag IS NOT NULL OR source_version=''),
+ CHECK(prepared_hash IS NULL OR (phase='freeze' AND source_etag IS NOT NULL))
 );
 CREATE INDEX attachment_work_upload ON app.attachment_work(upload_id,id);
 CREATE INDEX attachment_work_pending ON app.attachment_work(state,created_at) WHERE completed_at IS NULL;
+
+CREATE FUNCTION app.protect_attachment_work() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,app AS $$
+BEGIN
+ IF TG_OP='INSERT' THEN
+  IF NEW.state<>'pending' OR NEW.phase='freeze' OR NEW.source_etag IS NOT NULL OR NEW.source_version<>'' OR NEW.prepared_hash IS NOT NULL OR NEW.message_id IS NOT NULL OR NEW.read_count<>0 OR NEW.lease_generation<>0 OR NEW.lease_until IS NOT NULL OR NEW.completed_at IS NOT NULL THEN
+   RAISE EXCEPTION 'attachment work must start unprepared' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+ END IF;
+ IF ROW(NEW.id,NEW.upload_id,NEW.kind,NEW.operation_generation,NEW.expected_revision,NEW.created_at) IS DISTINCT FROM ROW(OLD.id,OLD.upload_id,OLD.kind,OLD.operation_generation,OLD.expected_revision,OLD.created_at)
+ OR (OLD.message_id IS NOT NULL AND NEW.message_id IS DISTINCT FROM OLD.message_id)
+ OR (OLD.source_etag IS NOT NULL AND ROW(NEW.source_etag,NEW.source_version) IS DISTINCT FROM ROW(OLD.source_etag,OLD.source_version))
+ OR (OLD.prepared_hash IS NOT NULL AND NEW.prepared_hash IS DISTINCT FROM OLD.prepared_hash)
+ OR (OLD.completed_at IS NOT NULL AND NEW.completed_at IS DISTINCT FROM OLD.completed_at) THEN
+  RAISE EXCEPTION 'attachment work provenance is immutable' USING ERRCODE='23514';
+ END IF;
+ IF NEW.phase<>OLD.phase AND NOT (OLD.phase='complete' AND NEW.phase='freeze' AND OLD.state='running' AND NEW.state='running' AND NEW.source_etag IS NOT NULL) THEN
+  RAISE EXCEPTION 'invalid attachment phase transition' USING ERRCODE='23514';
+ END IF;
+ IF NEW.state<>OLD.state AND NOT ((OLD.state='pending' AND NEW.state IN ('running','held')) OR (OLD.state='running' AND NEW.state IN ('uncertain','complete','held')) OR (OLD.state='uncertain' AND NEW.state IN ('running','complete','held'))) THEN
+  RAISE EXCEPTION 'invalid attachment work transition' USING ERRCODE='23514';
+ END IF;
+ IF ROW(NEW.phase,NEW.source_etag,NEW.source_version,NEW.prepared_hash,NEW.reason) IS DISTINCT FROM ROW(OLD.phase,OLD.source_etag,OLD.source_version,OLD.prepared_hash,OLD.reason)
+ OR (NEW.state<>OLD.state AND OLD.state IN ('running','uncertain')) THEN
+  IF OLD.state NOT IN ('running','uncertain') OR OLD.lease_until IS NULL OR OLD.lease_until<=clock_timestamp() THEN
+   RAISE EXCEPTION 'attachment work lease is not current' USING ERRCODE='23514';
+  END IF;
+ END IF;
+ IF NEW.read_count<OLD.read_count OR NEW.read_count>OLD.read_count+1 OR NEW.lease_generation<OLD.lease_generation OR NEW.lease_generation>OLD.lease_generation+1
+ OR ((NEW.read_count<>OLD.read_count)<>(NEW.lease_generation<>OLD.lease_generation)) THEN
+  RAISE EXCEPTION 'invalid attachment lease generation' USING ERRCODE='23514';
+ END IF;
+ IF NEW.completed_at IS NOT NULL AND NEW.state NOT IN ('complete','held') THEN
+  RAISE EXCEPTION 'unfinished attachment work' USING ERRCODE='23514';
+ END IF;
+ IF NEW.state='running' AND (NEW.message_id IS NULL OR NEW.read_count=0 OR NEW.lease_generation=0 OR NEW.lease_until IS NULL OR NEW.lease_until<=clock_timestamp()) THEN
+  RAISE EXCEPTION 'attachment work cannot run without a lease' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.protect_attachment_work() FROM PUBLIC,lawyerbano_runtime;
+CREATE TRIGGER attachment_work_provenance BEFORE INSERT OR UPDATE ON app.attachment_work FOR EACH ROW EXECUTE FUNCTION app.protect_attachment_work();
 CREATE TABLE app.attachment_receipts (
  id uuid PRIMARY KEY,
  upload_id uuid NOT NULL UNIQUE,
@@ -223,7 +269,9 @@ DECLARE t text;
 BEGIN
  FOREACH t IN ARRAY ARRAY['coursework_materials','coursework_material_revisions','coursework_assignments','coursework_assignment_revisions','coursework_operations','attachment_uploads','attachment_parts','attachment_work','attachment_receipts','attachment_scan_attempts','attachment_scan_heads','coursework_material_files','attachment_download_grants'] LOOP
   EXECUTE format('ALTER TABLE app.%I ENABLE ROW LEVEL SECURITY',t);
+  EXECUTE format('ALTER TABLE app.%I FORCE ROW LEVEL SECURITY',t);
   EXECUTE format('CREATE POLICY %I ON app.%I TO lawyerbano_runtime USING(true) WITH CHECK(true)',t||'_backend',t);
+  EXECUTE format('CREATE POLICY %I ON app.%I TO lawyerbano_owner USING(true) WITH CHECK(true)',t||'_owner',t);
   EXECUTE format('GRANT SELECT,INSERT ON app.%I TO lawyerbano_runtime',t);
  END LOOP;
  FOREACH t IN ARRAY ARRAY['coursework_material_revisions','coursework_assignment_revisions','coursework_operations','attachment_receipts','attachment_scan_attempts','coursework_material_files'] LOOP
@@ -233,5 +281,6 @@ END $$;
 GRANT UPDATE(revision) ON app.coursework_materials,app.coursework_assignments TO lawyerbano_runtime;
 GRANT UPDATE(state,revision,multipart_id) ON app.attachment_uploads TO lawyerbano_runtime;
 GRANT UPDATE(etag) ON app.attachment_parts TO lawyerbano_runtime;
-GRANT UPDATE ON app.attachment_work,app.attachment_scan_heads TO lawyerbano_runtime;
+GRANT UPDATE(state,phase,source_etag,source_version,prepared_hash,reason) ON app.attachment_work TO lawyerbano_runtime;
+GRANT UPDATE ON app.attachment_scan_heads TO lawyerbano_runtime;
 GRANT UPDATE(consumed_at) ON app.attachment_download_grants TO lawyerbano_runtime;
