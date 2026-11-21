@@ -242,3 +242,15 @@ BEGIN
  IF kind='live_media_prepare' AND NOT app.discovery_delivery_ready(id) THEN RETURN false; END IF;
  RETURN pgmq.archive('lawyerbano_jobs',id);
 END $$;
+
+CREATE FUNCTION app.fail_discovery_delivery(id bigint,delivery integer,operation text,code text,is_terminal boolean) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+ PERFORM app.lock_recovery_epoch();
+ PERFORM 1 FROM pgmq.q_lawyerbano_jobs q WHERE q.msg_id=id AND q.read_ct=delivery AND q.vt>clock_timestamp()
+  AND q.message=jsonb_build_object('kind','live_media_prepare','operation_key',operation) FOR UPDATE;
+ IF NOT FOUND OR NOT app.live_delivery_bound(id,'live_media_prepare',operation) THEN RETURN false; END IF;
+ RETURN app.fail_job(id,delivery,code,is_terminal);
+END $$;
+REVOKE ALL ON FUNCTION app.fail_discovery_delivery(bigint,integer,text,text,boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.fail_discovery_delivery(bigint,integer,text,text,boolean) TO lawyerbano_runtime;

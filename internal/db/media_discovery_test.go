@@ -729,6 +729,44 @@ func TestDisposableRecordingDiscoveryHoldDuringJournal(t *testing.T) {
 	}
 }
 
+func TestDisposableRecordingDiscoveryFailureBinding(t *testing.T) {
+	for _, mode := range []string{"class", "generation", "hold", "read-count", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newDiscoveryFixture(t)
+			if err := f.media.EnqueueRecordingDiscovery(f.ctx, 10); err != nil {
+				t.Fatal(err)
+			}
+			msg, _ := f.next(t)
+			switch mode {
+			case "class":
+				msg.OperationKey = uuid.NewString()
+			case "generation":
+				if _, err := f.owner.Exec(f.ctx, "ALTER TABLE app.live_job_schedules DISABLE TRIGGER USER; UPDATE app.live_job_schedules SET generation=generation+1 WHERE kind='live_media_prepare'; ALTER TABLE app.live_job_schedules ENABLE TRIGGER USER"); err != nil {
+					t.Fatal(err)
+				}
+			case "hold":
+				if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true"); err != nil {
+					t.Fatal(err)
+				}
+			case "read-count":
+				msg.ReadCount++
+			case "expired":
+				if _, err := f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET vt=clock_timestamp()-interval '1 second' WHERE msg_id=$1", msg.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.queue().Fail(f.ctx, msg, "handler_failed", true); err == nil {
+				t.Fatal("stale discovery failure archived")
+			}
+			var queued bool
+			var failures int
+			if err := f.owner.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pgmq.q_lawyerbano_jobs WHERE msg_id=$1),(SELECT count(*) FROM app.job_failures WHERE msg_id=$1)", msg.ID).Scan(&queued, &failures); err != nil || !queued || failures != 0 {
+				t.Fatal("stale failure changed queue", queued, failures, err)
+			}
+		})
+	}
+}
+
 func TestDisposableRecordingDiscoveryReserveRollback(t *testing.T) {
 	f := newDiscoveryFixture(t)
 	if err := f.media.EnqueueRecordingDiscovery(f.ctx, 10); err != nil {

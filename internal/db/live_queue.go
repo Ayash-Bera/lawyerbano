@@ -125,6 +125,25 @@ func (q *LiveQueue) Archive(ctx context.Context, msg jobs.Message) error {
 	})
 }
 
+func (q *LiveQueue) Fail(ctx context.Context, msg jobs.Message, reason string, terminal bool) error {
+	if msg.Kind != "live_media_prepare" {
+		return q.Store.Fail(ctx, msg, reason, terminal)
+	}
+	if !q.discovery || q.Store == nil || q.Store.pool == nil || !canonicalID(msg.OperationKey) {
+		return ErrStaleAttempt
+	}
+	return withTxErr(ctx, q.Store.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var recorded bool
+		if err := tx.QueryRow(ctx, "SELECT app.fail_discovery_delivery($1,$2,$3,$4,$5)", msg.ID, msg.ReadCount, msg.OperationKey, reason, terminal).Scan(&recorded); err != nil {
+			return fmt.Errorf("record discovery delivery failure: %w", err)
+		}
+		if !recorded {
+			return ErrStaleAttempt
+		}
+		return nil
+	})
+}
+
 type liveQueueMessage struct {
 	id    int64
 	count int

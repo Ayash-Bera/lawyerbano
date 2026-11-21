@@ -93,7 +93,7 @@ BEGIN
   (NOT app.check_live_delivery(id,delivery,kind,operation) OR NOT EXISTS(SELECT 1 FROM app.live_delivery_attempts WHERE message_id=id AND read_count=delivery AND completed_at IS NOT NULL)) THEN RETURN false; END IF;
  RETURN pgmq.archive('lawyerbano_jobs',id);
 END $$;
-DROP FUNCTION app.read_live_job(boolean,boolean,boolean,boolean),app.discovery_delivery_ready(bigint);
+DROP FUNCTION app.read_live_job(boolean,boolean,boolean,boolean),app.discovery_delivery_ready(bigint),app.fail_discovery_delivery(bigint,integer,text,text,boolean);
 ALTER TABLE app.live_job_schedules DISABLE TRIGGER live_job_schedule_immutable;
 DELETE FROM app.live_job_schedules WHERE kind='live_media_prepare';
 ALTER TABLE app.live_job_schedules ENABLE TRIGGER live_job_schedule_immutable;
