@@ -98,7 +98,7 @@ func TestDisposableDiscussionsMountedHTTPJourney(t *testing.T) {
 	if err := json.Unmarshal(d.Body.Bytes(), &draft); err != nil {
 		t.Fatal(err)
 	}
-	p := request("super", "POST", "/v1/staff/announcements/"+draft.Data.ID+"/publish", map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1}, 200)
+	p := request("super", "POST", "/v1/staff/announcements/"+draft.Data.ID+"/publish", map[string]any{"category": "operational", "scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1}, 200)
 	var pub struct {
 		Data announcements.Receipt `json:"data"`
 	}

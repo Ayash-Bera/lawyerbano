@@ -64,6 +64,7 @@ func (o *AnnouncementOptions) announcementChange(kind string) http.HandlerFunc {
 		c := announcements.Change{Kind: kind, Key: key, ID: chi.URLParam(r, "id")}
 		if kind == "publish" {
 			var in struct {
+				Category         string `json:"category"`
 				ScopeKind        string `json:"scope_kind"`
 				ScopeID          string `json:"scope_id"`
 				ExpectedRevision uint64 `json:"expected_revision"`
@@ -73,6 +74,7 @@ func (o *AnnouncementOptions) announcementChange(kind string) http.HandlerFunc {
 			}
 			c.Scope = announcements.Scope{Kind: in.ScopeKind, ID: in.ScopeID}
 			c.ExpectedRevision = in.ExpectedRevision
+			c.Category = in.Category
 		} else {
 			var in struct {
 				ScopeKind        string `json:"scope_kind"`

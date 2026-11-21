@@ -21,7 +21,7 @@ type announcementHTTPRepo struct {
 func (f *announcementHTTPRepo) Change(_ context.Context, _ identity.Session, c announcements.Change) (announcements.Receipt, error) {
 	f.change = c
 	f.calls++
-	return announcements.Receipt{ID: financeTestID, Revision: 1, Publication: &announcements.Publication{EventID: financeTestKey, Revision: 1, RecipientCount: 4, DeliveryStatus: "pending_delivery"}}, nil
+	return announcements.Receipt{ID: financeTestID, Revision: 1, Publication: &announcements.Publication{EventID: financeTestKey, Revision: 1, Category: c.Category, RecipientCount: 4, DeliveryStatus: "pending_delivery"}}, nil
 }
 func TestAnnouncementHTTPPublicationIntent(t *testing.T) {
 	f := newFinanceHTTPFixture()
@@ -32,7 +32,7 @@ func TestAnnouncementHTTPPublicationIntent(t *testing.T) {
 	for _, tc := range []struct {
 		body string
 		want int
-	}{{`{"scope_kind":"batch","scope_id":"` + financeTestID + `","expected_revision":1}`, 200}, {`{"scope_kind":"platform","scope_id":"` + financeTestID + `","expected_revision":1}`, 422}, {`{"scope_kind":"platform","scope_id":"","expected_revision":0}`, 422}, {`{"scope_kind":"platform","scope_id":"","expected_revision":1,"recipients":["someone"]}`, 422}} {
+	}{{`{"scope_kind":"batch","scope_id":"` + financeTestID + `","expected_revision":1,"category":"promotional"}`, 200}, {`{"scope_kind":"platform","scope_id":"` + financeTestID + `","expected_revision":1,"category":"operational"}`, 422}, {`{"scope_kind":"platform","scope_id":"","expected_revision":0,"category":"operational"}`, 422}, {`{"scope_kind":"platform","scope_id":"","expected_revision":1,"category":"operational","recipients":["someone"]}`, 422}, {`{"scope_kind":"platform","scope_id":"","expected_revision":1}`, 422}, {`{"scope_kind":"platform","scope_id":"","expected_revision":1,"category":"transactional"}`, 422}} {
 		req := httptest.NewRequest("POST", "/v1/staff/announcements/"+financeTestID+"/publish", strings.NewReader(tc.body))
 		req.Header.Set("Origin", financeTestOrigin)
 		req.Header.Set("Content-Type", "application/json")
@@ -48,7 +48,7 @@ func TestAnnouncementHTTPPublicationIntent(t *testing.T) {
 			t.Fatal("outbox called delivery success", w.Body.String())
 		}
 	}
-	if repo.calls != 1 || repo.change.ID != financeTestID || repo.change.Scope.ID != financeTestID {
+	if repo.calls != 1 || repo.change.ID != financeTestID || repo.change.Scope.ID != financeTestID || repo.change.Category != "promotional" {
 		t.Fatal("publication binding", repo)
 	}
 }

@@ -7,6 +7,8 @@ import {
   type AnnouncementScope,
   type Announcement,
   type AnnouncementReceipt,
+  type PublicationCategory,
+  publicationCategorySchema,
 } from "@/lib/announcements-contract";
 import { SessionGate, RequestError } from "./account";
 import { Button } from "./ui/button";
@@ -204,7 +206,7 @@ function AnnouncementDrafts({
   });
   const receipt = command.receipt;
   const message = receipt?.publication
-    ? `Publication saved for ${receipt.publication.recipient_count} recipients. Delivery is pending.`
+    ? `Publication saved as ${receipt.publication.category} for ${receipt.publication.recipient_count} recipients. ${receipt.publication.delivery_status === "held_unclassified" ? "Delivery is held because this legacy publication is unclassified." : "Delivery is pending."}`
     : receipt
       ? `Draft revision ${receipt.revision} saved.`
       : undefined;
@@ -243,16 +245,17 @@ function AnnouncementDrafts({
             </div>
             {q.data.items.map((item) => (
               <AnnouncementEditor
-                key={item.id}
+                key={`${item.id}:${item.revision}`}
                 item={item}
                 client={client}
                 busy={command.busy}
-                publish={() =>
+                publish={(category) =>
                   command.run((csrf, key) =>
                     client.publish(
                       item.id,
                       item.scope,
                       item.revision,
+                      category,
                       csrf,
                       key,
                     ),
@@ -294,10 +297,11 @@ function AnnouncementEditor({
   item: Announcement;
   client: AnnouncementClient;
   busy: boolean;
-  publish: () => void;
+  publish: (category: PublicationCategory) => void;
   edit: (v: { title: string; body: string }) => void;
 }) {
   const [history, setHistory] = useState(false);
+  const [category, setCategory] = useState<PublicationCategory | "">("");
   return (
     <article className="space-y-4 rounded-lg border p-5">
       <h3 className="text-xl font-semibold break-words">{item.title}</h3>
@@ -305,13 +309,43 @@ function AnnouncementEditor({
       <p>
         Revision {item.revision}
         {item.publication
-          ? `, published for ${item.publication.recipient_count} recipients. Delivery is pending.`
+          ? `, published as ${item.publication.category} for ${item.publication.recipient_count} recipients. ${item.publication.delivery_status === "held_unclassified" ? "Delivery is held because this legacy publication is unclassified." : "Delivery is pending."}`
           : ", draft"}
       </p>
       {!item.publication && (
-        <Button disabled={busy} onClick={publish}>
-          Publish revision {item.revision}
-        </Button>
+        <div className="space-y-2">
+          <Label htmlFor={`category-${item.id}`}>Publication category</Label>
+          <select
+            id={`category-${item.id}`}
+            value={category}
+            disabled={busy}
+            className="block rounded-md border p-2"
+            onChange={(e) => {
+              if (!busy) {
+                const parsed = publicationCategorySchema.safeParse(
+                  e.target.value,
+                );
+                setCategory(parsed.success ? parsed.data : "");
+              }
+            }}
+          >
+            <option value="">Choose a category</option>
+            <option value="operational">Operational</option>
+            <option value="promotional">Promotional</option>
+          </select>
+          <p className="text-sm">
+            Operational covers course and service updates. Promotional covers
+            offers and marketing. This choice stays with the published revision.
+          </p>
+          <Button
+            disabled={busy || !category}
+            onClick={() => {
+              if (!busy && category) publish(category);
+            }}
+          >
+            Publish revision {item.revision}
+          </Button>
+        </div>
       )}
       <details>
         <summary className="cursor-pointer">Create a new revision</summary>
@@ -362,7 +396,7 @@ function AnnouncementHistory({
             <p>
               Revision {v.revision}
               {v.publication
-                ? ", published, delivery pending"
+                ? `, published as ${v.publication.category}, ${v.publication.delivery_status === "held_unclassified" ? "delivery held for missing classification" : "delivery pending"}`
                 : ", unpublished"}
             </p>
             <p className="font-semibold break-words">{v.title}</p>

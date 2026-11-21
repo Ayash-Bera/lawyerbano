@@ -22,7 +22,7 @@ func TestDisposableAnnouncementsPublicationSnapshot(t *testing.T) {
 	if err != nil || draft.ID == "" || draft.Revision != 1 || draft.Publication != nil {
 		t.Fatal("draft", draft, err)
 	}
-	publish := announcements.Change{Kind: "publish", Key: uuid.NewString(), ID: draft.ID, Scope: c.Scope, ExpectedRevision: 1}
+	publish := announcements.Change{Kind: "publish", Category: "operational", Key: uuid.NewString(), ID: draft.ID, Scope: c.Scope, ExpectedRevision: 1}
 	var wg sync.WaitGroup
 	results := make(chan announcements.Receipt, 5)
 	errs := make(chan error, 5)
@@ -107,7 +107,7 @@ func TestDisposableAnnouncementsMerchantBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, err := s.Change(f.ctx, super, announcements.Change{Kind: "publish", Key: uuid.NewString(), ID: draft.ID, Scope: scope, ExpectedRevision: 1})
+	pub, err := s.Change(f.ctx, super, announcements.Change{Kind: "publish", Category: "operational", Key: uuid.NewString(), ID: draft.ID, Scope: scope, ExpectedRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestDisposableAnnouncementsPublicationRollback(t *testing.T) {
 		}
 	})
 	key := uuid.NewString()
-	if _, err = s.Change(f.ctx, super, announcements.Change{Kind: "publish", Key: key, ID: draft.ID, Scope: scope, ExpectedRevision: 1}); err == nil {
+	if _, err = s.Change(f.ctx, super, announcements.Change{Kind: "publish", Category: "operational", Key: key, ID: draft.ID, Scope: scope, ExpectedRevision: 1}); err == nil {
 		t.Fatal("injected failure ignored")
 	}
 	for _, table := range []string{"announcement_publications", "announcement_recipients", "announcement_recipient_batches", "announcement_outbox"} {

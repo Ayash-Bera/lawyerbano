@@ -49,7 +49,7 @@ func TestDisposableAnnouncementsScopedGrantAndLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal("scoped positive", err)
 	}
-	publish := announcements.Change{Kind: "publish", Key: uuid.NewString(), ID: draft.ID, Scope: c.Scope, ExpectedRevision: 1}
+	publish := announcements.Change{Kind: "publish", Category: "operational", Key: uuid.NewString(), ID: draft.ID, Scope: c.Scope, ExpectedRevision: 1}
 	journal := &learningBlockedJournal{EvidenceJournal: f.journal, entered: make(chan struct{}), release: make(chan struct{})}
 	pending := db.NewAnnouncementStore(f.pool, f.accounts, db.NewPaymentStore(f.pool, f.accounts, journal, db.PaymentOptions{MerchantContext: "acc_test:test"}))
 	done := make(chan error, 1)
@@ -160,7 +160,7 @@ func TestDisposableAnnouncementsCourseAudienceAndDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := s.Change(f.ctx, super, announcements.Change{Kind: "publish", Key: uuid.NewString(), ID: d.ID, Scope: scope, ExpectedRevision: 1})
+	p, err := s.Change(f.ctx, super, announcements.Change{Kind: "publish", Category: "operational", Key: uuid.NewString(), ID: d.ID, Scope: scope, ExpectedRevision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

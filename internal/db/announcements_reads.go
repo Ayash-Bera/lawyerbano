@@ -118,17 +118,19 @@ func (s *AnnouncementStore) History(ctx context.Context, session identity.Sessio
 }
 
 func announcementNoticeAt(ctx context.Context, tx pgx.Tx, account, event string, p learningProof) (announcements.Notice, error) {
-	var n announcements.Notice
-	err := tx.QueryRow(ctx, `SELECT p.event_id,p.announcement_id,p.revision,a.scope_kind,coalesce(a.batch_id::text,a.course_id::text,''),r.title,r.body,p.created_at
- FROM app.announcement_recipients recipient JOIN app.announcement_publications p ON p.event_id=recipient.event_id
- JOIN app.announcements a ON a.id=p.announcement_id JOIN app.announcement_revisions r ON r.announcement_id=p.announcement_id AND r.revision=p.revision
- WHERE recipient.account_id=$1 AND p.event_id=$2`, account, event).Scan(&n.EventID, &n.AnnouncementID, &n.Revision, &n.Scope.Kind, &n.Scope.ID, &n.Title, &n.Body, &n.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var recipient bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.announcement_recipients WHERE account_id=$1 AND event_id=$2)`, account, event).Scan(&recipient)
+	if err == nil && !recipient {
 		return announcements.Notice{}, announcements.ErrNotFound
 	}
 	if err != nil {
 		return announcements.Notice{}, err
 	}
+	proof, err := announcementPublicationAt(ctx, tx, event)
+	if err != nil {
+		return announcements.Notice{}, err
+	}
+	n := proof.Notice
 	if n.Scope.Kind == "platform" {
 		return n, nil
 	}

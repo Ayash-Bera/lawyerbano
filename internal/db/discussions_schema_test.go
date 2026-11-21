@@ -57,7 +57,7 @@ func TestDisposableDiscussionsCompositeConstraintsAndMigrationReversal(t *testin
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
-	for _, name := range []string{"000030_announcements.down.sql", "000029_discussions.down.sql", "000029_discussions.up.sql", "000030_announcements.up.sql"} {
+	for _, name := range []string{"000033_announcement_category.down.sql", "000030_announcements.down.sql", "000029_discussions.down.sql", "000029_discussions.up.sql", "000030_announcements.up.sql", "000033_announcement_category.up.sql"} {
 		body, e := os.ReadFile("migrations/" + name)
 		if e != nil {
 			t.Fatal(e)
