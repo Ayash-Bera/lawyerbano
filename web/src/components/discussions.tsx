@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { DiscussionClient } from "@/lib/discussions-api";
 import type { DiscussionReceipt, Question } from "@/lib/discussions-contract";
 import Link from "./document-policy-link";
@@ -21,6 +21,7 @@ type Props = {
   batchId?: string;
   questionId?: string;
 };
+type DiscussionCommand = ReturnType<typeof useProductCommand<DiscussionReceipt>>;
 export function DiscussionWorkspace(props: Props) {
   const { account, identity } = useProductIdentity();
   return (
@@ -42,16 +43,64 @@ function base(space: Props["space"]) {
   return `${space === "student" ? "/learn" : space === "instructor" ? "/teach" : "/staff"}/questions`;
 }
 function DiscussionContent(props: Props) {
-  if (props.batchId && props.questionId)
-    return (
-      <QuestionDetail
-        {...props}
-        batchId={props.batchId}
-        questionId={props.questionId}
-      />
-    );
-  if (props.batchId) return <QuestionList {...props} batchId={props.batchId} />;
-  return <BatchList {...props} />;
+  const { identity } = useProductIdentity();
+  const queries = useQueryClient();
+  const command = useProductCommand<DiscussionReceipt>(() =>
+    queries.invalidateQueries({ queryKey: ["discussions", identity] }),
+  );
+  const [origin, setOrigin] = useState<{ href: string; question: boolean }>();
+  const route = `${base(props.space)}/${props.batchId ?? ""}/${props.questionId ?? ""}`;
+  const scopedCommand: DiscussionCommand = {
+    ...command,
+    run(send) {
+      if (command.busy) return;
+      setOrigin({
+        href: `${base(props.space)}/${props.batchId}${props.questionId ? `/${props.questionId}` : ""}`,
+        question: !!props.questionId,
+      });
+      command.run(send);
+    },
+  };
+  return (
+    <div className="space-y-6">
+      {origin && (
+        <section aria-label="Original request" className="space-y-3">
+          <p>
+            Request destination:{" "}
+            <Link className="underline" href={origin.href}>
+              {origin.question ? "Original question" : "Original batch"}
+            </Link>
+          </p>
+          <ProductFeedback
+            command={command}
+            message={
+              command.receipt
+                ? `Change saved at revision ${command.receipt.revision}.`
+                : undefined
+            }
+          />
+        </section>
+      )}
+      {props.batchId && props.questionId ? (
+        <QuestionDetail
+          key={route}
+          {...props}
+          batchId={props.batchId}
+          questionId={props.questionId}
+          command={scopedCommand}
+        />
+      ) : props.batchId ? (
+        <QuestionList
+          key={route}
+          {...props}
+          batchId={props.batchId}
+          command={scopedCommand}
+        />
+      ) : (
+        <BatchList key={route} {...props} />
+      )}
+    </div>
+  );
 }
 function BatchList({ client, space }: Props) {
   const { controller, identity } = useProductIdentity();
@@ -92,7 +141,12 @@ function BatchList({ client, space }: Props) {
     </section>
   );
 }
-function QuestionList({ client, space, batchId }: Props & { batchId: string }) {
+function QuestionList({
+  client,
+  space,
+  batchId,
+  command,
+}: Props & { batchId: string; command: DiscussionCommand }) {
   const { controller, identity, account } = useProductIdentity();
   const [cursor, setCursor] = useState<string>(),
     [hidden, setHidden] = useState(false);
@@ -101,7 +155,6 @@ function QuestionList({ client, space, batchId }: Props & { batchId: string }) {
     queryFn: () =>
       controller.request(() => client.questions(batchId, { cursor, hidden })),
   });
-  const command = useProductCommand<DiscussionReceipt>(() => q.refetch());
   return (
     <section className="space-y-6">
       <Link className="underline" href={base(space)}>
@@ -128,10 +181,6 @@ function QuestionList({ client, space, batchId }: Props & { batchId: string }) {
           Include hidden questions
         </Label>
       )}
-      <ProductFeedback
-        command={command}
-        message={command.receipt ? "Question saved." : undefined}
-      />
       {q.isFetching ? (
         <p role="status">Loading questions...</p>
       ) : q.isError ? (
@@ -188,7 +237,8 @@ function QuestionDetail({
   space,
   batchId,
   questionId,
-}: Props & { batchId: string; questionId: string }) {
+  command,
+}: Props & { batchId: string; questionId: string; command: DiscussionCommand }) {
   const { controller, identity, account } = useProductIdentity();
   const [cursor, setCursor] = useState<string>(),
     [history, setHistory] = useState(false);
@@ -204,7 +254,6 @@ function QuestionDetail({
         }),
       })),
   });
-  const command = useProductCommand<DiscussionReceipt>(() => q.refetch());
   const item = q.data?.question;
   return (
     <section className="space-y-6">
@@ -218,14 +267,6 @@ function QuestionDetail({
       >
         Refresh questions
       </Button>
-      <ProductFeedback
-        command={command}
-        message={
-          command.receipt
-            ? `Change saved at revision ${command.receipt.revision}.`
-            : undefined
-        }
-      />
       {q.isFetching ? (
         <p role="status">Loading question...</p>
       ) : q.isError ? (
