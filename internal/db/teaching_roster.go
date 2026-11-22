@@ -17,8 +17,11 @@ import (
 
 type TeachingStore struct{ access *LiveStore }
 
-func teachingTx[T any](ctx context.Context, pool *pgxpool.Pool, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
+func teachingTx[T any](ctx context.Context, pool *pgxpool.Pool, cut **teachingCut, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
 	out, err := withTx(ctx, pool, read)
+	if err == nil {
+		err = (*cut).delivered()
+	}
 	if err != nil {
 		var zero T
 		return zero, err
@@ -214,7 +217,8 @@ func (s *TeachingStore) Batches(ctx context.Context, session identity.Session, q
 	if err != nil {
 		return zero, err
 	}
-	return teachingTx(ctx, s.access.pool, func(ctx context.Context, tx pgx.Tx) (teaching.Page[teaching.Batch], error) {
+	var cut *teachingCut
+	return teachingTx(ctx, s.access.pool, &cut, func(ctx context.Context, tx pgx.Tx) (teaching.Page[teaching.Batch], error) {
 		page := teaching.Page[teaching.Batch]{Items: []teaching.Batch{}}
 		if err := s.currentProof(ctx, tx, p); err != nil {
 			return zero, err
@@ -229,7 +233,7 @@ func (s *TeachingStore) Batches(ctx context.Context, session identity.Session, q
 		if err = s.locks(ctx, tx, session, nil, nil); err != nil {
 			return zero, err
 		}
-		cut, err := s.cut(ctx, tx, session)
+		cut, err = s.cut(ctx, tx, session)
 		if err != nil {
 			return zero, err
 		}
@@ -273,7 +277,8 @@ func (s *TeachingStore) Classes(ctx context.Context, session identity.Session, q
 	if err != nil {
 		return zero, err
 	}
-	return teachingTx(ctx, s.access.pool, func(ctx context.Context, tx pgx.Tx) (teaching.Page[teaching.Class], error) {
+	var cut *teachingCut
+	return teachingTx(ctx, s.access.pool, &cut, func(ctx context.Context, tx pgx.Tx) (teaching.Page[teaching.Class], error) {
 		page := teaching.Page[teaching.Class]{Items: []teaching.Class{}}
 		if err := s.currentProof(ctx, tx, p); err != nil {
 			return zero, err
@@ -292,7 +297,7 @@ func (s *TeachingStore) Classes(ctx context.Context, session identity.Session, q
 		if err = s.locks(ctx, tx, session, ids, nil); err != nil {
 			return zero, err
 		}
-		cut, err := s.cut(ctx, tx, session)
+		cut, err = s.cut(ctx, tx, session)
 		if err != nil {
 			return zero, err
 		}

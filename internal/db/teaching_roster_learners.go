@@ -32,7 +32,8 @@ func (s *TeachingStore) roster(ctx context.Context, session identity.Session, ba
 	if err != nil {
 		return zero, err
 	}
-	return teachingTx(ctx, s.access.pool, func(ctx context.Context, tx pgx.Tx) (teaching.RosterPage, error) {
+	var cut *teachingCut
+	return teachingTx(ctx, s.access.pool, &cut, func(ctx context.Context, tx pgx.Tx) (teaching.RosterPage, error) {
 		page := teaching.RosterPage{Page: teaching.Page[teaching.Learner]{Items: []teaching.Learner{}}, BatchID: batch}
 		if class != "" {
 			page.ClassID = &class
@@ -72,7 +73,7 @@ func (s *TeachingStore) roster(ctx context.Context, session identity.Session, ba
 		if err = s.locks(ctx, tx, session, classes, ids); err != nil {
 			return zero, err
 		}
-		cut, err := s.cut(ctx, tx, session)
+		cut, err = s.cut(ctx, tx, session)
 		if err != nil {
 			return zero, err
 		}

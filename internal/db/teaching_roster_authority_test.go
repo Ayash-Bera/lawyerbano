@@ -46,3 +46,27 @@ func TestTeachingFinalClock(t *testing.T) {
 		})
 	}
 }
+
+func TestTeachingDeliveryClockIncludesElapsedWait(t *testing.T) {
+	dbClock := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
+	boundary := dbClock.Add(time.Second)
+	cut := &teachingCut{
+		session:         identity.Session{AccessExpiresAt: boundary, AbsoluteExpiresAt: boundary, IdleExpiresAt: boundary},
+		securityChecked: dbClock,
+		clockAt:         dbClock,
+		clockStarted:    time.Now().Add(-2 * time.Second),
+	}
+	if err := cut.validAt(dbClock); err != nil {
+		t.Fatal("positive at DB read", err)
+	}
+	if err := cut.delivered(); !errors.Is(err, identity.ErrSessionStale) {
+		t.Fatal("expired during commit wait", err)
+	}
+	cut.clockStarted = time.Now()
+	if err := cut.delivered(); err != nil {
+		t.Fatal("current delivery", err)
+	}
+	if err := (*teachingCut)(nil).delivered(); !errors.Is(err, teaching.ErrUnavailable) {
+		t.Fatal("missing clock", err)
+	}
+}

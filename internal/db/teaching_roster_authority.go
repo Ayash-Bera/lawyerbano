@@ -28,6 +28,8 @@ type teachingCut struct {
 	assignments     [][]teachingWindow
 	substitutes     []teachingWindow
 	enrollments     []teachingWindow
+	clockAt         time.Time
+	clockStarted    time.Time
 }
 
 func (s *TeachingStore) cut(ctx context.Context, tx pgx.Tx, session identity.Session) (*teachingCut, error) {
@@ -127,9 +129,19 @@ func (cut *teachingCut) validAt(now time.Time) error {
 
 func (cut *teachingCut) finish(ctx context.Context, tx pgx.Tx) error {
 	// No protected reads follow this shared clock for every retained lifetime.
+	cut.clockStarted = time.Now()
 	now, err := scheduleClock(ctx, tx)
 	if err != nil {
 		return err
 	}
+	cut.clockAt = now
 	return cut.validAt(now)
+}
+
+func (cut *teachingCut) delivered() error {
+	if cut == nil || cut.clockAt.IsZero() || cut.clockStarted.IsZero() {
+		return teaching.ErrUnavailable
+	}
+	// Include clock-query and commit waits conservatively, using monotonic elapsed time.
+	return cut.validAt(cut.clockAt.Add(time.Since(cut.clockStarted)))
 }
