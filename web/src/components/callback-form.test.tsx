@@ -11,6 +11,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const client = createApiClient("http://localhost:8080");
+it("keeps disabled guidance truthful when contact details are unavailable", async () => {
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  render(<CallbackForm client={client} disabled />);
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Callback requests are temporarily unavailable. Please try again later.",
+  );
+  expect(screen.getByLabelText("Your name")).toBeDisabled();
+  const submit = screen.getByRole("button", { name: "Request a callback" });
+  expect(submit).toBeDisabled();
+  await userEvent.click(submit);
+  expect(request).not.toHaveBeenCalled();
+});
 it("requires a usable phone and contact permission before sending", async () => {
   const request = vi.fn();
   vi.stubGlobal("fetch", request);
