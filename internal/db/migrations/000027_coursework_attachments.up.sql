@@ -441,7 +441,12 @@ BEGIN
   OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RETURN false; END IF;
  SELECT lease_generation,terminal_delivery INTO generation,terminal FROM app.attachment_work WHERE id=operation AND message_id=message AND kind=task_kind AND completed_at IS NOT NULL FOR UPDATE;
  IF NOT FOUND THEN RETURN false; END IF;
- IF terminal IS NOT NULL THEN RETURN terminal=delivery AND app.attachment_effect_complete(operation); END IF;
+ IF terminal IS NOT NULL THEN
+  IF terminal<>delivery OR NOT app.attachment_effect_complete(operation) THEN RETURN false; END IF;
+  RETURN EXISTS(SELECT 1 FROM pgmq.q_lawyerbano_jobs qj WHERE qj.msg_id=$1 AND qj.read_ct=delivery
+   AND qj.message=jsonb_build_object('kind',task_kind,'operation_key',target) AND qj.vt>clock_timestamp())
+   AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held);
+ END IF;
  RETURN app.check_attachment_delivery(message,delivery,operation,generation) AND app.attachment_effect_complete(operation);
 END $$;
 

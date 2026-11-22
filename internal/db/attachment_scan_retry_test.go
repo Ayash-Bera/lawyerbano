@@ -213,6 +213,9 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 				if err = f.pool.QueryRow(f.ctx, "SELECT completed_at FROM app.attachment_work WHERE id=$1", work).Scan(&completedAt); err != nil {
 					t.Fatal(err)
 				}
+				if failure == "deferred_expiry" {
+					assertTerminalWaitExpiry(t, f, store, terminal)
+				}
 				msg.ReadCount++
 				if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=$2,vt=clock_timestamp()+interval '30 seconds' WHERE msg_id=$1", message, msg.ReadCount); err != nil {
 					t.Fatal(err)
@@ -315,5 +318,77 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 				t.Fatal("lease generation followed skipped queue reads", generation, err)
 			}
 		})
+	}
+}
+
+func assertTerminalWaitExpiry(t *testing.T, f financeFixture, store *db.AttachmentStore, terminal attachments.Work) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, 4*time.Second)
+	defer cancel()
+	if _, err := f.owner.Exec(ctx, "UPDATE pgmq.q_lawyerbano_jobs SET vt=clock_timestamp()+interval '1 second' WHERE msg_id=$1", terminal.Message.ID); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := f.owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guard.Rollback(context.Background())
+	var original string
+	if err = guard.QueryRow(ctx, "SELECT to_jsonb(w)::text FROM app.attachment_work w WHERE id=$1 FOR UPDATE", terminal.Message.OperationKey).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- store.FinishWork(ctx, terminal) }()
+	waiting := false
+	for until := time.Now().Add(750 * time.Millisecond); time.Now().Before(until); {
+		select {
+		case err := <-done:
+			t.Fatal("completion returned before blocked target", err)
+		default:
+		}
+		var count int
+		if err = guard.QueryRow(ctx, "SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pg_backend_pid()=ANY(pg_blocking_pids(pid))").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count > 0 {
+			waiting = true
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !waiting {
+		t.Fatal("completion guard did not reach work-row wait")
+	}
+	var current bool
+	if err = guard.QueryRow(ctx, "SELECT vt>clock_timestamp() FROM pgmq.q_lawyerbano_jobs WHERE msg_id=$1", terminal.Message.ID).Scan(&current); err != nil || !current {
+		t.Fatal("visibility expired before target wait observed", current, err)
+	}
+	expired := false
+	for until := time.Now().Add(1500 * time.Millisecond); time.Now().Before(until); {
+		if err = guard.QueryRow(ctx, "SELECT vt<=clock_timestamp() FROM pgmq.q_lawyerbano_jobs WHERE msg_id=$1", terminal.Message.ID).Scan(&expired); err != nil {
+			t.Fatal(err)
+		}
+		if expired {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !expired {
+		t.Fatal("queue visibility did not expire within test bound")
+	}
+	if err = guard.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err = <-done:
+		if !errors.Is(err, attachments.ErrLeaseLost) {
+			t.Fatal("terminal completion crossed expired visibility after work wait", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("completion did not return inside original transaction budget", ctx.Err())
+	}
+	var after string
+	if err = f.owner.QueryRow(ctx, "SELECT to_jsonb(w)::text FROM app.attachment_work w WHERE id=$1", terminal.Message.OperationKey).Scan(&after); err != nil || after != original {
+		t.Fatal("visibility refusal changed original terminal work", err)
 	}
 }
