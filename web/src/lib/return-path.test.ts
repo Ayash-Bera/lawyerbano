@@ -4,6 +4,8 @@ import { safeReturnPath, completeProfilePath } from "./return-path";
 it.each([
   "/account",
   "/account/complete-profile",
+  "/notifications",
+  "/notifications/preferences",
   "/learn/batch-1/classes/class-2",
   "/staff/permissions",
   "/teach/batch-1/materials",
@@ -26,6 +28,8 @@ it.each([
   "/auth/callback",
   "/unknown",
   "/account/unknown",
+  "/notifications/other",
+  "/notifications/preferences/other",
   "/courses",
 ])("falls back for unsafe or unsupported return path %s", (path) => {
   expect(safeReturnPath(path)).toBe("/account");

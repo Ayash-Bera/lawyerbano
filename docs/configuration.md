@@ -1,8 +1,25 @@
 # Local configuration
 
-This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements and coursework APIs. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, file release and downloads, complete learning-resource journeys and notification delivery remain unfinished.
+Application source for this documentation: `a5c534abcc9fe45af4afa3ca0bda815fc09fe2e8`, tree `996a67e4f82126003460251b74104703d75f11a3`. The [handoff matrix](content-approval.md#developer-handoff-boundary) records source provenance, exact observations and uncomposed successors. Configuration defaults below are source behavior; effective hosted settings are unknown.
+
+This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements, notification inbox, staff follow-up and coursework APIs, plus versioned public-content pages. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, file release and downloads, complete learning-resource journeys and outbound notification delivery remain unfinished.
 
 Discussion, announcement and coursework stores are constructed when identity and financial proof dependencies are configured. Their routes do not require `Live.Enabled`, Zoom configuration or payment-effect release. Their capabilities require configured repositories and last observed identity/financial readiness; each request independently checks current session, ownership or assignment, and journal evidence. There are no new environment flags for these read and authoring APIs. Announcement publication requires an explicit operational or promotional category and remains `pending_delivery`; neither an outbox row nor a capability flag proves notification delivery. Local Questions and selected announcement browser journeys have exercised the real API and journal-backed database using a test credential bootstrap, including an uncertain publication retry. Managed login, complete browser coverage and learning overviews remain unverified boundaries.
+
+Those earlier browser observations are retained handoff claims, not fresh execution on this composition. Use their original source and evidence before relying on them. The public-content observations in the handoff matrix have their own exact source binding.
+
+## Public content in the frontend server
+
+| Variable | Meaning |
+| --- | --- |
+| PUBLIC_POLICY_CONTENT_FILE | Absolute path to a regular UTF-8 JSON bundle, at most 1 MiB; final-path symlinks are refused. Server only. |
+| PUBLIC_POLICY_CONTENT_SHA256 | Lowercase SHA-256 of the exact bundle bytes; required with the path. Server only. |
+
+Both absent means unconfigured. Partial settings, unreadable/nonregular/oversized files, invalid UTF-8/schema or digest mismatch hold the bundle. Invalid approval timestamps hold the bundle; a future effective timestamp holds that document until it becomes effective. Configure a complete file and its matching digest together. The loader supplies no candidate or stale fallback. These variables must never use a `NEXT_PUBLIC` prefix and change neither Go capabilities nor purchase, financial, retention or provider authority. The [content contract](content-approval.md) describes required subjects, content hashing and external approvals. No approved bundle is supplied by source or test fixtures.
+
+## Staff follow-up configuration
+
+The server constructs the follow-up repository with configured identity and financial stores. The `followup` capability requires that repository and last observed identity/financial readiness, independently of live-provider and payment-effect release. Each request checks current authorization and proof. No environment variable is added. A scoped contact-export grant remains distinct from staff read permission; events and own read markers require super-admin authority. This mount does not enable follow-up business-command workflows or any external communication.
 
 ## Coursework and attachment processing
 
@@ -79,7 +96,7 @@ The worker polls PGMQ with cancellable contexts. A persisted operation key, leas
 
 When identity and financial proof stores are configured, a dedicated notification worker polls `lawyerbano_notifications` alongside the existing worker. Every five-second scheduler tick admits at most100 due projection records within a20second context. Projection retains its20second attempt and30second queue visibility; existing worker limits are unchanged. Authentic completed, suppressed or unresolved terminal outcomes can acknowledge a later delivery without creating another effect. Holds use their own bounded retry schedule. The server mounts the private inbox and preferences with the same proof dependencies; no additional environment group, outbound push or email is enabled.
 
-The global recovery row stays held for financial and media dispatch. Identity has a separate bounded receipt-history gate described below. It does not clear that row. Full independent snapshots, restore replay, deletion/hold reconciliation and financial/media dispatch remain future work. Do not clear the hold to bypass them.
+The global recovery row stays held by default. Identity has a separate bounded receipt-history gate described below; it does not clear that row. Configured payment reconciliation, financial report/artifact and live-worker dispatch paths exist behind their own release settings and current history checks. Full independent snapshot capture, restore replay, activation and deletion/hold reconciliation remain separate unresolved workflows. No receipt-history check authorizes clearing a recovery hold.
 
 ## Verification
 

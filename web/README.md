@@ -1,5 +1,7 @@
 # LawyerBano web
 
+Application source for this documentation: `a5c534abcc9fe45af4afa3ca0bda815fc09fe2e8`, tree `996a67e4f82126003460251b74104703d75f11a3`. See the [handoff matrix](../docs/content-approval.md#developer-handoff-boundary) for exact evidence and separate frontend successors. No runtime result on an earlier source establishes this composition.
+
 Public course discovery and callback requests, managed sign-in, account/profile screens, purchases, finance views and teaching schedules are wired through the Go API. Live-class entry includes the separate SDK application. Account functionality requires the Go identity service and a configured provider. Capabilities describe the configured service state; this document does not report a running tenant or enabled release settings.
 
 Use Node 22.22 or a compatible supported version. Dependencies are pinned in `package.json` and `package-lock.json`.
@@ -16,8 +18,18 @@ The separate Go service must run at the URL configured below. Its local CORS con
 | Variable                   | Required | Purpose                                                                                                                                                  |
 | -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NEXT_PUBLIC_API_BASE_URL` | Yes      | Public Go API origin, for example `http://127.0.0.1:8080`. This is public configuration, never a secret. Next embeds it in browser assets at build time. |
+| `PUBLIC_POLICY_CONTENT_FILE` | With content digest | Server-only absolute path to the approved regular UTF-8 JSON bundle, at most 1 MiB. |
+| `PUBLIC_POLICY_CONTENT_SHA256` | With content file | Server-only lowercase SHA-256 of the exact bundle bytes. |
 
 All network calls go through `src/lib/api.ts`, which validates response envelopes and public/protected contracts. Server pages request fresh public data. The catalogue has loading, empty and error states, without sample fallback. Callback success requires a validated receipt from the real API. There is no automatic retry of a callback submission.
+
+## Public content
+
+Leave both public-content variables absent to show unavailable approved information. Never add a `NEXT_PUBLIC` prefix to them. The [content contract](../docs/content-approval.md) defines required subjects, canonical content hashes and approval records. A nonempty approval reference is a claim to verify externally, not proof of review. No approved bundle is shipped.
+
+Current policy pages select a version by kind. `/policies/{slug}/versions/{sha256}` selects only that exact content version and never substitutes current wording. Missing configuration shows unavailable content; an unknown version in an available bundle returns not found. Each page request reads the bounded file and checks its exact digest. Supplied text renders as escaped text, and approval references stay on the server. Preserve published versions required by existing records; a public hash alone does not prove purchase acceptance.
+
+The owned policy/contact/support/grievance content has no candidate fallback. The shared footer and callback guidance at this fixed source still contain the older contact assumptions. Their separate frontend correction must be composed and verified before treating the whole page as approved-content-only. Public source and tests do not establish operator, legal or accountant approval.
 
 ## Account and staff boundaries
 
@@ -27,7 +39,7 @@ The session controller shares concurrent renewal within a tab and uses [Web Lock
 
 TanStack Query holds lists in memory, with automatic retries disabled. Logout and account, role or revision changes clear private queries; an epoch fence rejects older responses. Profile and security changes carry CSRF and UUID idempotency keys. A `202 pending` receipt stays pending until an explicit operation check confirms it, followed by a current-record reload.
 
-Students and instructors cannot request platform contact lists. Admin / Moderator has view-only student and enquiry screens. Only super admin sees account role, block and scoped-permission controls. These are interface restrictions in addition to the API's authoritative authorization. Purchase history, checkout, refund/document views, financial exports, schedules and live-class entry have mounted journeys with dependency and permission gates. Instructor rosters, complete purchased-batch/assigned-instructor overviews, materials, discussions and recording playback remain unfinished. Phone numbers are required for profile completion but are not verified with an OTP.
+Students and instructors cannot request platform contact lists. Admin / Moderator has view-only student and enquiry screens. Only super admin sees account role, block and scoped-permission controls. These are interface restrictions in addition to the API's authoritative authorization. Purchase history, checkout, refund/document views, financial exports, schedules and live-class entry have mounted journeys with dependency and permission gates. Questions and Announcements are mounted in the shared workspace. Material, assignment, notification and follow-up leaf components do not establish their central frontend mount at this revision. Instructor rosters, complete purchased-batch/assigned-instructor overviews and recording playback remain unmounted here. Phone numbers are required for profile completion but are not verified with an OTP.
 
 Development course fixtures belong to the backend's explicit local seed command. This frontend never creates or implicitly substitutes course data. Fixtures used for review must remain labeled as local development data.
 
@@ -40,6 +52,8 @@ npm audit --omit=dev
 ```
 
 Tests cover response contracts, callback recovery, batch selection, safe return paths, session races, stale rotation, expiry, profile confirmation and staff authorization states. They do not establish a working managed identity tenant or payment integration. A backend database check is required to establish callback persistence.
+
+Public-content tests use controlled documents to check validation, exact-version lookup, required sections and legacy destinations. The [handoff matrix](../docs/content-approval.md#developer-handoff-boundary) records the earlier exact public source's 57 focused checks, type/lint/build and actual missing-configuration HTTP/browser observations. It also retains the original shared capability-test failure and missing historical logs. No full frontend suite or browser result is claimed for this documentation's assembled source.
 
 Browser checks use the real running frontend. Public scenarios use the Go API; protected scenarios explicitly intercept test contracts at the API boundary:
 

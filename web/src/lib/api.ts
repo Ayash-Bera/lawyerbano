@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { createDiscussionClient } from "./discussions-api";
 import { createAnnouncementClient } from "./announcements-api";
+import { createFollowupClient } from "./followup-api";
+import { createNotificationsClient } from "./notifications-client";
+import { createCourseworkClient } from "./coursework-api";
+import { createTeachingClient } from "./teaching-client";
 import {
   accountSummarySchema,
   grantsSchema,
@@ -133,7 +137,7 @@ const capabilitiesSchema = z.object({
   callbacks: z.boolean(),
   staff: z.boolean().optional(),
   purchases: z.boolean().optional(),
-  instructor_roster: z.boolean().optional(),
+  instructor_roster: z.boolean().default(false),
   staff_catalogue: z.boolean().optional(),
   instructor_catalogue: z.boolean().optional(),
   refunds: z.boolean().default(false),
@@ -145,6 +149,10 @@ const capabilitiesSchema = z.object({
   live_classes: z.boolean().default(false),
   discussions: z.boolean().default(false),
   announcements: z.boolean().default(false),
+  followup: z.boolean().default(false),
+  notifications: z.boolean().default(false),
+  coursework: z.boolean().default(false),
+  assignments: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 const errorSchema = z.object({
@@ -424,6 +432,13 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
   return {
     discussions: createDiscussionClient({ request, mutation }),
     announcements: createAnnouncementClient({ request, mutation }),
+    followup: createFollowupClient({ request, mutation }),
+    notifications: createNotificationsClient({ request, mutation }),
+    coursework: createCourseworkClient(
+      { request, requestWithStatus, mutation, error: (code, status) => new ApiError(code, status) },
+      { uploadOrigins: [], transferTimeoutMs: 10000 },
+    ),
+    teaching: createTeachingClient({ request }),
     async recordings(batchID: string, filters: RecordingFilters = {}) {
       const result = await liveRead(
         `/v1/batches/${liveId(batchID)}/recordings?${mediaQuery(filters, false)}`,

@@ -99,8 +99,8 @@ export function CallbackForm({
       }
       setFailure(
         error instanceof ApiError && error.status === 429
-          ? "Please wait before trying again. You can also use our contact details below."
-          : "We couldn’t confirm your request. Please try again later or contact us directly.",
+          ? "Please wait before trying again."
+          : "We couldn’t confirm your request. Please try again later.",
       );
     }
   }
@@ -146,8 +146,7 @@ export function CallbackForm({
           role="status"
           className="rounded-lg border border-border bg-muted p-4 text-sm leading-6"
         >
-          Callback requests are temporarily unavailable. Please use the phone or
-          email details on this page.
+          Callback requests are temporarily unavailable. Please try again later.
         </p>
       )}
       <fieldset

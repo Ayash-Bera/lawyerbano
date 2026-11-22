@@ -1,9 +1,16 @@
 "use client";
-import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useContext, useState } from "react";
+import { skipToken, useIsFetching, useQuery } from "@tanstack/react-query";
+import { ApiError } from "@/lib/api";
+import { defineCommandChannel, type CommandBinding } from "@/lib/account-commands";
+import { canonicalIdSchema } from "@/lib/identifiers";
+import { revisionSchema } from "@/lib/discussions-contract";
 import type { AnnouncementClient } from "@/lib/announcements-api";
 import {
   announcementScopeKindSchema,
+  announcementScopeSchema,
+  announcementTextSchema,
+  type AnnouncementText,
   type AnnouncementScope,
   type Announcement,
   type AnnouncementReceipt,
@@ -11,11 +18,12 @@ import {
   publicationCategorySchema,
 } from "@/lib/announcements-contract";
 import { SessionGate, RequestError } from "./account";
+import { AccountCommandsContext, useAccountCommand } from "./account-commands";
+import Link from "./document-policy-link";
 import { Button } from "./ui/button";
 import { Label } from "./ui/label";
 import {
   useProductIdentity,
-  useProductCommand,
   ProductFeedback,
   ProductPages,
   ProductTextForm,
@@ -24,6 +32,83 @@ type Props = {
   space: "student" | "instructor" | "staff";
   client: AnnouncementClient;
 };
+type AnnouncementChange =
+  | { kind: "create"; body: AnnouncementText }
+  | { kind: "edit"; id: string; revision: number; body: AnnouncementText }
+  | { kind: "publish"; id: string; revision: number; category: PublicationCategory };
+type AnnouncementBinding = CommandBinding & {
+  scope: AnnouncementScope;
+  scopeLabel: string;
+  change: AnnouncementChange;
+};
+const announcementChannel = defineCommandChannel<AnnouncementBinding, AnnouncementReceipt>(
+  "announcements", "announcements",
+);
+function useAnnouncementCommand(client: AnnouncementClient) {
+  const command = useAccountCommand(announcementChannel);
+  const { identity } = useProductIdentity();
+  const fetching = useIsFetching({ queryKey: ["announcements", identity] });
+  const [inputError, setInputError] = useState<unknown>();
+  const settling = (command.status === "succeeded" || command.status === "rejected") && fetching > 0;
+  const busy = command.busy || settling;
+  return {
+    ...command,
+    busy,
+    error: inputError ?? command.error,
+    retry: command.retryOriginal,
+    runChange(scope: AnnouncementScope, scopeLabel: string, change: AnnouncementChange) {
+      if (busy) return;
+      try {
+        announcementScopeSchema.parse(scope);
+        if (change.kind !== "create") {
+          canonicalIdSchema.parse(change.id);
+          revisionSchema.parse(change.revision);
+        }
+        if (change.kind === "publish") publicationCategorySchema.parse(change.category);
+        else announcementTextSchema.parse(change.body);
+      } catch (error) {
+        setInputError(error);
+        return;
+      }
+      setInputError(undefined);
+      command.run({
+        resourceIdentity: `${scopeKey(scope)}:${change.kind === "create" ? "new" : change.id}`,
+        destination: "/staff/announcements",
+        label: "Original announcement request",
+        scope, scopeLabel, change,
+      }, (csrf, key, original) => {
+        const { scope, change } = original;
+        switch (change.kind) {
+          case "create": return client.create(scope, change.body, csrf, key);
+          case "edit": return client.edit(change.id, scope, change.revision, change.body, csrf, key);
+          case "publish": return client.publish(change.id, scope, change.revision, change.category, csrf, key);
+        }
+      });
+    },
+  };
+}
+type AnnouncementCommand = ReturnType<typeof useAnnouncementCommand>;
+function useAnnouncementRead() {
+  const { controller } = useProductIdentity();
+  const context = useContext(AccountCommandsContext);
+  if (!context) throw new Error("SessionProvider is required");
+  const registry = context;
+  return async function read<T>(work: () => Promise<T>, scope?: AnnouncementScope) {
+    const owner = registry.getOwner();
+    const original = registry.getSnapshot(announcementChannel);
+    try {
+      return await controller.request(work);
+    } catch (error) {
+      if (original.binding && error instanceof ApiError && [401, 403, 404].includes(error.status)
+        && registry.getOwner() === owner
+        && registry.getSnapshot(announcementChannel).key === original.key
+        && (!scope || scopeKey(original.binding.scope) === scopeKey(scope))) {
+        registry.clearAuthority(announcementChannel, owner, original.binding.resourceIdentity);
+      }
+      throw error;
+    }
+  };
+}
 export function AnnouncementWorkspace({ space, client }: Props) {
   const { account, identity } = useProductIdentity();
   return (
@@ -97,20 +182,32 @@ function AnnouncementInbox({ client }: { client: AnnouncementClient }) {
   );
 }
 function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
-  const { controller, identity } = useProductIdentity();
-  const queries = useQueryClient();
-  const command = useProductCommand<AnnouncementReceipt>(() =>
-    queries.invalidateQueries({ queryKey: ["announcements"] }),
-  );
-  const [kind, setKind] = useState<AnnouncementScope["kind"]>("platform");
+  const { identity } = useProductIdentity();
+  const read = useAnnouncementRead();
+  const command = useAnnouncementCommand(client);
+  const original = command.binding;
+  const pending = command.working || command.held ? original : undefined;
+  const [kind, setKind] = useState<AnnouncementScope["kind"]>(() => pending?.scope.kind ?? "platform");
   const [cursor, setCursor] = useState<string>();
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<string>(() => pending ? scopeKey(pending.scope) : "");
   const choices = useQuery({
     queryKey: ["announcements", identity, "scopes", kind, cursor],
-    queryFn: () => controller.request(() => client.scopes(kind, { cursor })),
+    queryFn: () => read(() => client.scopes(kind, { cursor })),
   });
+  const currentChoices = choices.isSuccess && !choices.isFetching;
+  // A paged chooser cannot establish access to an omitted original scope.
+  const originalDrafts = useQuery({
+    queryKey: ["announcements", identity, "drafts", original?.scope, undefined],
+    queryFn: original
+      ? () => read(() => client.list(original.scope), original.scope)
+      : skipToken,
+    enabled: !!original && currentChoices,
+  });
+  const revealOriginal = currentChoices && originalDrafts.isSuccess && !originalDrafts.isFetching;
   const items = choices.data?.items ?? [];
-  const active = items.find((v) => scopeKey(v.scope) === selected) ?? items[0];
+  const active = pending
+    ? { scope: pending.scope, label: pending.scopeLabel }
+    : items.find((v) => scopeKey(v.scope) === selected) ?? items[0];
   const receipt = command.receipt;
   const message = receipt?.publication
     ? `Publication saved as ${receipt.publication.category} for ${receipt.publication.recipient_count} recipients. ${receipt.publication.delivery_status === "held_unclassified" ? "Delivery is held because this legacy publication is unclassified." : "Delivery is pending."}`
@@ -140,7 +237,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
               if (parsed.success) {
                 setKind(parsed.data);
                 setCursor(undefined);
-                setSelected(undefined);
+                setSelected("");
               }
             }
           }}
@@ -157,7 +254,21 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
           Refresh audiences
         </Button>
       </div>
-      <ProductFeedback command={command} message={message} />
+      {original && revealOriginal && (
+        <section aria-label="Original announcement request" className="space-y-2 rounded-lg border p-4">
+          <Link href={original.destination}>{original.label}</Link>
+          <p>Original audience: {original.scopeLabel}</p>
+          <p>
+            {original.change.kind === "create" ? "Create draft" : `Original revision: ${original.change.revision}`}
+            {original.change.kind === "publish" && `, category: ${original.change.category}`}
+          </p>
+          {original.change.kind !== "publish" && <>
+            <p className="font-semibold break-words">{original.change.body.title}</p>
+            <p className="whitespace-pre-wrap break-words">{original.change.body.body}</p>
+          </>}
+        </section>
+      )}
+      <ProductFeedback command={command} message={revealOriginal ? message : undefined} />
       {choices.isFetching ? (
         <p role="status">Loading authorized audiences...</p>
       ) : choices.isError ? (
@@ -169,6 +280,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
         <>
           {active ? (
             <>
+              {(!pending || revealOriginal) && <>
               <Label htmlFor="announcement-scope">Audience</Label>
               <select
                 id="announcement-scope"
@@ -183,12 +295,16 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
                     setSelected(e.target.value);
                 }}
               >
+                {pending && !items.some((v) => scopeKey(v.scope) === scopeKey(pending.scope)) && (
+                  <option value={scopeKey(pending.scope)}>{pending.scopeLabel} (original request)</option>
+                )}
                 {items.map((v) => (
                   <option key={scopeKey(v.scope)} value={scopeKey(v.scope)}>
                     {v.label}
                   </option>
                 ))}
               </select>
+              </>}
               <AnnouncementDrafts
                 key={scopeKey(active.scope)}
                 client={client}
@@ -208,7 +324,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
                 onClick={() => {
                   if (!command.busy) {
                     setCursor(undefined);
-                    setSelected(undefined);
+                    setSelected("");
                   }
                 }}
               >
@@ -222,7 +338,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
                 onClick={() => {
                   if (!command.busy) {
                     setCursor(choices.data?.next_cursor ?? undefined);
-                    setSelected(undefined);
+                    setSelected("");
                   }
                 }}
               >
@@ -247,21 +363,21 @@ function AnnouncementDrafts({
   client: AnnouncementClient;
   scope: AnnouncementScope;
   scopeLabel: string;
-  command: ReturnType<typeof useProductCommand<AnnouncementReceipt>>;
+  command: AnnouncementCommand;
 }) {
-  const { controller, identity } = useProductIdentity();
+  const { identity } = useProductIdentity();
+  const read = useAnnouncementRead();
   const [cursor, setCursor] = useState<string>();
   const q = useQuery({
     queryKey: ["announcements", identity, "drafts", scope, cursor],
-    queryFn: () => controller.request(() => client.list(scope, { cursor })),
+    queryFn: () => read(() => client.list(scope, { cursor }), scope),
   });
   const receipt = command.receipt;
   return (
     <div className="space-y-5">
-      <p>Selected audience: {scopeLabel}</p>
       <Button
         variant="outline"
-        disabled={q.isFetching || command.working}
+        disabled={q.isFetching || command.busy}
         onClick={() => void q.refetch()}
       >
         Refresh drafts
@@ -273,6 +389,7 @@ function AnnouncementDrafts({
       ) : (
         q.data && (
           <>
+            <p>Selected audience: {scopeLabel}</p>
             <div className="rounded-lg border p-5">
               <h3 className="mb-4 font-semibold">New announcement</h3>
               <ProductTextForm
@@ -281,7 +398,7 @@ function AnnouncementDrafts({
                 submit="Save draft"
                 disabled={command.busy}
                 onSave={(v) =>
-                  command.run((csrf, key) => client.create(scope, v, csrf, key))
+                  command.runChange(scope, scopeLabel, { kind: "create", body: v })
                 }
               />
             </div>
@@ -291,38 +408,21 @@ function AnnouncementDrafts({
                 item={item}
                 client={client}
                 busy={command.busy}
+                pendingCategory={command.busy && command.binding?.change.kind === "publish" && command.binding.change.id === item.id
+                  ? command.binding.change.category : undefined}
                 publish={(category) =>
-                  command.run((csrf, key) =>
-                    client.publish(
-                      item.id,
-                      item.scope,
-                      item.revision,
-                      category,
-                      csrf,
-                      key,
-                    ),
-                  )
+                  command.runChange(item.scope, scopeLabel, { kind: "publish", id: item.id, revision: item.revision, category })
                 }
                 edit={(v) =>
-                  command.run((csrf, key) =>
-                    client.edit(
-                      item.id,
-                      item.scope,
-                      item.revision,
-                      v,
-                      csrf,
-                      key,
-                    ),
-                  )
+                  command.runChange(item.scope, scopeLabel, { kind: "edit", id: item.id, revision: item.revision, body: v })
                 }
               />
             ))}
             {!q.data.items.length && <p>No drafts on this page.</p>}
-            <ProductPages
-              cursor={cursor}
-              next={q.data.next_cursor}
-              onChange={setCursor}
-            />
+            <fieldset disabled={command.busy}>
+              <ProductPages cursor={cursor} next={q.data.next_cursor}
+                onChange={(next) => { if (!command.busy) setCursor(next); }} />
+            </fieldset>
           </>
         )
       )}
@@ -333,12 +433,14 @@ function AnnouncementEditor({
   item,
   client,
   busy,
+  pendingCategory,
   publish,
   edit,
 }: {
   item: Announcement;
   client: AnnouncementClient;
   busy: boolean;
+  pendingCategory?: PublicationCategory;
   publish: (category: PublicationCategory) => void;
   edit: (v: { title: string; body: string }) => void;
 }) {
@@ -359,7 +461,7 @@ function AnnouncementEditor({
           <Label htmlFor={`category-${item.id}`}>Publication category</Label>
           <select
             id={`category-${item.id}`}
-            value={category}
+            value={pendingCategory ?? category}
             disabled={busy}
             className="block rounded-md border p-2"
             onChange={(e) => {

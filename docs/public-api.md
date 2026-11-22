@@ -1,5 +1,7 @@
 # Public API contract
 
+Application source for this documentation: `a5c534abcc9fe45af4afa3ca0bda815fc09fe2e8`, tree `996a67e4f82126003460251b74104703d75f11a3`. See the [handoff matrix](content-approval.md#developer-handoff-boundary) for mounted-source and execution limits. Later owner endpoints are not part of this contract until composed.
+
 Base URL for local development: http://127.0.0.1:8080. All responses carry request_id. Successful responses wrap a typed data value; errors wrap error with code, message and optional fields. JSON field names use snake_case. No sensitive response is cacheable.
 
 | Method and path | Contract |
@@ -10,6 +12,8 @@ Base URL for local development: http://127.0.0.1:8080. All responses carry reque
 | GET /v1/capabilities | authentication/staff reflect last observed identity readiness. purchases requires identity readiness and payment options; checkout additionally requires payment release and last observed financial readiness. Catalogue, finance and scheduling flags reflect configured repositories behind identity readiness. schedule_changes/live_classes also require their release/dependency gates. instructor_roster remains false. Flags never replace current route authorization or establish provider proof. |
 | GET /v1/me and auth/staff routes |503 authentication_unavailable when managed identity is disabled; explicit cookie/session contracts below apply only when configured and authorized. |
 
+Product capabilities `discussions`, `announcements`, `notifications`, `coursework`, `assignments` and `followup` additionally require their mounted repositories and last observed identity/financial readiness. `assignments` requires the assignment repository interface. These flags are independent of live-provider and payment-effect release. `attachments` reports configured upload/inspection processing, including held outcomes, never file release or download readiness.
+
 Course fields: id, slug, title, summary, description, image_url (possibly empty), batches (always an array). Batch fields: id, title, starts_at, ends_at (possibly null), sales_close_at, price_paise (integer), currency INR, tax_inclusive true, access_years5, instructor_names (array). Timestamps are UTC RFC3339. Only published, on-sale batches whose teaching has not started appear. An empty batches array means there is no current offer; it does not imply a capacity cap or waitlist.
 
 Callback name is2 to120 characters; phone is normalized with India as the default country, with explicit international numbers accepted; email is optional and at most254 characters; message is at most2000 characters. Unknown fields and trailing JSON are rejected. An optional course_slug must reference a currently published course. The form does not create an account, verify a phone or schedule a calendar appointment.
@@ -17,6 +21,12 @@ Callback name is2 to120 characters; phone is normalized with India as the defaul
 Errors include validation422, origin_forbidden403, unsupported_media_type415, body_too_large413, rate_limited429, not_found404, authentication_unavailable503 and unavailable503. A429 response has Retry-After3600. Error text never echoes contact data or database errors.
 
 Frontend requests use its single client with credentials and the configured base URL. Production cookie behavior still requires real domain/browser proof. Public callback requests have no session CSRF token; their browser boundary is exact Origin plus JSON, and their abuse boundary includes persisted rate limits.
+
+## Public document versions
+
+The Next frontend serves `/policies/terms`, `/policies/privacy`, `/policies/refunds`, `/policies/digital-delivery` and `/policies/recordings`, plus contact, support and grievance pages. Exact document routes are `/policies/{slug}/versions/{sha256}`. These are page routes, not Go approval or purchase APIs. The [content contract](content-approval.md) lists all sixteen legacy redirects and their required sections.
+
+Public hashes identify exact content. They do not replace catalogue `policy_version_id`, frozen quote `refund_terms`, payment receipts or independent history. No approved association between those facts and public document versions is supplied. Existing purchases retain their original course-policy facts. Missing configuration or archive data never permits fallback to current wording for historical purchase claims.
 
 ## Managed account contract
 
@@ -119,3 +129,20 @@ The `notifications` capability requires the mounted repository and observed iden
 | PUT /v1/notifications/preferences | Explicit `promotions_in_app`, `expected_revision` and UUID key. A stale revision or changed original command conflicts. |
 
 Writes require exact Origin, JSON and the session CSRF token. All inbox responses are private and non-cacheable. Confirmed purchases produce operational notices. Announcement projection uses the original publication category and recipient snapshot, current access and consent; the versioned source policy permits at most one promotional notice per account in a rolling24hours. Inbox storage does not establish browser visibility, push, email or device delivery.
+
+## Staff follow-up
+
+All routes below are under `/v1/staff/followup`. Responses are private and non-cacheable. Current managed identity and independent security/financial proof apply on each request. Missing dependencies return503; the public capability never grants account permission.
+
+| Method and suffix | Contract |
+| --- | --- |
+| GET /scopes | Current read/export scopes and event permission. Optional `export_scope_kind` and `export_scope_id` select one associated `export_check`; platform scope omits the ID. Malformed, duplicate and unrelated fields are refused. |
+| GET /scope-choices | Current finite resource choices for the requested action/kind and paged query. |
+| GET /leads and GET /purchases | Staff-authorized projections with scoped filters and bounded paging; captured, pending, unknown and review states stay distinct. |
+| GET /events | Super-admin event projection with current proof and own read state. |
+| POST /contact-exports | Audited export from the exact query, original UUID key and `expected_revision:0`; requires current export authority independently of staff read permission. An `after` cursor is refused. |
+| GET /contact-exports/{id} | Original caller-owned export metadata and byte digest. |
+| GET /contact-exports/{id}/download | Caller-owned bounded export content after current export authority is checked again. |
+| POST /events/read | Super-admin own read marker bound to the original key, exact event/version, query and expected revision. |
+
+Writes require exact Origin, JSON and CSRF. Lead, purchase and event queries default to 25 rows and accept 1 through 100; exports are bounded to 500 rows, and scans refuse beyond 1000 rows. A revoked export grant or unavailable proof prevents later download or replay. These routes do not grant follow-up business mutation authority and establish no external communication or delivery.

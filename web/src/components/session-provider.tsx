@@ -9,6 +9,8 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createSessionController, type SessionController } from "@/lib/session";
 import { safeReturnPath } from "@/lib/return-path";
+import { createAccountCommandRegistry } from "@/lib/account-commands";
+import { AccountCommandNavigationGuard, AccountCommandsContext } from "./account-commands";
 
 const SessionContext = createContext<SessionController | null>(null);
 export function SessionProvider({
@@ -38,6 +40,12 @@ export function SessionProvider({
     controller.getSnapshot,
     controller.getServerSnapshot,
   );
+  const [commands] = useState(() =>
+    createAccountCommandRegistry(controller, (prefix, identity) => {
+      void queries.invalidateQueries({ queryKey: [prefix, identity] });
+    }),
+  );
+  useEffect(() => commands.connect(), [commands]);
   useEffect(() => {
     let previousAccount = "";
     const unsubscribe = controller.subscribe(() => {
@@ -96,7 +104,12 @@ export function SessionProvider({
   }, [state.status, controller]);
   return (
     <SessionContext.Provider value={controller}>
-      <QueryClientProvider client={queries}>{children}</QueryClientProvider>
+      <QueryClientProvider client={queries}>
+        <AccountCommandsContext.Provider value={commands}>
+          <AccountCommandNavigationGuard />
+          {children}
+        </AccountCommandsContext.Provider>
+      </QueryClientProvider>
     </SessionContext.Provider>
   );
 }
