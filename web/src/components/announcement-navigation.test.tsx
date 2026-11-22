@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useContext } from "react";
 import { createApiClient } from "@/lib/api";
+import { defineCommandChannel, type AccountCommandRegistry, type CommandBinding } from "@/lib/account-commands";
+import type { AnnouncementReceipt, AnnouncementScope, AnnouncementText } from "@/lib/announcements-contract";
 import { createSessionController } from "@/lib/session";
 import { sessionFixture } from "../../tests/session-fixture";
 import { SessionProvider } from "./session-provider";
 import { WorkspaceShell } from "./workspace-shell";
+import { AccountCommandsContext } from "./account-commands";
 
 const batch = "11111111-1111-4111-8111-111111111111";
 const announcement = "22222222-2222-4222-8222-222222222222";
@@ -17,6 +21,19 @@ type ResponseValue = { status?: number; data: unknown };
 type Kind = "create" | "edit" | "publish";
 type Sent = { path: string; method: string; body: unknown; key: string | null; csrf: string | null };
 const lost: ResponseValue = { status: 503, data: { code: "unavailable", message: "Response lost after commit" } };
+type CreateBinding = CommandBinding & { scope: AnnouncementScope; scopeLabel: string; change: { kind: "create"; body: AnnouncementText } };
+const observedChannel = defineCommandChannel<CreateBinding, AnnouncementReceipt>("announcements", "announcements");
+function CaptureCommands({ capture }: { capture: (registry: AccountCommandRegistry) => void }) {
+  const registry = useContext(AccountCommandsContext);
+  if (registry) capture(registry);
+  return null;
+}
+function confirmed(kind: Kind): ResponseValue {
+  return { data: {
+    id: announcement, revision: kind === "create" ? 1 : kind === "edit" ? 4 : 3,
+    publication: kind === "publish" ? { category: "promotional", event_id: event, revision: 3, recipient_count: 1, created_at: now, delivery_status: "pending_delivery" } : null,
+  } };
+}
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 async function setup(kind: Kind, malformed = false) {
@@ -32,9 +49,14 @@ async function setup(kind: Kind, malformed = false) {
   let refresh: Promise<void> | undefined;
   let resumeRefresh!: () => void;
   let release!: (value: ResponseValue) => void;
+  let nextMutation: Promise<ResponseValue> | undefined;
+  let releaseNext!: (value: ResponseValue) => void;
+  let registry!: AccountCommandRegistry;
+  const capture = (value: AccountCommandRegistry) => { registry = value; };
   const response = new Promise<ResponseValue>((resolve) => { release = resolve; });
   const sent: Sent[] = [];
   const draftReads: string[] = [];
+  const audienceReads: string[] = [];
   const effects = new Set<string>();
   vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
     const url = new URL(input);
@@ -43,6 +65,7 @@ async function setup(kind: Kind, malformed = false) {
     else if (url.pathname === "/v1/capabilities") reply = { data: { authentication: true, callbacks: true, checkout: false, live_classes: false, announcements: true, discussions: true } };
     else if (url.pathname === "/v1/announcements") reply = { data: { items: [], next_cursor: null } };
     else if (url.pathname === "/v1/staff/announcement-scopes") {
+      audienceReads.push(url.search);
       await scopeRefresh;
       reply = scopeFailure ?? (denied
         ? { status: 403, data: { code: "forbidden", message: "Authority removed" } }
@@ -54,10 +77,9 @@ async function setup(kind: Kind, malformed = false) {
       const headers = new Headers(init.headers);
       sent.push({ path: url.pathname, method: init.method, body: JSON.parse(String(init.body)), key: headers.get("Idempotency-Key"), csrf: headers.get("X-CSRF-Token") });
       effects.add(sent.at(-1)!.key!);
-      reply = sent.length === 1 ? (malformed ? { data: { accepted: true } } : await response) : { data: {
-        id: announcement, revision: kind === "create" ? 1 : kind === "edit" ? 4 : 3,
-        publication: kind === "publish" ? { category: "promotional", event_id: event, revision: 3, recipient_count: 1, created_at: now, delivery_status: "pending_delivery" } : null,
-      } };
+      const pending = nextMutation;
+      nextMutation = undefined;
+      reply = sent.length === 1 ? (malformed ? { data: { accepted: true } } : await response) : pending ? await pending : confirmed(kind);
     } else if (url.pathname === "/v1/staff/announcements") {
       draftReads.push(url.search);
       await refresh;
@@ -71,13 +93,24 @@ async function setup(kind: Kind, malformed = false) {
   const controller = createSessionController({ client: createApiClient("http://127.0.0.1:18115") });
   await controller.bootstrap();
   let page = 0;
-  const view = (section: string[]) => <SessionProvider controller={controller}><WorkspaceShell key={page} role="staff" section={section} /></SessionProvider>;
+  const view = (section: string[]) => <SessionProvider controller={controller}><CaptureCommands capture={capture} /><WorkspaceShell key={page} role="staff" section={section} /></SessionProvider>;
   const mounted = render(view(["announcements"]));
   await screen.findByLabelText("Audience type");
   fireEvent.change(screen.getByLabelText("Audience type"), { target: { value: "batch" } });
   await screen.findByRole("heading", { name: draft.title });
   return {
-    controller, sent, effects, release, draftReads,
+    controller, sent, effects, release, draftReads, audienceReads,
+    command: () => registry.getSnapshot(observedChannel),
+    replace(scope: AnnouncementScope) {
+      const original = registry.getSnapshot(observedChannel).binding;
+      if (!original) throw new Error("Original command required");
+      nextMutation = new Promise<ResponseValue>((resolve) => { releaseNext = resolve; });
+      return registry.run(observedChannel, registry.getOwner(), {
+        ...original, scope, resourceIdentity: `${scope.kind}:${scope.id}:new`,
+        change: { kind: "create", body: { title: "New command title", body: "New command body" } },
+      }, (csrf, key, binding) => controller.client.announcements.create(binding.scope, binding.change.body, csrf, key));
+    },
+    finishReplacement(value: ResponseValue) { releaseNext(value); },
     navigate(section: string[]) { page++; mounted.rerender(view(section)); },
     deny() { denied = true; },
     unavailable() { scopeFailure = lost; },
@@ -230,6 +263,82 @@ function expectOriginalHidden() {
   expect(screen.queryByText("Original command body")).toBeNull();
   expect(screen.queryByText("Selected audience: Original batch audience")).toBeNull();
 }
+
+async function detachAuthorRead(h: Awaited<ReturnType<typeof setup>>, source: "drafts" | "audiences" = "drafts") {
+  h.navigate([]);
+  const reads = source === "drafts" ? h.draftReads : h.audienceReads;
+  const before = reads.length;
+  if (source === "drafts") h.holdDraftRefresh();
+  else h.holdAudienceRefresh();
+  h.navigate(["announcements"]);
+  await waitFor(() => expect(reads.length).toBeGreaterThan(before));
+  await screen.findByText(source === "drafts" ? "Loading drafts..." : "Loading authorized audiences...");
+  h.navigate([]);
+  expect(screen.queryByRole("heading", { name: "Publish announcements" })).toBeNull();
+}
+
+it.each([403, 404])("clears the original command on exact-scope %s after unmount and fences its late success", async (status) => {
+  const h = await setup("create");
+  submit("create");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  await detachAuthorRead(h);
+  await act(async () => h.finishDraftRefresh({ status, data: { code: status === 403 ? "forbidden" : "not_found", message: "Original scope denied" } }));
+  await act(async () => h.release(confirmed("create")));
+  await waitFor(() => expect(h.command().binding).toBeUndefined());
+  expect(h.command().receipt).toBeUndefined();
+  expect(h.command().key).toBeUndefined();
+  expect(h.command().status).toBe("idle");
+  expect(h.sent).toHaveLength(1);
+});
+
+it("clears a retained command when a reached authoring denial arrives after page unmount", async () => {
+  const h = await setup("create");
+  submit("create");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  await detachAuthorRead(h, "audiences");
+  await act(async () => h.finishAudienceRefresh({ status: 403, data: { code: "forbidden", message: "Authoring denied" } }));
+  await act(async () => h.release(lost));
+  await waitFor(() => expect(h.command().binding).toBeUndefined());
+  expect(h.command().status).toBe("idle");
+});
+
+it.each([lost, { data: { unexpected: true } }] as ResponseValue[])("preserves original recovery after an unknown detached scope response %#", async (reply) => {
+  const h = await setup("create");
+  submit("create");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  const original = h.command();
+  await detachAuthorRead(h);
+  await act(async () => h.finishDraftRefresh(reply));
+  expect(h.command().key).toBe(original.key);
+  expect(h.command().binding).toEqual(original.binding);
+  await act(async () => h.release(lost));
+  await waitFor(() => expect(h.command().status).toBe("held"));
+  h.navigate(["announcements"]);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  await waitFor(() => expect(h.command().status).toBe("succeeded"));
+  expect(h.sent[1]).toEqual(h.sent[0]);
+  expect(h.effects.size).toBe(1);
+});
+
+it.each(["same", "unrelated"] as const)("does not let a detached denial clear a newer command for the %s scope", async (target) => {
+  const h = await setup("create");
+  submit("create");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  const originalKey = h.command().key;
+  await detachAuthorRead(h);
+  await act(async () => h.release(confirmed("create")));
+  await waitFor(() => expect(h.command().status).toBe("succeeded"));
+  act(() => { expect(h.replace(target === "same" ? scope : { kind: "batch", id: event }).accepted).toBe(true); });
+  await waitFor(() => expect(h.sent).toHaveLength(2));
+  const replacement = h.command();
+  expect(replacement.key).not.toBe(originalKey);
+  await act(async () => h.finishDraftRefresh({ status: 403, data: { code: "forbidden", message: "Old scope read denied" } }));
+  expect(h.command()).toEqual(replacement);
+  await act(async () => h.finishReplacement(lost));
+  await waitFor(() => expect(h.command().status).toBe("held"));
+  expect(h.command().key).toBe(replacement.key);
+  expect(h.command().binding?.change.body.title).toBe("New command title");
+});
 
 it.each(["held", "inflight"] as const)("hides original private content while a delayed audience denial resolves for a %s command", async (phase) => {
   const h = await setup("create");

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useContext, useState } from "react";
 import { skipToken, useIsFetching, useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import { defineCommandChannel, type CommandBinding } from "@/lib/account-commands";
@@ -18,7 +18,7 @@ import {
   publicationCategorySchema,
 } from "@/lib/announcements-contract";
 import { SessionGate, RequestError } from "./account";
-import { useAccountCommand } from "./account-commands";
+import { AccountCommandsContext, useAccountCommand } from "./account-commands";
 import Link from "./document-policy-link";
 import { Button } from "./ui/button";
 import { Label } from "./ui/label";
@@ -88,14 +88,26 @@ function useAnnouncementCommand(client: AnnouncementClient) {
   };
 }
 type AnnouncementCommand = ReturnType<typeof useAnnouncementCommand>;
-function useAnnouncementAuthority(error: unknown, command: AnnouncementCommand, scope?: AnnouncementScope) {
-  const { binding, clearAuthority } = command;
-  useEffect(() => {
-    if (binding && error instanceof ApiError && [401, 403, 404].includes(error.status)
-      && (!scope || scopeKey(binding.scope) === scopeKey(scope))) {
-      clearAuthority(binding.resourceIdentity);
+function useAnnouncementRead() {
+  const { controller } = useProductIdentity();
+  const context = useContext(AccountCommandsContext);
+  if (!context) throw new Error("SessionProvider is required");
+  const registry = context;
+  return async function read<T>(work: () => Promise<T>, scope?: AnnouncementScope) {
+    const owner = registry.getOwner();
+    const original = registry.getSnapshot(announcementChannel);
+    try {
+      return await controller.request(work);
+    } catch (error) {
+      if (original.binding && error instanceof ApiError && [401, 403, 404].includes(error.status)
+        && registry.getOwner() === owner
+        && registry.getSnapshot(announcementChannel).key === original.key
+        && (!scope || scopeKey(original.binding.scope) === scopeKey(scope))) {
+        registry.clearAuthority(announcementChannel, owner, original.binding.resourceIdentity);
+      }
+      throw error;
     }
-  }, [error, binding, clearAuthority, scope]);
+  };
 }
 export function AnnouncementWorkspace({ space, client }: Props) {
   const { account, identity } = useProductIdentity();
@@ -170,7 +182,8 @@ function AnnouncementInbox({ client }: { client: AnnouncementClient }) {
   );
 }
 function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
-  const { controller, identity } = useProductIdentity();
+  const { identity } = useProductIdentity();
+  const read = useAnnouncementRead();
   const command = useAnnouncementCommand(client);
   const original = command.binding;
   const pending = command.working || command.held ? original : undefined;
@@ -179,19 +192,17 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
   const [selected, setSelected] = useState<string>(() => pending ? scopeKey(pending.scope) : "");
   const choices = useQuery({
     queryKey: ["announcements", identity, "scopes", kind, cursor],
-    queryFn: () => controller.request(() => client.scopes(kind, { cursor })),
+    queryFn: () => read(() => client.scopes(kind, { cursor })),
   });
-  useAnnouncementAuthority(choices.error, command);
   const currentChoices = choices.isSuccess && !choices.isFetching;
   // A paged chooser cannot establish access to an omitted original scope.
   const originalDrafts = useQuery({
     queryKey: ["announcements", identity, "drafts", original?.scope, undefined],
     queryFn: original
-      ? () => controller.request(() => client.list(original.scope))
+      ? () => read(() => client.list(original.scope), original.scope)
       : skipToken,
     enabled: !!original && currentChoices,
   });
-  useAnnouncementAuthority(originalDrafts.error, command, original?.scope);
   const revealOriginal = currentChoices && originalDrafts.isSuccess && !originalDrafts.isFetching;
   const items = choices.data?.items ?? [];
   const active = pending
@@ -354,13 +365,13 @@ function AnnouncementDrafts({
   scopeLabel: string;
   command: AnnouncementCommand;
 }) {
-  const { controller, identity } = useProductIdentity();
+  const { identity } = useProductIdentity();
+  const read = useAnnouncementRead();
   const [cursor, setCursor] = useState<string>();
   const q = useQuery({
     queryKey: ["announcements", identity, "drafts", scope, cursor],
-    queryFn: () => controller.request(() => client.list(scope, { cursor })),
+    queryFn: () => read(() => client.list(scope, { cursor }), scope),
   });
-  useAnnouncementAuthority(q.error, command, scope);
   const receipt = command.receipt;
   return (
     <div className="space-y-5">
