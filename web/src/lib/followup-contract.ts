@@ -68,6 +68,10 @@ export const followupScopesSchema = z.object({
   export: z.array(followupScopeSchema),
   events: z.boolean(),
   export_max_rows: z.number().int().min(1).max(500),
+  export_check: z.object({
+    scope: followupScopeSchema,
+    allowed: z.boolean(),
+  }).strict().optional(),
 });
 export const followupLeadSchema = z.object({
   source_id: followupSourceSchema,

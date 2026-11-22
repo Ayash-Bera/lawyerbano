@@ -3,6 +3,7 @@ import { ApiError } from "./api";
 import type { ProductTransport } from "./discussions-api";
 import {
   followupQuerySchema,
+  followupScopeSchema,
   followupScopesSchema,
   followupChoicePage,
   followupLeadPage,
@@ -45,7 +46,22 @@ function query(value: FollowupQuery) {
 }
 export function createFollowupClient(io: ProductTransport) {
   return {
-    scopes: () => io.request(`${base}/scopes`, followupScopesSchema),
+    scopes: async (exportScope?: FollowupScope) => {
+      const scope = exportScope && followupScopeSchema.parse(exportScope);
+      const p = new URLSearchParams();
+      if (scope) {
+        p.set("export_scope_kind", scope.kind);
+        if (scope.id) p.set("export_scope_id", scope.id);
+      }
+      const result = await io.request(
+        `${base}/scopes${scope ? `?${p}` : ""}`, followupScopesSchema,
+      );
+      if (scope && (!result.export_check ||
+        result.export_check.scope.kind !== scope.kind ||
+        result.export_check.scope.id !== scope.id))
+        throw new ApiError("invalid_response");
+      return result;
+    },
     choices: (
       action: "read" | "export" | "events",
       kind: FollowupScope["kind"],

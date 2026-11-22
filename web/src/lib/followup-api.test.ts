@@ -3,6 +3,25 @@ import { z } from "zod";
 import { createFollowupClient } from "./followup-api";
 import type { FollowupQuery } from "./followup-contract";
 const id = "11111111-1111-4111-8111-111111111111";
+it.each(["allowed", "denied", "missing", "foreign"])("associates optional export scope proof: %s", async (result) => {
+  let path = "";
+  const client = createFollowupClient({
+    request: async <T>(url: string, schema: z.ZodType<T>) => {
+      path = url;
+      return schema.parse({
+        read: [], export: [{ kind: "course", id }], events: false, export_max_rows: 500,
+        ...(result === "missing" ? {} : { export_check: {
+          scope: { kind: result === "foreign" ? "course" : "batch", id }, allowed: result !== "denied",
+        } }),
+      });
+    },
+    mutation: () => ({}),
+  });
+  const check = client.scopes;
+  if (result === "missing" || result === "foreign") await expect(check({ kind: "batch", id })).rejects.toMatchObject({ code: "invalid_response", status: 0 });
+  else await expect(check({ kind: "batch", id })).resolves.toMatchObject({ export_check: { scope: { kind: "batch", id }, allowed: result === "allowed" } });
+  expect(path).toBe(`/v1/staff/followup/scopes?export_scope_kind=batch&export_scope_id=${id}`);
+});
 it("uses injected central transport and binds export keys and download filenames", async () => {
   const calls: { path: string; init?: RequestInit }[] = [];
   const client = createFollowupClient({
