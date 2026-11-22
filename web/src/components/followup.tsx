@@ -1,6 +1,6 @@
 "use client";
 import { useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useQuery } from "@tanstack/react-query";
 import type { FollowupClient } from "@/lib/followup-api";
 import {
   followupQuerySchema,
@@ -9,11 +9,11 @@ import {
   type ContactExport,
   type StaffEvent,
 } from "@/lib/followup-contract";
+import { useProductIdentity } from "./discussions-controls";
 import {
-  useProductIdentity,
-  useProductCommand,
-  ProductFeedback,
-} from "./discussions-controls";
+  FollowupCommandFeedback,
+  useFollowupCommands,
+} from "./followup-commands";
 import { RequestError } from "./account";
 import { Button } from "./ui/button";
 import { Label } from "./ui/label";
@@ -75,12 +75,13 @@ function FollowupArea({
   view: View;
 }) {
   const { controller, identity } = useProductIdentity();
-  const queries = useQueryClient();
-  const reload = () =>
-    queries.invalidateQueries({ queryKey: ["followup", identity] });
-  const exportCommand = useProductCommand<ContactExport>(reload);
-  const readCommand = useProductCommand<StaffEvent>(reload);
-  const busy = exportCommand.busy || readCommand.busy;
+  const commands = useFollowupCommands(client);
+  const { exportCommand, readCommand } = commands;
+  const refreshing = useIsFetching({ queryKey: ["followup", identity] }) > 0;
+  const settled = [exportCommand.status, readCommand.status].some(
+    (status) => status === "succeeded" || status === "rejected",
+  );
+  const busy = exportCommand.busy || readCommand.busy || (settled && refreshing);
   const capabilities = useQuery({
     queryKey: ["followup", identity, "scopes"],
     queryFn: () => controller.request(() => client.scopes()),
@@ -118,7 +119,8 @@ function FollowupArea({
             ? "Historical captures, refunds and recorded enrolment are separate facts. Learning access is evaluated separately."
             : "Intake receipts, confirmed applications and pending delivery are separate states. Read markers belong to your account."}
       </p>
-      <ProductFeedback
+      {commands.admissionError && <p role="alert">{commands.admissionError}</p>}
+      <FollowupCommandFeedback
         command={exportCommand}
         message={
           exportCommand.receipt
@@ -126,7 +128,7 @@ function FollowupArea({
             : undefined
         }
       />
-      <ProductFeedback command={readCommand} />
+      <FollowupCommandFeedback command={readCommand} />
       {capabilities.isFetching ? (
         <p role="status">Loading current staff access...</p>
       ) : capabilities.isError ? (
@@ -155,18 +157,14 @@ function FollowupArea({
               action={view === "events" ? "events" : "read"}
               disabled={busy}
             >
-              {(scope) => (
+              {(scope, scopeLabel) => (
                 <FollowupRows
                   key={`${view}:${scopeKey(scope)}:${JSON.stringify(activeFilters)}`}
                   client={client}
                   view={view}
                   query={{ scope, ...activeFilters, limit: 25 }}
                   disabled={busy}
-                  mark={(q, e) =>
-                    readCommand.run((csrf, key) =>
-                      client.markRead(q, e, !e.read, csrf, key),
-                    )
-                  }
+                  mark={(q, e) => commands.markRead(q, e, scopeLabel)}
                 />
               )}
             </ScopePicker>
@@ -183,19 +181,13 @@ function FollowupArea({
                 hours.
               </p>
               <ScopePicker client={client} action="export" disabled={busy}>
-                {(scope) => (
+                {(scope, scopeLabel) => (
                   <Button
                     disabled={busy}
-                    onClick={() => {
-                      const original = followupQuerySchema.parse({
-                        scope,
-                        ...activeFilters,
-                        limit: 100,
-                      });
-                      exportCommand.run((csrf, key) =>
-                        client.createExport(original, csrf, key),
-                      );
-                    }}
+                    onClick={() => commands.createExport(
+                      { scope, ...activeFilters, limit: 100 },
+                      scopeLabel,
+                    )}
                   >
                     Create contact export
                   </Button>
@@ -375,7 +367,7 @@ function ScopePicker({
   client: FollowupClient;
   action: "read" | "export" | "events";
   disabled: boolean;
-  children: (s: FollowupScope) => ReactNode;
+  children: (s: FollowupScope, label: string) => ReactNode;
 }) {
   const { controller, identity } = useProductIdentity();
   const [kind, setKind] = useState<FollowupScope["kind"]>("platform");
@@ -453,7 +445,7 @@ function ScopePicker({
                   </option>
                 ))}
               </select>
-              {children(active.scope)}
+              {children(active.scope, active.label)}
             </>
           ) : (
             <p>No current scopes for this action.</p>

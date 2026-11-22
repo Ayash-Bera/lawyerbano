@@ -100,7 +100,7 @@ export function createFollowupClient(io: ProductTransport) {
       ),
     markRead: async (
       q: FollowupQuery,
-      e: StaffEvent,
+      e: Pick<StaffEvent, "id" | "version" | "revision">,
       read: boolean,
       csrf: string,
       key: string,
