@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
@@ -70,6 +71,62 @@ func TestProductAssignmentCapability(t *testing.T) {
 			}
 			payment.SetReady(true)
 		})
+	}
+}
+
+func TestProductFollowupMount(t *testing.T) {
+	h := New(Options{})
+	flags := liveCapabilities(t, h)
+	if value, present := flags["followup"]; !present || value {
+		t.Fatal("missing dependency must report followup unavailable", flags)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/staff/followup/scopes", nil))
+	if w.Code != 503 || w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatal("missing followup dependency", w.Code, w.Header())
+	}
+	f := newFinanceHTTPFixture()
+	account := &IdentityOptions{Service: f.auth, Accounts: f.accounts, FrontendOrigin: financeTestOrigin}
+	account.SetReady(true)
+	payment := &PaymentOptions{Repository: &paymentRepoFixture{}}
+	payment.SetReady(true)
+	repo := &followupHTTPRepo{}
+	options := Options{Identity: account, Payments: payment, Origins: []string{financeTestOrigin}, Followup: &FollowupOptions{Repository: repo}}
+	h = New(options)
+	flags = liveCapabilities(t, h)
+	if !flags["followup"] || flags["live_classes"] || flags["checkout"] {
+		t.Fatal("followup availability coupled to provider effects", flags)
+	}
+	req := httptest.NewRequest("POST", "/v1/staff/followup/contact-exports", strings.NewReader(`{"query":{"scope":{"kind":"platform"},"limit":25},"expected_revision":0}`))
+	req.AddCookie(&http.Cookie{Name: "lb_session", Value: "test-only"})
+	req.Header.Set("Origin", financeTestOrigin)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", "csrf")
+	req.Header.Set("Idempotency-Key", financeTestKey)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 201 || repo.calls != 1 || repo.session.ID != "current-session" || repo.key != financeTestKey || w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatal("central followup route lost original authority", w.Code, repo, w.Header())
+	}
+	payment.SetReady(false)
+	if liveCapabilities(t, h)["followup"] {
+		t.Fatal("unverified finance advertised followup")
+	}
+	payment.SetReady(true)
+	account.SetReady(false)
+	if liveCapabilities(t, h)["followup"] {
+		t.Fatal("unverified identity advertised followup")
+	}
+	account.SetReady(true)
+	options.Followup.Repository = (*followupHTTPRepo)(nil)
+	h = New(options)
+	if liveCapabilities(t, h)["followup"] {
+		t.Fatal("typed nil repository advertised followup")
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/staff/followup/scopes", nil))
+	if w.Code != 503 {
+		t.Fatal("typed nil followup dependency", w.Code)
 	}
 }
 

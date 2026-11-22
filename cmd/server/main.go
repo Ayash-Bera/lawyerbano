@@ -65,6 +65,7 @@ func run() error {
 	var courseworkAPI *api.CourseworkOptions
 	var attachmentAPI *api.AttachmentOptions
 	var notificationAPI *api.NotificationOptions
+	var followupAPI *api.FollowupOptions
 	if cfg.Identity.Enabled {
 		journal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -113,6 +114,7 @@ func run() error {
 			discussionAPI = &api.DiscussionOptions{Repository: db.NewDiscussionStore(pool, repository, financial)}
 			announcementAPI = &api.AnnouncementOptions{Repository: db.NewAnnouncementStore(pool, repository, financial)}
 			notificationAPI = &api.NotificationOptions{Repository: db.NewNotificationStore(pool, repository, financial)}
+			followupAPI = &api.FollowupOptions{Repository: db.NewFollowupStore(pool, repository, financial)}
 			coursework := db.NewCourseworkStore(pool, repository, financial)
 			courseworkAPI = &api.CourseworkOptions{Enabled: true, Repository: coursework}
 			attachments, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
@@ -175,7 +177,7 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil, "live_configured", liveAPI != nil)

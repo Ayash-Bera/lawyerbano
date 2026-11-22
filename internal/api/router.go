@@ -40,6 +40,7 @@ type Options struct {
 	Coursework     *CourseworkOptions
 	Attachments    *AttachmentOptions
 	Notifications  *NotificationOptions
+	Followup       *FollowupOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -108,6 +109,7 @@ func New(o Options) http.Handler {
 			"discussions":      productReady && o.Discussions != nil && !nilLiveDependency(o.Discussions.Repository),
 			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository),
 			"notifications":    productReady && o.Notifications != nil && !nilLiveDependency(o.Notifications.Repository),
+			"followup":         productReady && o.Followup != nil && !nilLiveDependency(o.Followup.Repository),
 			"coursework":       productReady && o.Coursework.Available(),
 			"assignments":      productReady && assignmentsAvailable,
 			"attachments":      productReady && o.Attachments.Available()})
@@ -257,6 +259,7 @@ func New(o Options) http.Handler {
 	MountDiscussions(r, o.Identity, o.Discussions)
 	MountAnnouncements(r, o.Identity, o.Announcements)
 	MountNotifications(r, o.Identity, o.Notifications)
+	MountFollowup(r, o.Identity, o.Followup)
 	currentProduct := func(ctx context.Context) error {
 		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery
