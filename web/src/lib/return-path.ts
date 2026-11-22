@@ -31,7 +31,7 @@ export function safeReturnPath(value?: unknown): string {
   }
   const path = value.split(/[?#]/, 1)[0];
   if (
-    !/^\/(account(?:\/complete-profile|\/security)?|(?:learn|teach|staff)(?:\/[a-zA-Z0-9_-]+)*)$/.test(
+    !/^\/(account(?:\/complete-profile|\/security)?|notifications(?:\/preferences)?|(?:learn|teach|staff)(?:\/[a-zA-Z0-9_-]+)*)$/.test(
       path,
     )
   )

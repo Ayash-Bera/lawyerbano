@@ -16,6 +16,8 @@ import { LiveHosts } from "./live-hosts";
 import { DiscussionWorkspace } from "./discussions";
 import { AnnouncementWorkspace } from "./announcements";
 import { FollowupWorkspace } from "./followup";
+import { NotificationNavigationLink } from "./notification-workspace";
+import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -114,6 +116,7 @@ export function WorkspaceShell({
             aria-label={`${role} workspace navigation`}
             className="workspace-nav"
           >
+            <NotificationNavigationLink />
             {role === "instructor" && (
               <>
                 <Link href="/staff/exports">Financial exports</Link>
@@ -274,19 +277,6 @@ function WorkspaceProduct({
   if (resource === "announcements")
     return <AnnouncementWorkspace space={role} client={controller.client.announcements} />;
   return <DiscussionWorkspace space={role} client={controller.client.discussions} batchId={batchId} questionId={questionId} />;
-}
-
-function useWorkspaceCapabilities() {
-  const { state, controller } = useSession();
-  const identity = state.status === "authenticated"
-    ? `${state.me.account.id}:${state.me.account.role}:${state.me.account.revision}`
-    : "";
-  const capabilities = useQuery({
-    queryKey: ["workspace-capabilities", identity],
-    queryFn: () => controller.request(() => controller.client.capabilities()),
-    enabled: state.status === "authenticated",
-  });
-  return { state, controller, identity, capabilities };
 }
 
 function WorkspaceFollowup({ view }: { view: "leads" | "purchases" | "events" }) {

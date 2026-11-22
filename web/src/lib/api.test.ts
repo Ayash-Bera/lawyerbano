@@ -218,7 +218,42 @@ describe("public API boundary", () => {
       discussions: false,
       announcements: false,
       followup: false,
+      notifications: false,
     });
+  });
+});
+
+describe("composed notification transport", () => {
+  const key = "33333333-3333-4333-8333-333333333333";
+  it("loads only the current inbox through the central paged transport", async () => {
+    status = 200;
+    reply = { request_id: "inbox", data: { items: [], next_cursor: null } };
+    await expect(createApiClient(origin).notifications.list({ cursor: key })).resolves.toEqual({ items: [], next_cursor: null });
+    expect(receivedUrl).toBe(`/v1/notifications?limit=20&cursor=${key}`);
+    expect(receivedMethod).toBe("GET");
+  });
+  it("keeps the original preference revision and key across an explicit retry", async () => {
+    const client = createApiClient(origin);
+    status = 503;
+    reply = { request_id: "held", error: { code: "resource_unavailable", message: "Held" } };
+    const before = calls;
+    await expect(client.notifications.changePreferences(false, 7, "first-csrf", key)).rejects.toMatchObject({ status: 503, requestId: "held" });
+    expect(calls - before).toBe(1);
+    const original = receivedBody;
+    status = 200;
+    reply = { request_id: "saved", data: { revision: 8, promotions_in_app: false, push_available: false } };
+    await expect(client.notifications.changePreferences(false, 7, "fresh-csrf", key)).resolves.toEqual({ revision: 8, promotions_in_app: false, push_available: false });
+    expect(receivedUrl).toBe("/v1/notifications/preferences");
+    expect(receivedMethod).toBe("PUT");
+    expect(JSON.parse(receivedBody)).toEqual({ promotions_in_app: false, expected_revision: 7 });
+    expect(receivedBody).toBe(original);
+    expect(receivedHeaders["x-csrf-token"]).toBe("fresh-csrf");
+    expect(receivedHeaders["idempotency-key"]).toBe(key);
+  });
+  it("does not accept final preferences in an HTTP202 response", async () => {
+    status = 202;
+    reply = { request_id: "pending", data: { revision: 8, promotions_in_app: false, push_available: false } };
+    await expect(createApiClient(origin).notifications.changePreferences(false, 7, "csrf", key)).rejects.toMatchObject({ code: "invalid_response" });
   });
 });
 
