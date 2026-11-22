@@ -106,19 +106,28 @@ describe("composed discussion and announcement transport", () => {
     expect(receivedHeaders["idempotency-key"]).toBe(key);
     expect(JSON.parse(receivedBody)).toEqual({ body: "Answer", expected_revision: 1 });
   });
-  it("retains the publication scope and key across a transport retry", async () => {
+  it("retains the publication category, scope and key across a transport retry", async () => {
     const client = createApiClient(origin);
     status = 503;
     reply = { request_id: "held", error: { code: "resource_unavailable", message: "Held" } };
-    await expect(client.announcements.publish(item, { kind: "batch", id: batch }, 2, "local-csrf", key)).rejects.toMatchObject({ status: 503 });
+    await expect(client.announcements.publish(item, { kind: "batch", id: batch }, 2, "operational", "local-csrf", key)).rejects.toMatchObject({ status: 503 });
     const original = receivedBody;
     status = 200;
     reply = { request_id: "confirmed", data: { id: item, revision: 2, publication: null } };
-    await client.announcements.publish(item, { kind: "batch", id: batch }, 2, "local-csrf", key);
+    await client.announcements.publish(item, { kind: "batch", id: batch }, 2, "operational", "local-csrf", key);
     expect(receivedUrl).toBe(`/v1/staff/announcements/${item}/publish`);
     expect(receivedBody).toBe(original);
-    expect(JSON.parse(receivedBody)).toEqual({ scope_kind: "batch", scope_id: batch, expected_revision: 2 });
+    expect(JSON.parse(receivedBody)).toEqual({ scope_kind: "batch", scope_id: batch, expected_revision: 2, category: "operational" });
+    expect(receivedHeaders["x-csrf-token"]).toBe("local-csrf");
     expect(receivedHeaders["idempotency-key"]).toBe(key);
+  });
+  it("loads publication audiences from the private authority endpoint through the central client", async () => {
+    status = 200;
+    const choices = { items: [{ scope: { kind: "batch", id: batch }, label: "Authorized batch" }], next_cursor: null };
+    reply = { request_id: "scopes", data: choices };
+    await expect(createApiClient(origin).announcements.scopes("batch", { cursor: item })).resolves.toEqual(choices);
+    expect(receivedUrl).toBe(`/v1/staff/announcement-scopes?limit=20&cursor=${item}&kind=batch`);
+    expect(receivedMethod).toBe("GET");
   });
 });
 

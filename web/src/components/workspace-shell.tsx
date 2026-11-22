@@ -14,6 +14,7 @@ import { LiveSchedule } from "./live-schedule";
 import { LiveClassPage } from "./live-class";
 import { LiveHosts } from "./live-hosts";
 import { DiscussionWorkspace } from "./discussions";
+import { AnnouncementWorkspace } from "./announcements";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -26,6 +27,7 @@ const spaces = {
       ["Materials", "/materials"],
       ["Assignments", "/assignments"],
       ["Questions", "/questions"],
+      ["Announcements", "/announcements"],
       ["Certificates", "/certificates"],
     ],
   },
@@ -39,6 +41,7 @@ const spaces = {
       ["Assignments", "/assignments"],
       ["Materials", "/materials"],
       ["Questions", "/questions"],
+      ["Announcements", "/announcements"],
     ],
   },
   staff: {
@@ -53,6 +56,7 @@ const spaces = {
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
       ["Questions", "/questions"],
+      ["Announcements", "/announcements"],
       ["Permissions", "/permissions"],
       ["Refunds", "/refunds"],
       ["Finance", "/finance"],
@@ -128,16 +132,24 @@ export function WorkspaceShell({
               ))}
           </nav>
           <div className="min-w-0">
-            {section[0] === "questions" && section.length <= 3 ? (
+            {(section[0] === "questions" && section.length <= 3) ||
+            (section[0] === "announcements" && section.length === 1) ? (
               <SessionGate
                 returnTo={space.base + current}
                 roles={role === "student"
                   ? ["student"]
                   : role === "instructor"
                     ? ["instructor", "super_admin"]
-                    : ["super_admin"]}
+                    : section[0] === "questions"
+                      ? ["super_admin"]
+                      : ["super_admin", "admin"]}
               >
-                <WorkspaceQuestions role={role} batchId={section[1]} questionId={section[2]} />
+                <WorkspaceProduct
+                  role={role}
+                  resource={section[0] === "questions" ? "questions" : "announcements"}
+                  batchId={section[1]}
+                  questionId={section[2]}
+                />
               </SessionGate>
             ) : section[0] === "schedule" && section.length <= 2 ? (
               section[1] ? (
@@ -224,16 +236,19 @@ export function WorkspaceShell({
   );
 }
 
-function WorkspaceQuestions({
+function WorkspaceProduct({
   role,
+  resource,
   batchId,
   questionId,
 }: {
   role: keyof typeof spaces;
+  resource: "questions" | "announcements";
   batchId?: string;
   questionId?: string;
 }) {
   const { state, controller } = useSession();
+  const title = resource === "questions" ? "Questions" : "Announcements";
   const identity = state.status === "authenticated"
     ? `${state.me.account.id}:${state.me.account.role}:${state.me.account.revision}`
     : "";
@@ -243,10 +258,12 @@ function WorkspaceQuestions({
     enabled: state.status === "authenticated",
   });
   if (capabilities.isPending || capabilities.isFetching)
-    return <p role="status">Checking Questions availability...</p>;
+    return <p role="status">Checking {title} availability...</p>;
   if (capabilities.isError)
     return <RequestError error={capabilities.error} retry={() => void capabilities.refetch()} />;
-  if (!capabilities.data.discussions)
-    return <UnavailableFeature title="Questions are not available yet." description="Batch questions will appear when their protected service is ready." />;
+  if (!capabilities.data[resource === "questions" ? "discussions" : "announcements"])
+    return <UnavailableFeature title={`${title} are not available yet.`} description={`${title} will appear when their protected service is ready.`} />;
+  if (resource === "announcements")
+    return <AnnouncementWorkspace space={role} client={controller.client.announcements} />;
   return <DiscussionWorkspace space={role} client={controller.client.discussions} batchId={batchId} questionId={questionId} />;
 }

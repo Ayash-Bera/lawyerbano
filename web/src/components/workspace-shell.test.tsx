@@ -83,6 +83,25 @@ function questionRoute(batchId: string, questionId: string, title: string) {
   return path;
 }
 
+function announcementRoutes() {
+  routes.set("/v1/capabilities", { data: {
+    authentication: true, callbacks: true, checkout: false,
+    live_classes: false, discussions: true, announcements: true,
+  } });
+  const now = new Date().toISOString();
+  const notice = {
+    event_id: replyCursor, announcement_id: question, revision: 1,
+    scope: { kind: "batch", id: batch }, category: "operational",
+    title: "Current announcement", body: "Private course update", created_at: now,
+  };
+  routes.set("/v1/announcements", { data: { items: [notice], next_cursor: null } });
+  routes.set("/v1/staff/announcement-scopes", { data: {
+    items: [{ scope: { kind: "platform", id: "" }, label: "Authorized platform audience" }], next_cursor: null,
+  } });
+  routes.set("/v1/staff/announcements", { data: { items: [], next_cursor: null } });
+  return now;
+}
+
 it.each([
   ["student", "/learn"],
   ["instructor", "/teach"],
@@ -277,4 +296,109 @@ it("retains recovery when navigation happens before the first reply response", a
   expect(posted[1]).toEqual(posted[0]);
   expect(screen.getByRole("link", { name: "Original question" }).getAttribute("href"))
     .toBe(`/teach/questions/${batch}/${question}`);
+});
+
+it.each([
+  ["student", "/learn"], ["instructor", "/teach"],
+] as const)("mounts current announcements for %s without offering publication controls", async (role, base) => {
+  announcementRoutes();
+  await mount(role, ["announcements"]);
+  await screen.findByRole("heading", { name: "Current announcement" });
+  expect(screen.getByRole("link", { name: "Announcements" }).getAttribute("href")).toBe(`${base}/announcements`);
+  expect(screen.getByText("Private course update")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Publish announcements" })).toBeNull();
+  expect(requested).not.toContain("/v1/staff/announcement-scopes");
+});
+
+it.each(["super_admin", "admin"] as const)("uses only current authorized publication audiences for %s", async (role) => {
+  announcementRoutes();
+  if (role === "admin") routes.set("/v1/staff/announcement-scopes", { data: { items: [], next_cursor: null } });
+  await mount(role, ["announcements"]);
+  await screen.findByRole("heading", { name: "Publish announcements" });
+  expect(screen.getByRole("link", { name: "Announcements" }).getAttribute("href")).toBe("/staff/announcements");
+  if (role === "super_admin") {
+    await screen.findByRole("button", { name: "Save draft" });
+    expect(screen.getByRole("option", { name: "Authorized platform audience" })).toBeTruthy();
+  } else {
+    await screen.findByText("No authorized audiences on this page.");
+    expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+    expect(requested).not.toContain("/v1/staff/announcements");
+  }
+  expect(requested).not.toContain("/v1/courses");
+  expect(requested).not.toContain("/v1/discussion-batches");
+  expect(screen.queryByLabelText(/reference|uuid/i)).toBeNull();
+});
+
+it("preserves unavailable announcement capability without private reads", async () => {
+  await mount("super_admin", ["announcements"]);
+  await screen.findByRole("heading", { name: "Announcements are not available yet." });
+  expect(requested).not.toContain("/v1/announcements");
+  expect(requested).not.toContain("/v1/staff/announcement-scopes");
+});
+
+it("removes stale publication choices after an unavailable authority refresh", async () => {
+  announcementRoutes();
+  await mount("super_admin", ["announcements"]);
+  await screen.findByRole("button", { name: "Save draft" });
+  routes.set("/v1/staff/announcement-scopes", { status: 503, data: { code: "unavailable", message: "Unavailable" } });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh audiences" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("option", { name: "Authorized platform audience" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+  expect(screen.queryByText("No authorized audiences on this page.")).toBeNull();
+});
+
+it("clears private announcements during an account change and a denied refresh", async () => {
+  announcementRoutes();
+  const { controller } = await mount("student", ["announcements"]);
+  await screen.findByText("Private course update");
+  let release!: (reply: Reply) => void;
+  const pending = new Promise<Reply>((resolve) => { release = resolve; });
+  routes.set("/v1/announcements", () => pending);
+  me = { ...me, account: { ...me.account, id: nextQuestion } };
+  try {
+    await act(() => controller.bootstrap());
+    expect(screen.queryByText("Private course update")).toBeNull();
+    await waitFor(() => expect(requested.filter((path) => path === "/v1/announcements")).toHaveLength(2));
+  } finally {
+    release({ status: 404, data: { code: "not_found", message: "Not found" } });
+  }
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Private course update")).toBeNull();
+});
+
+it.each(["operational", "promotional"] as const)("retries a mounted %s publication with its original scope, revision and key", async (category) => {
+  const now = announcementRoutes();
+  const draft = {
+    id: question, scope: { kind: "platform", id: "" }, revision: 2,
+    title: "Review this draft", body: "Confirmed course details", created_at: now, publication: null,
+  };
+  routes.set("/v1/staff/announcements", { data: { items: [draft], next_cursor: null } });
+  const posted: { body: unknown; key: string | null; csrf: string | null }[] = [];
+  routes.set(`/v1/staff/announcements/${question}/publish`, async (_url, init) => {
+    posted.push({ body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("Idempotency-Key"), csrf: new Headers(init?.headers).get("X-CSRF-Token") });
+    if (posted.length === 1) return { status: 503, data: { code: "unavailable", message: "Response unavailable" } };
+    const publication = { category, event_id: replyCursor, revision: 2, recipient_count: 3, created_at: now, delivery_status: "pending_delivery" };
+    routes.set("/v1/staff/announcements", { data: { items: [{ ...draft, publication }], next_cursor: null } });
+    return { data: { id: question, revision: 2, publication } };
+  });
+  await mount("super_admin", ["announcements"]);
+  const publish = await screen.findByRole("button", { name: "Publish revision 2" });
+  expect(publish.hasAttribute("disabled")).toBe(true);
+  expect((screen.getByLabelText("Publication category") as HTMLSelectElement).value).toBe("");
+  fireEvent.change(screen.getByLabelText("Publication category"), { target: { value: category } });
+  fireEvent.click(publish);
+  const retry = await screen.findByRole("button", { name: "Retry original request" });
+  for (const label of ["Audience type", "Audience", "Publication category"]) {
+    expect((screen.getByLabelText(label) as HTMLSelectElement).disabled).toBe(true);
+  }
+  expect(screen.getByRole("button", { name: "Refresh audiences" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.change(screen.getByLabelText("Publication category"), { target: { value: category === "operational" ? "promotional" : "operational" } });
+  fireEvent.click(retry);
+  await screen.findByText(`Publication saved as ${category} for 3 recipients. Delivery is pending.`);
+  expect(posted).toHaveLength(2);
+  expect(posted[0].key).toBeTruthy();
+  expect(posted[0].csrf).toBeTruthy();
+  expect(posted[1]).toEqual(posted[0]);
+  expect(posted[0].body).toEqual({ scope_kind: "platform", scope_id: "", expected_revision: 2, category });
 });
