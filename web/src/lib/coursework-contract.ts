@@ -1,0 +1,31 @@
+import { z } from "zod";
+import { canonicalIdSchema as id } from "./identifiers";
+
+const revision = z.number().int().positive().safe();
+const timestamp = z.iso.datetime({ offset: true });
+const hash = z.string().regex(/^[0-9a-f]{64}$/);
+export const fileState = z.enum(["initiated", "uploading", "finalizing", "quarantined", "scanning", "released", "blocked", "inspection_required", "scan_error", "expired", "canceled", "uncertain"]);
+export const courseworkBatchSchema = z.strictObject({ id, course_id: id, title: z.string(), course_title: z.string(), access_state: z.string(), can_upload: z.boolean() });
+export const courseworkBatchesSchema = z.strictObject({ batches: z.array(courseworkBatchSchema).max(100), next_cursor: id.nullable() });
+export const materialFileSchema = z.strictObject({ receipt_id: id, filename: z.string().min(1).max(255), bytes: z.number().int().positive().max(250 * 1024 * 1024), sha256: hash, state: fileState });
+export const materialSchema = z.strictObject({ id, course_id: id, batch_id: id, revision, title: z.string().min(1).max(200), description: z.string().max(20000), published: z.boolean(), created_at: timestamp, files: z.array(materialFileSchema).max(20) });
+export const materialsSchema = z.strictObject({ materials: z.array(materialSchema).max(100), next_cursor: id.nullable() });
+export const courseworkOperationSchema = z.strictObject({ operation_id: id, status: z.enum(["pending", "confirmed"]), batch_id: id, material_id: id, upload_id: id.optional(), revision });
+export const materialInputSchema = z.strictObject({ expected_revision: z.number().int().nonnegative().safe(), title: z.string().trim().min(1).max(200), description: z.string().max(20000) });
+export const uploadInputSchema = z.strictObject({ expected_revision: revision, filename: z.string().min(1).max(255).refine((v) => !/[\u0000-\u001f\u007f/\\]/u.test(v)), bytes: z.number().int().positive().max(250 * 1024 * 1024) });
+const binding = z.strictObject({ purpose: z.literal("material"), owner_id: id, batch_id: id, material_id: id });
+const receipt = z.strictObject({ id, upload_id: id, binding, object: z.strictObject({ sha256: hash, bytes: z.number().int().positive().max(250 * 1024 * 1024) }), received_at: timestamp });
+export const uploadSchema = z.strictObject({ id, operation_id: id, binding, filename: z.string(), expected_bytes: z.number().int().positive().max(250 * 1024 * 1024), state: fileState, revision, expires_at: timestamp, receipt: receipt.nullable(), reason: z.string() }).refine((u) => !u.receipt || (u.receipt.upload_id === u.id && u.receipt.binding.owner_id === u.binding.owner_id && u.receipt.binding.batch_id === u.binding.batch_id && u.receipt.binding.material_id === u.binding.material_id && u.receipt.object.bytes === u.expected_bytes));
+export const partSchema = z.strictObject({ number: z.number().int().min(1).max(50), bytes: z.number().int().positive().max(8 * 1024 * 1024), etag: z.string().min(1).max(256) });
+export const signedPartSchema = z.strictObject({ number: z.number().int().min(1).max(50), bytes: z.number().int().positive().max(8 * 1024 * 1024), url: z.url(), headers: z.record(z.string(), z.string()), expires_at: timestamp });
+export type CourseworkBatch = z.infer<typeof courseworkBatchSchema>;
+export type Material = z.infer<typeof materialSchema>;
+export type MaterialInput = z.infer<typeof materialInputSchema>;
+export type Upload = z.infer<typeof uploadSchema>;
+export const uploadsSchema = z.strictObject({ uploads: z.array(uploadSchema).max(100), next_cursor: id.nullable() });
+export type UploadInput = z.infer<typeof uploadInputSchema>;
+export type Part = z.infer<typeof partSchema>;
+export type SignedPart = z.infer<typeof signedPartSchema>;
+
+export const downloadGrantSchema = z.strictObject({ receipt_id: id, expires_at: timestamp, url: z.url() });
+export type DownloadGrant = z.infer<typeof downloadGrantSchema>;
