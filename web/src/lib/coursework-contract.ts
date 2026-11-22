@@ -22,6 +22,7 @@ export type CourseworkBatch = z.infer<typeof courseworkBatchSchema>;
 export type Material = z.infer<typeof materialSchema>;
 export type MaterialInput = z.infer<typeof materialInputSchema>;
 export type Upload = z.infer<typeof uploadSchema>;
+export const uploadsSchema = z.strictObject({ uploads: z.array(uploadSchema).max(100), next_cursor: id.nullable() });
 export type UploadInput = z.infer<typeof uploadInputSchema>;
 export type Part = z.infer<typeof partSchema>;
 export type SignedPart = z.infer<typeof signedPartSchema>;

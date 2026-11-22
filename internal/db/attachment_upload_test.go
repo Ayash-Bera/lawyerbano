@@ -54,6 +54,14 @@ func TestDisposableAttachmentUploadReservationAndCurrentAuthority(t *testing.T) 
 	if _, err = store.Upload(f.ctx, foreign, key); !errors.Is(err, attachments.ErrNotFound) {
 		t.Fatal("foreign owner read private upload", err)
 	}
+	page, err := store.Uploads(f.ctx, f.session, material.MaterialID, "", 20)
+	if err != nil || len(page.Uploads) != 1 || page.Uploads[0].ID != key || page.Uploads[0].State != "initiated" || page.Uploads[0].Receipt != nil {
+		t.Fatal("owner upload listing lost pending operation", page, err)
+	}
+	page, err = store.Uploads(f.ctx, foreign, material.MaterialID, "", 20)
+	if err != nil || len(page.Uploads) != 0 {
+		t.Fatal("foreign upload listing disclosed private status", page, err)
+	}
 	outcomes := make(chan error, 2)
 	for range 2 {
 		go func() {
@@ -125,6 +133,9 @@ func TestDisposableAttachmentUploadReservationAndCurrentAuthority(t *testing.T) 
 	}
 	if _, err = store.Upload(f.ctx, f.session, key); err == nil {
 		t.Fatal("revoked account read upload status")
+	}
+	if _, err = store.Uploads(f.ctx, f.session, material.MaterialID, "", 20); err == nil {
+		t.Fatal("revoked account listed uploads")
 	}
 	if err = store.CheckWork(workCtx, work); err == nil {
 		t.Fatal("worker bypassed current account denial")

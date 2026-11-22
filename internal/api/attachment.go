@@ -33,6 +33,7 @@ func (o *AttachmentOptions) Mount(router chi.Router, account *IdentityOptions, c
 			})
 		})
 		r.Get("/v1/uploads/{id}", o.upload)
+		r.With(liveRoles("admin", "instructor", "super_admin")).Get("/v1/materials/{id}/uploads", o.uploads)
 		r.With(account.mutation).Post("/v1/files/{id}/download-grants", o.downloadGrant)
 		r.Group(func(r chi.Router) {
 			r.Use(account.mutation, liveRoles("admin", "instructor", "super_admin"))
@@ -41,6 +42,22 @@ func (o *AttachmentOptions) Mount(router chi.Router, account *IdentityOptions, c
 			r.Post("/v1/uploads/{id}/complete", o.complete)
 		})
 	})
+}
+func (o *AttachmentOptions) uploads(w http.ResponseWriter, r *http.Request) {
+	id, ok := courseworkID(w, r)
+	if !ok {
+		return
+	}
+	cursor, limit, ok := courseworkPage(w, r)
+	if !ok {
+		return
+	}
+	page, err := o.Service.Uploads(r.Context(), liveSession(r), id, cursor, limit)
+	if err != nil {
+		attachmentError(w, r, err)
+		return
+	}
+	respond(w, r, 200, page)
 }
 func attachmentError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {

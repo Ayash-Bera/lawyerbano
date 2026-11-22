@@ -34,16 +34,26 @@ func (r *attachmentHTTPRepository) CompleteUpload(_ context.Context, s identity.
 	return attachments.Upload{ID: id, State: attachments.Finalizing, Revision: 3}, nil
 }
 
+func (r *attachmentHTTPRepository) Uploads(_ context.Context, s identity.Session, id, _ string, _ int) (attachments.UploadPage, error) {
+	r.calls++
+	r.session = s
+	r.resource = id
+	r.key = scheduleKey
+	return attachments.UploadPage{Uploads: []attachments.Upload{{ID: scheduleKey, State: "initiated", Revision: 1}}}, nil
+}
+
 type attachmentHTTPObjects struct{ attachments.ObjectStore }
 type attachmentHTTPScanner struct{ attachments.Scanner }
 
 func TestAttachmentMountedUploadBoundary(t *testing.T) {
 	for _, tc := range []struct {
-		name, body, path, role string
-		enabled                bool
-		change                 func(*http.Request)
-		status, calls          int
+		name, body, path, role, method string
+		enabled                        bool
+		change                         func(*http.Request)
+		status, calls                  int
 	}{
+		{name: "own upload list", method: "GET", path: "/v1/materials/" + scheduleID + "/uploads", role: "instructor", enabled: true, status: 200, calls: 1},
+		{name: "learner cannot list private uploads", method: "GET", path: "/v1/materials/" + scheduleID + "/uploads", role: "student", enabled: true, status: 403},
 		{name: "create pending", path: "/v1/materials/" + scheduleID + "/uploads", body: `{"expected_revision":1,"filename":"notes.txt","bytes":3}`, role: "instructor", enabled: true, status: 202, calls: 1},
 		{name: "learner cannot upload", path: "/v1/materials/" + scheduleID + "/uploads", body: `{"expected_revision":1,"filename":"notes.txt","bytes":3}`, role: "student", enabled: true, status: 403},
 		{name: "disabled", path: "/v1/materials/" + scheduleID + "/uploads", body: `{"expected_revision":1,"filename":"notes.txt","bytes":3}`, role: "instructor", status: 503},
@@ -70,7 +80,11 @@ func TestAttachmentMountedUploadBoundary(t *testing.T) {
 			if tc.change != nil {
 				changes = append(changes, tc.change)
 			}
-			response := liveHTTPRequest(router, "POST", tc.path, tc.body, changes...)
+			method := tc.method
+			if method == "" {
+				method = "POST"
+			}
+			response := liveHTTPRequest(router, method, tc.path, tc.body, changes...)
 			liveHTTPResponse(t, response, tc.status)
 			if repo.calls != tc.calls {
 				t.Fatal("unexpected repository call", repo.calls)

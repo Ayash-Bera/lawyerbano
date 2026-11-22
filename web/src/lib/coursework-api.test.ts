@@ -16,6 +16,16 @@ const make = (data: unknown = upload) => {
   return { client: createCourseworkClient(transport, { uploadOrigins: ["https://staging.test"], transferTimeoutMs: 3000 }), requestWithStatus };
 };
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+it("loads recoverable uploads only for the selected material", async () => {
+  let data = { uploads: [upload], next_cursor: null };
+  const request = vi.fn(async <T>(path: string, schema: z.ZodType<T>) => { void path; return schema.parse(data); });
+  const transport = { request, requestWithStatus: vi.fn(), mutation, error } as CourseworkTransport;
+  const client = createCourseworkClient(transport, { uploadOrigins: [], transferTimeoutMs: 3000 });
+  expect((await client.uploads(material)).uploads[0].id).toBe(key);
+  expect(request.mock.calls[0][0]).toBe(`/v1/materials/${material}/uploads?limit=20`);
+  data = { ...data, uploads: [{ ...upload, binding: { ...upload.binding, material_id: owner } }] };
+  await expect(client.uploads(material)).rejects.toThrow("invalid_response");
+});
 it("sends upload intent through the central mutation and preserves pending state", async () => {
   const { client, requestWithStatus } = make();
   const result = await client.createUpload(material, input, key, "csrf-value");

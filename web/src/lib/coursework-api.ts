@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { canonicalIdSchema as id } from "./identifiers";
-import { courseworkBatchesSchema, courseworkOperationSchema, downloadGrantSchema, materialInputSchema, materialSchema, materialsSchema, partSchema, signedPartSchema, uploadInputSchema, uploadSchema, type MaterialInput, type Part, type SignedPart, type UploadInput } from "./coursework-contract";
+import { courseworkBatchesSchema, courseworkOperationSchema, downloadGrantSchema, materialInputSchema, materialSchema, materialsSchema, partSchema, signedPartSchema, uploadInputSchema, uploadSchema, uploadsSchema, type MaterialInput, type Part, type SignedPart, type UploadInput } from "./coursework-contract";
 
 export type CourseworkTransport = {
   request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T>;
@@ -72,6 +72,11 @@ export function createCourseworkClient(transport: CourseworkTransport, options: 
       const result = await transport.request(`/v1/uploads/${identifier(upload)}`, uploadSchema);
       if (result.id !== upload) throw transport.error("invalid_response");
       return result;
+    },
+    async uploads(material: string, cursor?: string) {
+      const page = await transport.request(`/v1/materials/${identifier(material)}/uploads?${query(cursor)}`, uploadsSchema);
+      if (page.uploads.some((upload) => upload.binding.material_id !== material)) throw transport.error("invalid_response");
+      return page;
     },
     async part(upload: string, revision: number, number: number, key: string, csrf: string) {
       if (!Number.isSafeInteger(revision) || revision < 1 || !Number.isSafeInteger(number) || number < 1 || number > 50) throw transport.error("validation");
