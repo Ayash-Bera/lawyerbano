@@ -35,6 +35,26 @@ func TestAttachmentDeliveryContracts(t *testing.T) {
 	}
 }
 
+func TestDedicatedProductQueueContracts(t *testing.T) {
+	const key = "e82a51ca-0aa6-48ad-80ba-d80b2a058635"
+	for _, kind := range []string{"notification_project", "live_media_ingest"} {
+		t.Run(kind, func(t *testing.T) {
+			msg, err := Decode(81, []byte(`{"kind":"`+kind+`","operation_key":"`+key+`"}`))
+			if err != nil || msg.ID != 81 || msg.Kind != kind || msg.OperationKey != key {
+				t.Fatal("dedicated queue contract refused", msg, err)
+			}
+			for _, operation := range []string{"", "local", "00000000-0000-0000-0000-000000000000", "E82A51CA-0AA6-48AD-80BA-D80B2A058635"} {
+				if _, err := Decode(81, []byte(`{"kind":"`+kind+`","operation_key":"`+operation+`"}`)); !errors.Is(err, ErrInvalidContract) {
+					t.Fatal("noncanonical operation admitted", operation, err)
+				}
+			}
+			if _, err := Decode(81, []byte(`{"kind":"`+kind+`","operation_key":"`+key+`","generation":1}`)); !errors.Is(err, ErrInvalidContract) {
+				t.Fatal("payload supplied trusted generation", err)
+			}
+		})
+	}
+}
+
 type exhaustedProductQueue struct {
 	message  Message
 	cancel   context.CancelFunc
