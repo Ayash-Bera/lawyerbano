@@ -12,6 +12,8 @@ import {
   announcementReceiptSchema,
   noticeSchema,
   publicationCategorySchema,
+  announcementScopeChoiceSchema,
+  announcementScopeKindSchema,
   type PublicationCategory,
   type AnnouncementScope,
   type AnnouncementText,
@@ -35,6 +37,16 @@ export function createAnnouncementClient(io: ProductTransport) {
       io.mutation(method, csrf, body, id.parse(key)),
     );
   return {
+    scopes: (kind: AnnouncementScope["kind"], q: ProductQuery = {}) => {
+      const params = productQuery(q);
+      params.set("kind", announcementScopeKindSchema.parse(kind));
+      return io.request(
+        `/v1/staff/announcement-scopes?${params}`,
+        productPage(
+          announcementScopeChoiceSchema.refine((v) => v.scope.kind === kind),
+        ),
+      );
+    },
     list: (scope: AnnouncementScope, q: ProductQuery = {}) => {
       const params = productQuery(q);
       const s = scopeBody(scope);

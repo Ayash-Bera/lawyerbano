@@ -15,6 +15,16 @@ func MountAnnouncements(router chi.Router, account *IdentityOptions, o *Announce
 	}
 	router.Group(func(r chi.Router) {
 		r.Use(productAuth(account, o.Repository), purchaseBudget)
+		r.Get("/v1/staff/announcement-scopes", func(w http.ResponseWriter, r *http.Request) {
+			q, e := productQuery(r, "kind")
+			kind := r.URL.Query().Get("kind")
+			if e != nil || q.Hidden || (kind != "platform" && kind != "course" && kind != "batch") || (kind == "platform" && q.After != "") {
+				productError(w, r, announcements.ErrValidation)
+				return
+			}
+			v, e := o.Repository.Scopes(r.Context(), productSession(r), kind, q)
+			productResult(w, r, 200, v, e)
+		})
 		r.Get("/v1/announcements", func(w http.ResponseWriter, r *http.Request) {
 			q, e := productQuery(r)
 			if e != nil {

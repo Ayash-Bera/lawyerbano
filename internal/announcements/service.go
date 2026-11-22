@@ -94,7 +94,12 @@ type Notice struct {
 	Body           string    `json:"body"`
 	CreatedAt      time.Time `json:"created_at"`
 }
+type ScopeChoice struct {
+	Scope Scope  `json:"scope"`
+	Label string `json:"label"`
+}
 type Repository interface {
+	Scopes(context.Context, identity.Session, string, discussions.Query) (discussions.Page[ScopeChoice], error)
 	List(context.Context, identity.Session, Scope, discussions.Query) (discussions.Page[Announcement], error)
 	History(context.Context, identity.Session, string, discussions.Query) (discussions.Page[Announcement], error)
 	Change(context.Context, identity.Session, Change) (Receipt, error)
