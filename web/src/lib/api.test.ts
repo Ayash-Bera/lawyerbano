@@ -221,6 +221,7 @@ describe("public API boundary", () => {
       notifications: false,
       coursework: false,
       assignments: false,
+      instructor_roster: false,
     });
   });
 });
@@ -302,5 +303,25 @@ describe("composed coursework entry transport", () => {
     status = failureStatus;
     reply = { request_id: "coursework-error", error: { code: "resource_unavailable", message: "Unavailable" } };
     await expect(createApiClient(origin).coursework.batches()).rejects.toMatchObject({ status: failureStatus, requestId: "coursework-error" });
+  });
+});
+
+describe("composed teaching transport", () => {
+  it("preserves exact batch and class ancestry through the private central request", async () => {
+    status = 200;
+    const batch = "11111111-1111-4111-8111-111111111111";
+    const classId = "22222222-2222-4222-8222-222222222222";
+    const data = { items: [], next_cursor: null, batch_id: batch, class_id: classId };
+    reply = { request_id: "teaching-roster", data };
+    await expect(createApiClient(origin).teaching.classRoster(batch, classId)).resolves.toEqual(data);
+    expect(receivedUrl).toBe("/v1/teaching/batches/11111111-1111-4111-8111-111111111111/classes/22222222-2222-4222-8222-222222222222/roster?limit=20");
+    reply = { request_id: "foreign-roster", data: { ...data, batch_id: classId } };
+    await expect(createApiClient(origin).teaching.classRoster(batch, classId)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it.each([403, 404, 503])("preserves the current teaching %s response", async (failureStatus) => {
+    status = failureStatus;
+    reply = { request_id: "teaching-error", error: { code: "resource_unavailable", message: "Unavailable" } };
+    await expect(createApiClient(origin).teaching.batches()).rejects.toMatchObject({ status: failureStatus, requestId: "teaching-error" });
   });
 });
