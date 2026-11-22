@@ -138,7 +138,10 @@ func TestDisposableProductCentralHTTPJourney(t *testing.T) {
 	draft := productData[announcements.Receipt](t, request("super", "POST", "/v1/staff/announcements", uuid.NewString(), draftInput, 201))
 	publishPath := "/v1/staff/announcements/" + draft.ID + "/publish"
 	publishKey := uuid.NewString()
-	publish := map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1}
+	request("super", "POST", publishPath, publishKey, map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1}, 422)
+	publish := map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1, "category": "operational"}
+	request("admin", "POST", publishPath, uuid.NewString(), publish, 403)
+	request("instructor", "POST", publishPath, uuid.NewString(), publish, 403)
 	losePublication.Store(true)
 	request("super", "POST", publishPath, publishKey, publish, 503)
 	var committed []byte
@@ -149,7 +152,7 @@ func TestDisposableProductCentralHTTPJourney(t *testing.T) {
 	}
 	publication := productData[announcements.Receipt](t, request("super", "POST", publishPath, publishKey, publish, 200))
 	original := productData[announcements.Receipt](t, committed)
-	if publication.Publication == nil || original.Publication == nil || *publication.Publication != *original.Publication || publication.Publication.DeliveryStatus != "pending_delivery" {
+	if publication.Publication == nil || original.Publication == nil || *publication.Publication != *original.Publication || publication.Publication.DeliveryStatus != "pending_delivery" || publication.Publication.Category != "operational" {
 		t.Fatal("uncertain publication retry changed effect", publication, original)
 	}
 	var count int
@@ -157,10 +160,19 @@ func TestDisposableProductCentralHTTPJourney(t *testing.T) {
 		t.Fatal("duplicate publication outbox", count, err)
 	}
 	notice := "/v1/announcements/" + publication.Publication.EventID
-	request("learner", "GET", notice, "", nil, 200)
+	visible := productData[announcements.Notice](t, request("learner", "GET", notice, "", nil, 200))
+	if visible.Category != "operational" {
+		t.Fatal("reader lost original publication category", visible.Category)
+	}
 	request("outsider", "GET", notice, "", nil, 404)
 	request("instructor", "GET", "/v1/announcements", "", nil, 200)
-	request("super", "POST", publishPath, publishKey, map[string]any{"scope_kind": "platform", "scope_id": "", "expected_revision": 1}, 409)
+	request("super", "POST", publishPath, publishKey, map[string]any{"scope_kind": "platform", "scope_id": "", "expected_revision": 1, "category": "operational"}, 409)
+	request("super", "POST", publishPath, publishKey, map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1, "category": "promotional"}, 409)
+	promotion := productData[announcements.Receipt](t, request("super", "POST", "/v1/staff/announcements", uuid.NewString(), draftInput, 201))
+	promoted := productData[announcements.Receipt](t, request("super", "POST", "/v1/staff/announcements/"+promotion.ID+"/publish", uuid.NewString(), map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "expected_revision": 1, "category": "promotional"}, 200))
+	if promoted.Publication == nil || promoted.Publication.Category != "promotional" || promoted.Publication.DeliveryStatus != "pending_delivery" {
+		t.Fatal("explicit promotional publication lost its category or implied delivery", promoted)
+	}
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.instructor_assignments SET revoked_at=clock_timestamp() WHERE id=$1", assignment); err != nil {
 		t.Fatal(err)
 	}
