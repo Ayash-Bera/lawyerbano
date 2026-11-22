@@ -102,8 +102,8 @@ func (s *NotificationStore) Archive(ctx context.Context, m jobs.Message) error {
 		if w.State == "pending" {
 			return notifications.ErrConflict
 		}
-		if w.State == "in_app_stored" {
-			if err = s.completedAt(ctx, tx, w, p); err != nil {
+		if notificationTerminalState(w.State) {
+			if err = s.completedAt(ctx, tx, w, m, p); err != nil {
 				return err
 			}
 		}
@@ -144,8 +144,8 @@ func (s *NotificationStore) Fail(ctx context.Context, m jobs.Message, reason str
 		if err = notificationFence(ctx, tx, m, w.Generation); err != nil {
 			return err
 		}
-		if w.State == "in_app_stored" {
-			if err = s.completedAt(ctx, tx, w, p); err != nil {
+		if notificationTerminalState(w.State) {
+			if err = s.completedAt(ctx, tx, w, m, p); err != nil {
 				return err
 			}
 			account, err := currentAccount(ctx, tx, w.Account)
@@ -155,13 +155,10 @@ func (s *NotificationStore) Fail(ctx context.Context, m jobs.Message, reason str
 			if err = notificationOutcome(ctx, tx, w, m, p, pref, account.Revision, w.State, w.Reason); err != nil {
 				return err
 			}
-			if err = s.completedAt(ctx, tx, w, p); err != nil {
+			if err = s.completedAt(ctx, tx, w, m, p); err != nil {
 				return err
 			}
 			return s.archiveAt(ctx, tx, w, m, p)
-		}
-		if w.State == "suppressed" || w.State == "failed_unresolved" {
-			return notifications.ErrConflict
 		}
 		var resolved bool
 		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.notification_attempts WHERE work_id=$1 AND generation=$2 AND read_count=$3)", w.ID, w.Generation, m.ReadCount).Scan(&resolved); err != nil {
@@ -216,6 +213,10 @@ func (s *NotificationStore) Fail(ctx context.Context, m jobs.Message, reason str
 			if before != after || !sameNotificationSource(final, w.Source) {
 				return notifications.ErrUnavailable
 			}
+		}
+		w, err = notificationWorkAt(ctx, tx, m.OperationKey, true)
+		if err != nil {
+			return err
 		}
 		if err = notificationFence(ctx, tx, m, w.Generation); err != nil {
 			return err

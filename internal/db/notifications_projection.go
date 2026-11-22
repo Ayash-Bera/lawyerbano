@@ -198,6 +198,9 @@ func notificationOutcome(ctx context.Context, tx pgx.Tx, w notificationWork, m j
 	if _, err = tx.Exec(ctx, `INSERT INTO app.notification_attempts(work_id,generation,read_count,msg_id,source_hash,recovery_epoch,account_revision,preference_revision,state,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, w.ID, w.Generation, m.ReadCount, m.ID, w.Source.Hash, p.Security.Epoch, revision, pref.Revision, state, reason); err != nil {
 		return err
 	}
+	if notificationTerminalState(w.State) {
+		return notificationFence(ctx, tx, m, w.Generation)
+	}
 	if _, err = tx.Exec(ctx, `UPDATE app.notification_work SET state=$2,reason=$3,holds=$4,next_at=clock_timestamp()+make_interval(secs=>$5) WHERE id=$1`, w.ID, state, reason, holds, 3300+int(w.Source.Hash[0])); err != nil {
 		return err
 	}
@@ -240,14 +243,14 @@ func (s *NotificationStore) Project(parent context.Context, m jobs.Message) erro
 		if err != nil {
 			return err
 		}
-		if w.State == "in_app_stored" {
-			if err = s.completedAt(ctx, tx, w, p); err != nil {
+		if notificationTerminalState(w.State) {
+			if err = s.completedAt(ctx, tx, w, m, p); err != nil {
 				return err
 			}
 			if err = notificationOutcome(ctx, tx, w, m, p, pref, account.Revision, w.State, w.Reason); err != nil {
 				return err
 			}
-			if err = s.completedAt(ctx, tx, w, p); err != nil {
+			if err = s.completedAt(ctx, tx, w, m, p); err != nil {
 				return err
 			}
 			return notificationFence(ctx, tx, m, w.Generation)
@@ -262,9 +265,6 @@ func (s *NotificationStore) Project(parent context.Context, m jobs.Message) erro
 		before, authorityErr := liveAuthorityAt(ctx, tx, w.Account)
 		if authorityErr != nil {
 			state, reason = "held", "recipient_unavailable"
-		}
-		if w.State == "suppressed" || w.State == "failed_unresolved" {
-			state, reason = w.State, w.Reason
 		}
 		if state == "in_app_stored" && w.State != "in_app_stored" {
 			now, err := scheduleClock(ctx, tx)

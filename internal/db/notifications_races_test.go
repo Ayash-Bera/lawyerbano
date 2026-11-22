@@ -209,7 +209,7 @@ func TestDisposableNotificationsCommitBeforeArchiveReplay(t *testing.T) {
 func TestDisposableNotificationsFiniteHoldHorizon(t *testing.T) {
 	f := newNotificationFixture(t)
 	s, m := notificationQueued(t, f)
-	if _, err := f.owner.Exec(f.ctx, "UPDATE app.purchase_outbox SET payload=convert_to('{}','UTF8') WHERE kind='purchase_notification'"); err != nil {
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.accounts SET blocked=true WHERE id=$1", f.session.Account.ID); err != nil {
 		t.Fatal(err)
 	}
 	for attempt := 1; attempt <= 24; attempt++ {
