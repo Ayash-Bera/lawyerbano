@@ -41,6 +41,7 @@ type Options struct {
 	Attachments    *AttachmentOptions
 	Notifications  *NotificationOptions
 	Followup       *FollowupOptions
+	Teaching       *TeachingOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -98,7 +99,7 @@ func New(o Options) http.Handler {
 			repository, ok := o.Coursework.Repository.(coursework.AssignmentRepository)
 			assignmentsAvailable = ok && !nilLiveDependency(repository)
 		}
-		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil,
+		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": productReady && o.Teaching != nil && !nilLiveDependency(o.Teaching.Repository), "checkout": checkoutReady, "callbacks": o.Leads != nil,
 			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
 			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
 			"documents":        available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
@@ -260,6 +261,7 @@ func New(o Options) http.Handler {
 	MountAnnouncements(r, o.Identity, o.Announcements)
 	MountNotifications(r, o.Identity, o.Notifications)
 	MountFollowup(r, o.Identity, o.Followup)
+	MountTeaching(r, o.Identity, o.Teaching)
 	currentProduct := func(ctx context.Context) error {
 		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery

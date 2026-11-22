@@ -12,7 +12,7 @@ import (
 
 func TestProductMountsWithoutDependencies(t *testing.T) {
 	h := New(Options{})
-	for _, path := range []string{"/v1/discussion-batches", "/v1/announcements", "/v1/staff/announcements", "/v1/staff/announcement-scopes?kind=batch", "/v1/coursework/batches", "/v1/materials/00000000-0000-4000-8000-000000000001", "/v1/assignments/00000000-0000-4000-8000-000000000001", "/v1/uploads/00000000-0000-4000-8000-000000000001", "/v1/notifications", "/v1/notifications/preferences"} {
+	for _, path := range []string{"/v1/discussion-batches", "/v1/announcements", "/v1/staff/announcements", "/v1/staff/announcement-scopes?kind=batch", "/v1/coursework/batches", "/v1/materials/00000000-0000-4000-8000-000000000001", "/v1/assignments/00000000-0000-4000-8000-000000000001", "/v1/uploads/00000000-0000-4000-8000-000000000001", "/v1/notifications", "/v1/notifications/preferences", "/v1/teaching/batches", "/v1/teaching/classes", "/v1/teaching/batches/" + financeTestID + "/roster", "/v1/teaching/batches/" + financeTestID + "/classes/" + financeTestKey + "/roster"} {
 		t.Run(path, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -29,7 +29,7 @@ func TestProductMountsWithoutDependencies(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"discussions", "announcements", "coursework", "assignments", "attachments", "notifications"} {
+	for _, key := range []string{"discussions", "announcements", "coursework", "assignments", "attachments", "notifications", "instructor_roster"} {
 		value, present := response.Data[key]
 		if !present || value {
 			t.Fatal("missing dependency advertised workflow", key, value, present)
@@ -71,6 +71,59 @@ func TestProductAssignmentCapability(t *testing.T) {
 			}
 			payment.SetReady(true)
 		})
+	}
+}
+
+func TestProductTeachingMount(t *testing.T) {
+	f := newFinanceHTTPFixture()
+	account := &IdentityOptions{Service: f.auth, Accounts: f.accounts, FrontendOrigin: financeTestOrigin}
+	account.SetReady(true)
+	payment := &PaymentOptions{Repository: &paymentRepoFixture{}}
+	payment.SetReady(true)
+	repo := &teachingHTTPRepo{}
+	options := Options{Identity: account, Payments: payment, Teaching: &TeachingOptions{Repository: repo}}
+	h := New(options)
+	if flags := liveCapabilities(t, h); !flags["instructor_roster"] || flags["live_classes"] || flags["checkout"] {
+		t.Fatal("teaching availability coupled to provider effects", flags)
+	}
+	for _, path := range []string{"/v1/teaching/batches", "/v1/teaching/classes", "/v1/teaching/batches/" + financeTestID + "/roster", "/v1/teaching/batches/" + financeTestID + "/classes/" + financeTestKey + "/roster"} {
+		for _, signedIn := range []bool{false, true} {
+			req := httptest.NewRequest("GET", path, nil)
+			want := 401
+			before := repo.calls
+			if signedIn {
+				req.AddCookie(&http.Cookie{Name: "lb_session", Value: "test-only"})
+				want = 200
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != want || w.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatal("central teaching route", path, w.Code, w.Body.String())
+			}
+			if signedIn && (repo.calls != before+1 || repo.session.ID != "current-session") || !signedIn && repo.calls != before {
+				t.Fatal("teaching read lost current authentication", repo)
+			}
+		}
+	}
+	payment.SetReady(false)
+	if liveCapabilities(t, h)["instructor_roster"] {
+		t.Fatal("unverified finance advertised teaching")
+	}
+	payment.SetReady(true)
+	account.SetReady(false)
+	if liveCapabilities(t, h)["instructor_roster"] {
+		t.Fatal("unverified identity advertised teaching")
+	}
+	account.SetReady(true)
+	options.Teaching.Repository = (*teachingHTTPRepo)(nil)
+	h = New(options)
+	if liveCapabilities(t, h)["instructor_roster"] {
+		t.Fatal("typed nil advertised teaching")
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/teaching/batches", nil))
+	if w.Code != 503 || w.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatal("typed nil teaching dependency", w.Code)
 	}
 }
 
