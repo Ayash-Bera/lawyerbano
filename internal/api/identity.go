@@ -208,6 +208,7 @@ func parseStaffQuery(w http.ResponseWriter, r *http.Request) (models.StaffQuery,
 	return q, true
 }
 func (o *IdentityOptions) mount(router chi.Router) {
+	router.Get("/auth/security", o.securityEntry)
 	router.Get("/auth/login", func(w http.ResponseWriter, r *http.Request) {
 		if err := o.checkHistory(r.Context()); err != nil {
 			identityError(w, r, err)
