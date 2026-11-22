@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AnnouncementClient } from "@/lib/announcements-api";
 import {
-  announcementScopeSchema,
+  announcementScopeKindSchema,
   type AnnouncementScope,
   type Announcement,
   type AnnouncementReceipt,
@@ -12,7 +12,6 @@ import {
 } from "@/lib/announcements-contract";
 import { SessionGate, RequestError } from "./account";
 import { Button } from "./ui/button";
-import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import {
   useProductIdentity,
@@ -98,104 +97,156 @@ function AnnouncementInbox({ client }: { client: AnnouncementClient }) {
   );
 }
 function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
+  const { controller, identity } = useProductIdentity();
   const queries = useQueryClient();
   const command = useProductCommand<AnnouncementReceipt>(() =>
     queries.invalidateQueries({ queryKey: ["announcements"] }),
   );
-  const [scope, setScope] = useState<AnnouncementScope>({
-    kind: "platform",
-    id: "",
+  const [kind, setKind] = useState<AnnouncementScope["kind"]>("platform");
+  const [cursor, setCursor] = useState<string>();
+  const [selected, setSelected] = useState<string>();
+  const choices = useQuery({
+    queryKey: ["announcements", identity, "scopes", kind, cursor],
+    queryFn: () => controller.request(() => client.scopes(kind, { cursor })),
   });
+  const items = choices.data?.items ?? [];
+  const active = items.find((v) => scopeKey(v.scope) === selected) ?? items[0];
+  const receipt = command.receipt;
+  const message = receipt?.publication
+    ? `Publication saved as ${receipt.publication.category} for ${receipt.publication.recipient_count} recipients. ${receipt.publication.delivery_status === "held_unclassified" ? "Delivery is held because this legacy publication is unclassified." : "Delivery is pending."}`
+    : receipt
+      ? `Draft revision ${receipt.revision} saved.`
+      : undefined;
   return (
     <section className="space-y-6">
       <h2 className="text-2xl font-semibold">Publish announcements</h2>
       <p>
-        Choose the audience. Course audiences include eligible purchased
-        batches. Publication records the recipients; external delivery remains
-        pending.
+        Choose a currently authorized audience. Course audiences include
+        eligible purchased batches. Publication records recipients; external
+        delivery remains pending.
       </p>
-      <ScopeForm
-        disabled={command.busy}
-        onSelect={(value) => {
-          if (!command.busy) setScope(value);
-        }}
-      />
-      <AnnouncementDrafts
-        key={`${scope.kind}:${scope.id}`}
-        client={client}
-        scope={scope}
-        command={command}
-      />
+      <div className="space-y-3">
+        <Label htmlFor="announcement-kind">Audience type</Label>
+        <select
+          id="announcement-kind"
+          className="block w-full rounded-md border bg-background p-2"
+          value={kind}
+          disabled={command.busy}
+          onChange={(e) => {
+            if (!command.busy) {
+              const parsed = announcementScopeKindSchema.safeParse(
+                e.target.value,
+              );
+              if (parsed.success) {
+                setKind(parsed.data);
+                setCursor(undefined);
+                setSelected(undefined);
+              }
+            }
+          }}
+        >
+          <option value="platform">Platform</option>
+          <option value="course">Courses</option>
+          <option value="batch">Batches</option>
+        </select>
+        <Button
+          variant="outline"
+          disabled={command.busy || choices.isFetching}
+          onClick={() => void choices.refetch()}
+        >
+          Refresh audiences
+        </Button>
+      </div>
+      <ProductFeedback command={command} message={message} />
+      {choices.isFetching ? (
+        <p role="status">Loading authorized audiences...</p>
+      ) : choices.isError ? (
+        <RequestError
+          error={choices.error}
+          retry={() => void choices.refetch()}
+        />
+      ) : (
+        <>
+          {active ? (
+            <>
+              <Label htmlFor="announcement-scope">Audience</Label>
+              <select
+                id="announcement-scope"
+                className="block w-full rounded-md border bg-background p-2"
+                value={scopeKey(active.scope)}
+                disabled={command.busy}
+                onChange={(e) => {
+                  if (
+                    !command.busy &&
+                    items.some((v) => scopeKey(v.scope) === e.target.value)
+                  )
+                    setSelected(e.target.value);
+                }}
+              >
+                {items.map((v) => (
+                  <option key={scopeKey(v.scope)} value={scopeKey(v.scope)}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+              <AnnouncementDrafts
+                key={scopeKey(active.scope)}
+                client={client}
+                scope={active.scope}
+                scopeLabel={active.label}
+                command={command}
+              />
+            </>
+          ) : (
+            <p>No authorized audiences on this page.</p>
+          )}
+          <div className="flex gap-3">
+            {cursor && (
+              <Button
+                variant="outline"
+                disabled={command.busy}
+                onClick={() => {
+                  if (!command.busy) {
+                    setCursor(undefined);
+                    setSelected(undefined);
+                  }
+                }}
+              >
+                First audiences
+              </Button>
+            )}
+            {choices.data?.next_cursor && (
+              <Button
+                variant="outline"
+                disabled={command.busy}
+                onClick={() => {
+                  if (!command.busy) {
+                    setCursor(choices.data?.next_cursor ?? undefined);
+                    setSelected(undefined);
+                  }
+                }}
+              >
+                Next audiences
+              </Button>
+            )}
+          </div>
+        </>
+      )}
     </section>
   );
 }
-function ScopeForm({
-  onSelect,
-  disabled,
-}: {
-  onSelect: (scope: AnnouncementScope) => void;
-  disabled: boolean;
-}) {
-  const [kind, setKind] = useState("platform"),
-    [id, setID] = useState(""),
-    [invalid, setInvalid] = useState(false);
-  return (
-    <form
-      className="space-y-3"
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (disabled) return;
-        const parsed = announcementScopeSchema.safeParse({
-          kind,
-          id: kind === "platform" ? "" : id.trim(),
-        });
-        setInvalid(!parsed.success);
-        if (parsed.success) onSelect(parsed.data);
-      }}
-    >
-      <Label htmlFor="announcement-scope">Audience</Label>
-      <select
-        id="announcement-scope"
-        className="block w-full rounded-md border bg-background p-2"
-        value={kind}
-        disabled={disabled}
-        onChange={(e) => setKind(e.target.value)}
-      >
-        <option value="platform">Platform</option>
-        <option value="course">Course</option>
-        <option value="batch">Batch</option>
-      </select>
-      {kind !== "platform" && (
-        <>
-          <Label htmlFor="announcement-scope-id">
-            {kind === "course" ? "Course" : "Batch"} reference
-          </Label>
-          <Input
-            id="announcement-scope-id"
-            value={id}
-            required
-            disabled={disabled}
-            onChange={(e) => setID(e.target.value)}
-          />
-          <p className="text-sm text-muted-foreground">
-            Use the reference from the course or batch record you manage.
-          </p>
-        </>
-      )}
-      <Button variant="outline" type="submit" disabled={disabled}>
-        Load audience drafts
-      </Button>
-      {invalid && <p role="alert">Enter a valid course or batch reference.</p>}
-    </form>
-  );
+function scopeKey(scope: AnnouncementScope) {
+  return `${scope.kind}:${scope.id}`;
 }
 function AnnouncementDrafts({
   client,
   scope,
+  scopeLabel,
   command,
 }: {
   client: AnnouncementClient;
   scope: AnnouncementScope;
+  scopeLabel: string;
   command: ReturnType<typeof useProductCommand<AnnouncementReceipt>>;
 }) {
   const { controller, identity } = useProductIdentity();
@@ -205,17 +256,9 @@ function AnnouncementDrafts({
     queryFn: () => controller.request(() => client.list(scope, { cursor })),
   });
   const receipt = command.receipt;
-  const message = receipt?.publication
-    ? `Publication saved as ${receipt.publication.category} for ${receipt.publication.recipient_count} recipients. ${receipt.publication.delivery_status === "held_unclassified" ? "Delivery is held because this legacy publication is unclassified." : "Delivery is pending."}`
-    : receipt
-      ? `Draft revision ${receipt.revision} saved.`
-      : undefined;
   return (
     <div className="space-y-5">
-      <p>
-        Selected audience: {scope.kind}
-        {scope.id ? ` (${scope.id})` : ""}
-      </p>
+      <p>Selected audience: {scopeLabel}</p>
       <Button
         variant="outline"
         disabled={q.isFetching || command.working}
@@ -223,7 +266,6 @@ function AnnouncementDrafts({
       >
         Refresh drafts
       </Button>
-      <ProductFeedback command={command} message={message} />
       {q.isFetching ? (
         <p role="status">Loading drafts...</p>
       ) : q.isError ? (

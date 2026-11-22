@@ -6,6 +6,18 @@ export const announcementScopeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("course"), id }),
   z.object({ kind: z.literal("batch"), id }),
 ]);
+export const announcementScopeKindSchema = z.enum([
+  "platform",
+  "course",
+  "batch",
+]);
+export const announcementScopeChoiceSchema = z.object({
+  scope: announcementScopeSchema,
+  label: plainText(400),
+});
+export type AnnouncementScopeChoice = z.infer<
+  typeof announcementScopeChoiceSchema
+>;
 export const announcementTextSchema = z
   .object({ title: plainText(160), body: plainText(4000) })
   .strict();

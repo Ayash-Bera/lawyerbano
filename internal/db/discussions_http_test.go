@@ -91,6 +91,11 @@ func TestDisposableDiscussionsMountedHTTPJourney(t *testing.T) {
 		t.Fatal("hidden list content leak")
 	}
 	request("super", "GET", path+"/history", nil, 200)
+	choices := request("super", "GET", "/v1/staff/announcement-scopes?kind=batch", nil, 200)
+	if !strings.Contains(choices.Body.String(), f.request.BatchID) {
+		t.Fatal("mounted chooser missing current batch")
+	}
+	request("learner", "GET", "/v1/staff/announcement-scopes?kind=batch", nil, 403)
 	d := request("super", "POST", "/v1/staff/announcements", map[string]any{"scope_kind": "batch", "scope_id": f.request.BatchID, "title": "Announcement", "body": "Private announcement"}, 201)
 	var draft struct {
 		Data announcements.Receipt `json:"data"`

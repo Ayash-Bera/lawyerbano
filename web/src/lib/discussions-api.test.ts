@@ -100,3 +100,25 @@ it("publishes only explicit scope and revision without recipient input", async (
   ).rejects.toThrow();
   expect(calls).toHaveBeenCalledTimes(1);
 });
+
+it("loads scoped announcement audiences through the central paginated transport", async () => {
+  const calls = vi.fn();
+  const request: ProductTransport["request"] = async (path, schema) => {
+    calls(path);
+    return schema.parse({
+      items: [{ scope: { kind: "batch", id }, label: "Current batch" }],
+      next_cursor: null,
+    });
+  };
+  const client = createAnnouncementClient({ request, mutation: vi.fn() });
+  const page = await client.scopes("batch", { cursor: key });
+  expect(page.items[0].label).toBe("Current batch");
+  const url = new URL(calls.mock.calls[0][0], "http://local.test");
+  expect(url.pathname).toBe("/v1/staff/announcement-scopes");
+  expect(Object.fromEntries(url.searchParams)).toEqual({
+    limit: "20",
+    cursor: key,
+    kind: "batch",
+  });
+  await expect(client.scopes("course")).rejects.toThrow();
+});

@@ -36,6 +36,7 @@ const question = {
 async function setup(
   role: Role,
   handle: (path: string, init?: RequestInit) => Promise<unknown>,
+  customScopes = false,
 ) {
   vi.stubGlobal("fetch", async () => jsonReply(sessionFixture(role)));
   const controller = createSessionController({
@@ -46,7 +47,26 @@ async function setup(
     path: string,
     schema: z.ZodType<T>,
     init?: RequestInit,
-  ) => schema.parse(await handle(path, init));
+  ) => {
+    if (!customScopes && path.startsWith("/v1/staff/announcement-scopes")) {
+      const kind = new URL(path, "http://local.test").searchParams.get("kind")!;
+      return schema.parse({
+        items: [
+          {
+            scope: { kind, id: kind === "platform" ? "" : batch },
+            label:
+              kind === "platform"
+                ? "Platform"
+                : kind === "course"
+                  ? "Course audience"
+                  : "Batch audience",
+          },
+        ],
+        next_cursor: null,
+      });
+    }
+    return schema.parse(await handle(path, init));
+  };
   const mutation = (
     method: string,
     csrf: string,
@@ -66,6 +86,46 @@ async function setup(
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+it("loads announcement audiences from authorized choices without reference entry", async () => {
+  const requests: string[] = [];
+  const h = await setup(
+    "super_admin",
+    async (path) => {
+      requests.push(path);
+      if (path.startsWith("/v1/staff/announcement-scopes"))
+        return {
+          items: path.includes("kind=batch")
+            ? [
+                {
+                  scope: { kind: "batch", id: batch },
+                  label: "Current publication audience",
+                },
+              ]
+            : [],
+          next_cursor: null,
+        };
+      return { items: [], next_cursor: null };
+    },
+    true,
+  );
+  render(
+    <SessionProvider controller={h.controller}>
+      <AnnouncementWorkspace space="staff" client={h.announcements} />
+    </SessionProvider>,
+  );
+  fireEvent.change(await screen.findByLabelText("Audience type"), {
+    target: { value: "batch" },
+  });
+  await waitFor(() =>
+    expect(
+      requests.some((p) => p.startsWith("/v1/staff/announcement-scopes")),
+    ).toBe(true),
+  );
+  expect(screen.queryByLabelText("Batch reference")).toBeNull();
+  expect(
+    await screen.findByRole("option", { name: "Current publication audience" }),
+  ).toBeTruthy();
 });
 it("retains explicit publication category while a publish response is uncertain", async () => {
   const posts: { key: string | null; body: unknown }[] = [];
@@ -331,10 +391,10 @@ it("retains an accepted announcement command through attempted audience changes"
   expect(
     (screen.getByLabelText("Audience") as HTMLSelectElement).disabled,
   ).toBe(true);
-  fireEvent.change(screen.getByLabelText("Audience"), {
+  fireEvent.change(screen.getByLabelText("Audience type"), {
     target: { value: "course" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Load audience drafts" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh audiences" }));
   release!();
   const retry = await screen.findByRole("button", {
     name: "Retry original request",
@@ -342,7 +402,7 @@ it("retains an accepted announcement command through attempted audience changes"
   expect(
     (
       screen.getByRole("button", {
-        name: "Load audience drafts",
+        name: "Refresh audiences",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
@@ -355,14 +415,109 @@ it("retains an accepted announcement command through attempted audience changes"
       (screen.getByLabelText("Audience") as HTMLSelectElement).disabled,
     ).toBe(false),
   );
-  fireEvent.change(screen.getByLabelText("Audience"), {
+  fireEvent.change(screen.getByLabelText("Audience type"), {
     target: { value: "batch" },
   });
-  fireEvent.change(screen.getByLabelText("Batch reference"), {
-    target: { value: batch },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Load audience drafts" }));
   expect(
-    await screen.findByText(`Selected audience: batch (${batch})`),
+    await screen.findByText("Selected audience: Batch audience"),
   ).toBeTruthy();
+});
+
+it("hides stale authoring choices after a scope refresh denies access", async () => {
+  let denied = false;
+  const h = await setup(
+    "super_admin",
+    async (path) => {
+      if (path.startsWith("/v1/staff/announcement-scopes")) {
+        if (denied)
+          throw new ApiError("forbidden", 403);
+        return {
+          items: [
+            { scope: { kind: "platform", id: "" }, label: "Current audience" },
+          ],
+          next_cursor: null,
+        };
+      }
+      return { items: [], next_cursor: null };
+    },
+    true,
+  );
+  render(
+    <SessionProvider controller={h.controller}>
+      <AnnouncementWorkspace space="staff" client={h.announcements} />
+    </SessionProvider>,
+  );
+  await screen.findByRole("button", { name: "Save draft" });
+  denied = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh audiences" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("option", { name: "Current audience" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+});
+
+it("shows an empty current audience list without a manual-reference fallback", async () => {
+  const h = await setup(
+    "admin",
+    async () => ({ items: [], next_cursor: null }),
+    true,
+  );
+  render(
+    <SessionProvider controller={h.controller}>
+      <AnnouncementWorkspace space="staff" client={h.announcements} />
+    </SessionProvider>,
+  );
+  expect(
+    await screen.findByText("No authorized audiences on this page."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+  expect(screen.queryByLabelText("Batch reference")).toBeNull();
+});
+
+it("pages current audiences and distinguishes unavailable choices from empty", async () => {
+  let unavailable = false;
+  const h = await setup(
+    "admin",
+    async (path) => {
+      if (path.startsWith("/v1/staff/announcement-scopes")) {
+        if (unavailable)
+        throw new ApiError("unavailable", 503);
+        const params = new URL(path, "http://local.test").searchParams;
+        if (params.get("kind") !== "batch")
+          return { items: [], next_cursor: null };
+        const second = params.get("cursor") === batch;
+        return {
+          items: [
+            {
+              scope: { kind: "batch", id: second ? id : batch },
+              label: second ? "Second audience" : "First audience",
+            },
+          ],
+          next_cursor: second ? null : batch,
+        };
+      }
+      return { items: [], next_cursor: null };
+    },
+    true,
+  );
+  render(
+    <SessionProvider controller={h.controller}>
+      <AnnouncementWorkspace space="staff" client={h.announcements} />
+    </SessionProvider>,
+  );
+  fireEvent.change(await screen.findByLabelText("Audience type"), {
+    target: { value: "batch" },
+  });
+  await screen.findByText("Selected audience: First audience");
+  fireEvent.click(screen.getByRole("button", { name: "Next audiences" }));
+  await screen.findByText("Selected audience: Second audience");
+  expect(screen.queryByRole("option", { name: "First audience" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "First audiences" }));
+  await screen.findByText("Selected audience: First audience");
+  unavailable = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh audiences" }));
+  await screen.findByRole("alert");
+  expect(
+    screen.queryByText("No authorized audiences on this page."),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
 });

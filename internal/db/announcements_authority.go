@@ -50,11 +50,15 @@ func (s *AnnouncementStore) author(ctx context.Context, tx pgx.Tx, session ident
 	rows, err := tx.Query(ctx, `SELECT g.id,g.granted_by,g.action,g.resource_type,coalesce(g.resource_id::text,''),g.starts_at,g.expires_at,g.revoked_at,o.result_body
  FROM app.permission_grants g JOIN app.security_operations o ON o.id=g.id AND o.state='confirmed' AND o.kind='grant'
  JOIN app.accounts a ON a.id=g.granted_by AND a.role='super_admin' AND NOT a.blocked AND a.security_pending IS NULL
- WHERE g.account_id=$1 AND g.action='announcement.publish' ORDER BY g.id`, a.ID)
+ WHERE g.account_id=$1 AND g.action='announcement.publish' ORDER BY g.id LIMIT 1001`, a.ID)
 	if err != nil {
 		return a, err
 	}
 	for rows.Next() {
+		if len(principal.Grants) >= 1000 {
+			rows.Close()
+			return a, announcements.ErrUnavailable
+		}
 		var g grantEvidence
 		var revoked *time.Time
 		var raw []byte
