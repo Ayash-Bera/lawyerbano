@@ -114,7 +114,18 @@ function usePreferenceCommand() { return useAccountCommand(preferenceChannel); }
 function Preferences({ client }: { client: NotificationClient }) {
   const { controller, identity, current } = useProductIdentity();
   const command = usePreferenceCommand();
-  const q = useQuery({ queryKey: ["notification-preferences", identity], queryFn: () => controller.request(() => client.preferences(), current) });
+  const settled = command.status === "succeeded" || command.status === "rejected";
+  const [read, setRead] = useState({ key: command.key ?? null, settled });
+  const key = command.key ?? read.key;
+  if ((command.key || settled) && (key !== read.key || settled !== read.settled)) {
+    setRead({ key, settled });
+  }
+  // Settlement must not reuse an initial read that began before the write completed.
+  // Clearing private command data must also preserve the current read or denial.
+  const q = useQuery({
+    queryKey: ["notification-preferences", identity, read.key, read.settled],
+    queryFn: () => controller.request(() => client.preferences(), current),
+  });
   const { clearAuthority } = command;
   useEffect(() => {
     if (q.error instanceof ApiError && [401, 403, 404].includes(q.error.status)) clearAuthority(preferenceResource);

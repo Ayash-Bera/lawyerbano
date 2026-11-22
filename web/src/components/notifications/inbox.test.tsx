@@ -9,6 +9,7 @@ import { SessionProvider } from "../session-provider";
 import { NotificationInbox, NotificationPreferences } from "./inbox";
 import { jsonReply, sessionFixture } from "../../../tests/session-fixture";
 import { z } from "zod";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 const id="11111111-1111-4111-8111-111111111111";
 const item={id,category:"operational",title:"Purchase confirmed",resource:{kind:"order",id},created_at:"2026-01-01T00:00:00Z",read_at:null};
@@ -19,6 +20,90 @@ async function setup(handle:(path:string,init?:RequestInit)=>Promise<unknown>){
   return {controller,client};
 }
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers()});
+
+async function pendingRemountPreferences() {
+  const reads: { resolve: (value: unknown) => void; reject: (error: unknown) => void }[] = [];
+  const writes: { body: unknown; key: string | null }[] = [];
+  let settle!: { resolve: (value: unknown) => void; reject: (error: unknown) => void };
+  let holdReads = false;
+  let queries!: QueryClient;
+  function QueryProbe() { queries = useQueryClient(); return null; }
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") {
+      writes.push({ body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("Idempotency-Key") });
+      return new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    }
+    if (holdReads) return new Promise((resolve, reject) => { reads.push({ resolve, reject }); });
+    return { revision: 1, promotions_in_app: false, push_available: false };
+  });
+  const page = (show: boolean) => <SessionProvider controller={h.controller}><QueryProbe />{show && <NotificationPreferences client={h.client} />}</SessionProvider>;
+  const view = render(page(true));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(writes).toHaveLength(1));
+  view.rerender(page(false));
+  await waitFor(() => expect(queries.getQueryCache().findAll({ queryKey: ["notification-preferences"] })).toHaveLength(0));
+  holdReads = true;
+  view.rerender(page(true));
+  await waitFor(() => expect(reads).toHaveLength(1));
+  return { ...h, reads, writes, settle };
+}
+
+it.each(["success", "conflict"])("requires a post-settlement read when the remount initial GET remains pending through %s", async (outcome) => {
+  const h = await pendingRemountPreferences();
+  await act(async () => {
+    if (outcome === "success") h.settle.resolve({ revision: 2, promotions_in_app: true, push_available: false });
+    else h.settle.reject(new ApiError("resource_conflict", 409));
+  });
+  await waitFor(() => expect(h.reads).toHaveLength(2));
+  await act(async () => { h.reads[0].resolve({ revision: 1, promotions_in_app: true, push_available: false }); });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save preferences" })).toBeNull();
+  await act(async () => { h.reads[1].resolve({ revision: 9, promotions_in_app: false, push_available: false }); });
+  expect(await screen.findByRole("checkbox")).not.toBeChecked();
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(h.writes).toHaveLength(2));
+  expect(h.writes[1].body).toEqual({ promotions_in_app: true, expected_revision: 9 });
+  expect(h.writes[1].key).not.toBe(h.writes[0].key);
+});
+
+it.each(["success", "conflict"])("keeps a post-%s authority denial visible after the pre-settlement GET resolves late", async (outcome) => {
+  const h = await pendingRemountPreferences();
+  await act(async () => {
+    if (outcome === "success") h.settle.resolve({ revision: 2, promotions_in_app: true, push_available: false });
+    else h.settle.reject(new ApiError("resource_conflict", 409));
+  });
+  await waitFor(() => expect(h.reads).toHaveLength(2));
+  await act(async () => { h.reads[1].reject(new ApiError("resource_forbidden", 403)); });
+  expect(await screen.findByRole("alert")).toHaveTextContent("no longer available");
+  await act(async () => { h.reads[0].resolve({ revision: 1, promotions_in_app: true, push_available: false }); });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("no longer available");
+});
+
+it.each(["account", "role", "revision", "logout"])("fences both preference read generations after %s changes", async (change) => {
+  const h = await pendingRemountPreferences();
+  await act(async () => { h.settle.resolve({ revision: 2, promotions_in_app: true, push_available: false }); });
+  await waitFor(() => expect(h.reads).toHaveLength(2));
+  const next = sessionFixture(change === "role" ? "admin" : "student");
+  if (change === "account") next.account.id = "another-account";
+  if (change === "revision") next.account.revision++;
+  vi.stubGlobal("fetch", async () => jsonReply(next));
+  await act(async () => {
+    if (change === "logout") h.controller.forget();
+    await h.controller.bootstrap();
+  });
+  await waitFor(() => expect(h.reads).toHaveLength(3));
+  await act(async () => {
+    h.reads[0].resolve({ revision: 1, promotions_in_app: true, push_available: false });
+    h.reads[1].resolve({ revision: 9, promotions_in_app: true, push_available: false });
+  });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  await act(async () => { h.reads[2].resolve({ revision: 12, promotions_in_app: false, push_available: false }); });
+  expect(await screen.findByRole("checkbox")).not.toBeChecked();
+  expect(screen.queryByText(/Keep this tab open/)).toBeNull();
+});
 it("shows actual empty and unavailable states separately",async()=>{
   const h=await setup(async()=>({items:[],next_cursor:null}));
   const view=render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client}/></SessionProvider>);
