@@ -84,12 +84,19 @@ type SecuritySnapshot struct {
 }
 
 type Transaction struct {
-	StateHash   Digest
-	BrowserHash Digest
-	Nonce       string
-	Verifier    string
-	ReturnPath  string
-	ExpiresAt   time.Time
+	StateHash        Digest
+	BrowserHash      Digest
+	Nonce            string
+	Verifier         string
+	ReturnPath       string
+	ExpiresAt        time.Time
+	Reauthentication *ReauthenticationBinding
+}
+
+type ReauthenticationBinding struct {
+	SessionID  string
+	Generation uint64
+	Key        Key
 }
 
 type Account struct {
@@ -119,6 +126,8 @@ type LoginSession struct {
 	Profile          Profile
 	Session          Session
 	SecurityRevision uint64
+	AccessIssuedAt   time.Time
+	Reauthentication *ReauthenticationBinding
 }
 
 type Rotation struct {
@@ -128,6 +137,7 @@ type Rotation struct {
 
 type SessionTokens struct {
 	AccessHash        Digest
+	AccessIssuedAt    time.Time
 	AccessExpiresAt   time.Time
 	RefreshCiphertext []byte
 	CSRFToken         string

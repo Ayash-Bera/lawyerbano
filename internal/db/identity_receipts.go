@@ -1,7 +1,6 @@
 package db
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -25,18 +24,27 @@ func (s *IdentityStore) ReconcileApplied(ctx context.Context) error {
 		if err := tx.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton").Scan(&epoch); err != nil {
 			return nil, err
 		}
-		rows, err := tx.Query(ctx, "SELECT id,kind,intent_body,result_body FROM app.security_operations WHERE state='applied' ORDER BY created_at LIMIT 20")
+		rows, err := tx.Query(ctx, "SELECT "+boundedSecurityColumns+" FROM app.security_operations WHERE state='applied' ORDER BY created_at LIMIT 20")
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		list := []operation{}
 		for rows.Next() {
-			var o operation
-			if err := rows.Scan(&o.ID, &o.Kind, &o.Intent, &o.Result); err != nil {
+			o, err := scanSecurityOriginal(rows)
+			if err != nil {
 				return nil, err
 			}
-			o.Epoch = epoch
+			if o.Epoch != epoch {
+				return nil, identity.ErrRecoveryUnavailable
+			}
+			bound, err := securityOriginalCallerRequired(o)
+			if err != nil {
+				return nil, err
+			}
+			if bound {
+				continue
+			}
 			list = append(list, o)
 		}
 		return list, rows.Err()
@@ -62,19 +70,20 @@ func (s *IdentityStore) ReconcileApplied(ctx context.Context) error {
 			if err := s.lockGuard(ctx, tx); err != nil {
 				return err
 			}
-			var epoch int64
-			if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
+			epoch, err := securityEpochAt(ctx, tx)
+			if err != nil {
 				return err
 			}
 			if epoch != o.Epoch {
 				return identity.ErrRecoveryUnavailable
 			}
-			var stored []byte
-			var state string
-			if err := tx.QueryRow(ctx, "SELECT state,result_body FROM app.security_operations WHERE id=$1 FOR UPDATE", o.ID).Scan(&state, &stored); err != nil {
+			current, err := scanSecurityOriginal(tx.QueryRow(ctx, "SELECT "+boundedSecurityColumns+" FROM app.security_operations WHERE id=$1 FOR UPDATE", o.ID))
+			if err != nil {
 				return err
 			}
-			if (state != "applied" && state != "confirmed") || !bytes.Equal(stored, o.Result) {
+			expected := o
+			expected.State = current.State
+			if (current.State != "applied" && current.State != "confirmed") || !sameRecoveryHistory(current, expected) {
 				return identity.ErrRecoveryUnavailable
 			}
 			if _, err := tx.Exec(ctx, "UPDATE app.security_operations SET state='confirmed',confirmed_at=now() WHERE id=$1 AND state='applied' AND result_body=$2", o.ID, o.Result); err != nil {
@@ -83,7 +92,7 @@ func (s *IdentityStore) ReconcileApplied(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, "UPDATE app.accounts SET security_pending=NULL WHERE security_pending=$1 AND EXISTS(SELECT 1 FROM app.security_operations WHERE id=$1 AND state='confirmed')", o.ID); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, "UPDATE app.identity_sessions SET security_pending=NULL WHERE security_pending=$1 AND EXISTS(SELECT 1 FROM app.security_operations WHERE id=$1 AND state='confirmed')", o.ID)
+			_, err = tx.Exec(ctx, "UPDATE app.identity_sessions SET security_pending=NULL WHERE security_pending=$1 AND EXISTS(SELECT 1 FROM app.security_operations WHERE id=$1 AND state='confirmed')", o.ID)
 			return err
 		}); err != nil {
 			return err
@@ -92,16 +101,33 @@ func (s *IdentityStore) ReconcileApplied(ctx context.Context) error {
 	return nil
 }
 
+func securityOriginalCallerRequired(o operation) (bool, error) {
+	if o.Kind == "password_changed" {
+		return true, nil
+	}
+	if o.Kind != "session_create" {
+		return false, nil
+	}
+	var envelope struct {
+		Request map[string]json.RawMessage `json:"request"`
+	}
+	if json.Unmarshal(o.Intent, &envelope) != nil || envelope.Request == nil {
+		return false, identity.ErrRecoveryUnavailable
+	}
+	_, bound := envelope.Request["reauthentication"]
+	return bound, nil
+}
+
 func (s *IdentityStore) abortAbandoned(ctx context.Context) error {
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.lockGuard(ctx, tx); err != nil {
 			return err
 		}
-		var epoch int64
-		if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
+		epoch, err := securityEpochAt(ctx, tx)
+		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, "SELECT id,intent_body FROM app.security_operations WHERE state='prepared' AND created_at<clock_timestamp()-interval '2 minutes' ORDER BY created_at LIMIT 20 FOR UPDATE")
+		rows, err := tx.Query(ctx, "SELECT id,intent_body FROM app.security_operations WHERE state='prepared' AND kind<>'password_changed' AND created_at<clock_timestamp()-interval '2 minutes' ORDER BY created_at LIMIT 20 FOR UPDATE")
 		if err != nil {
 			return err
 		}

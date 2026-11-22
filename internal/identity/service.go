@@ -40,6 +40,18 @@ func NewService(config Config, provider Provider, repository Repository, cipher 
 }
 
 func (s *Service) Begin(ctx context.Context, returnPath string) (LoginStart, error) {
+	return s.begin(ctx, returnPath, nil)
+}
+
+func (s *Service) begin(ctx context.Context, returnPath string, binding *ReauthenticationBinding) (LoginStart, error) {
+	if binding != nil {
+		id, err := uuid.Parse(binding.SessionID)
+		if err != nil || id == uuid.Nil || id.String() != binding.SessionID || binding.Generation == 0 || binding.Key.Issuer != s.config.Issuer || binding.Key.Subject == "" || len(binding.Key.Subject) > 255 {
+			return LoginStart{}, ErrTransaction
+		}
+		original := *binding
+		binding = &original
+	}
 	if returnPath == "" {
 		returnPath = "/account"
 	}
@@ -53,7 +65,7 @@ func (s *Service) Begin(ctx context.Context, returnPath string) (LoginStart, err
 		return LoginStart{}, fmt.Errorf("create authorization URL: %w", err)
 	}
 	expires := s.now().Add(TransactionTTL)
-	tx := Transaction{StateHash: sha256.Sum256([]byte(authorization.State)), BrowserHash: sha256.Sum256([]byte(browser)), Nonce: authorization.Nonce, Verifier: authorization.Verifier, ReturnPath: returnPath, ExpiresAt: expires}
+	tx := Transaction{StateHash: sha256.Sum256([]byte(authorization.State)), BrowserHash: sha256.Sum256([]byte(browser)), Nonce: authorization.Nonce, Verifier: authorization.Verifier, ReturnPath: returnPath, ExpiresAt: expires, Reauthentication: binding}
 	if err = s.repository.PutTransaction(ctx, tx); err != nil {
 		return LoginStart{}, fmt.Errorf("persist login transaction: %w", err)
 	}
@@ -80,6 +92,9 @@ func (s *Service) Complete(ctx context.Context, state, browserToken, code, provi
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.Profile.Key != tokens.Claims.Key {
 		return LoginResult{}, ErrInvalidToken
 	}
+	if tx.Reauthentication != nil && tokens.Claims.Key != tx.Reauthentication.Key {
+		return LoginResult{}, ErrTransaction
+	}
 	tokens.Profile.Email = strings.ToLower(strings.TrimSpace(tokens.Profile.Email))
 	email, emailErr := mail.ParseAddress(tokens.Profile.Email)
 	if emailErr != nil || email.Address != tokens.Profile.Email {
@@ -98,7 +113,7 @@ func (s *Service) Complete(ctx context.Context, state, browserToken, code, provi
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("protect login credential: %w", err)
 	}
-	saved, err := s.repository.CreateSession(ctx, LoginSession{Profile: tokens.Profile, Session: session, SecurityRevision: security.Revision})
+	saved, err := s.repository.CreateSession(ctx, LoginSession{Profile: tokens.Profile, Session: session, SecurityRevision: security.Revision, AccessIssuedAt: tokens.Claims.IssuedAt, Reauthentication: tx.Reauthentication})
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("activate login session: %w", err)
 	}
@@ -215,7 +230,7 @@ func (s *Service) Refresh(ctx context.Context, rawJWT string, proof Proof) (resu
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("protect rotated credential: %w", err)
 	}
-	saved, err := s.repository.FinishRotation(ctx, claim, SessionTokens{AccessHash: hash, AccessExpiresAt: tokens.Claims.ExpiresAt, RefreshCiphertext: ciphertext, CSRFToken: oauth2.GenerateVerifier(), Now: s.now()})
+	saved, err := s.repository.FinishRotation(ctx, claim, SessionTokens{AccessHash: hash, AccessIssuedAt: tokens.Claims.IssuedAt, AccessExpiresAt: tokens.Claims.ExpiresAt, RefreshCiphertext: ciphertext, CSRFToken: oauth2.GenerateVerifier(), Now: s.now()})
 	if err != nil {
 		return LoginResult{}, fmt.Errorf("commit session rotation: %w", err)
 	}

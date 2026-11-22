@@ -30,15 +30,22 @@ func liveSession(s identity.Session, now time.Time) bool {
 func currentSecurity(ctx context.Context, tx pgx.Tx, session identity.Session) error {
 	var exists, blocked bool
 	var reset string
-	var checked *time.Time
-	if err := tx.QueryRow(ctx, "SELECT exists_at_provider,blocked,password_reset,checked_at FROM app.identity_security WHERE issuer=$1 AND subject=$2", session.Key.Issuer, session.Key.Subject).Scan(&exists, &blocked, &reset, &checked); err != nil {
+	var checked, floor *time.Time
+	if err := tx.QueryRow(ctx, "SELECT exists_at_provider,blocked,password_reset,checked_at,password_reset_floor_at FROM app.identity_security WHERE issuer=$1 AND subject=$2", session.Key.Issuer, session.Key.Subject).Scan(&exists, &blocked, &reset, &checked, &floor); err != nil {
 		return errors.Join(identity.ErrSecurityUnavailable, err)
 	}
 	now := time.Now()
+	verifiedFloor, err := passwordFloorProjectionAt(ctx, tx, session.Key)
+	if err != nil {
+		return err
+	}
+	if (floor == nil) != (verifiedFloor == nil) || floor != nil && !floor.Equal(*verifiedFloor) {
+		return identity.ErrRecoveryUnavailable
+	}
 	if checked == nil || checked.After(now) || now.Sub(*checked) >= identity.SecurityFreshness {
 		return identity.ErrSecurityUnavailable
 	}
-	if !exists || blocked || reset != session.PasswordResetBaseline {
+	if !exists || blocked || reset != session.PasswordResetBaseline || !passwordFloorAllows(reset, floor) {
 		return identity.ErrUnauthenticated
 	}
 	return nil
@@ -76,21 +83,29 @@ func (s *IdentityStore) SessionByToken(ctx context.Context, hash identity.Digest
 }
 func (s *IdentityStore) CreateSession(ctx context.Context, in identity.LoginSession) (identity.Session, error) {
 	email := strings.ToLower(strings.TrimSpace(in.Profile.Email))
-	if email == "" || in.Profile.Key != in.Session.Key || in.Session.Generation != 1 || in.Session.RefreshCiphertext == nil {
+	if email == "" || in.Profile.Key != in.Session.Key || in.Session.Generation != 1 || in.Session.RefreshCiphertext == nil || !passwordIssuedAfterFloor(in.AccessIssuedAt, nil) {
 		return identity.Session{}, identity.ErrForbidden
 	}
 	payload := map[string]any{"issuer": in.Profile.Key.Issuer, "subject": in.Profile.Key.Subject, "email": email, "email_verified": in.Profile.EmailVerified, "session_id": in.Session.ID, "security_revision": in.SecurityRevision, "access_hash": fmt.Sprintf("%x", in.Session.AccessHash), "credential_sha256": fmt.Sprintf("%x", sha256.Sum256(in.Session.RefreshCiphertext)), "absolute_expires_at": in.Session.AbsoluteExpiresAt}
-	_, err := s.critical(ctx, in.Session.ID, "session_create", "", "", payload, func(ctx context.Context, tx pgx.Tx) (operationResult, error) {
-		var blocked, exists bool
-		var epoch string
-		var revision uint64
-		var checked *time.Time
-		if err := tx.QueryRow(ctx, `SELECT exists_at_provider,blocked,password_reset,revision,checked_at FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE`, in.Profile.Key.Issuer, in.Profile.Key.Subject).Scan(&exists, &blocked, &epoch, &revision, &checked); err != nil {
-			return operationResult{}, err
+	if !in.AccessIssuedAt.IsZero() {
+		payload["access_issued_at"] = in.AccessIssuedAt
+	}
+	if in.Reauthentication != nil {
+		binding := *in.Reauthentication
+		in.Reauthentication = &binding
+		if !validReauthentication(&binding) || binding.Key != in.Profile.Key {
+			return identity.Session{}, identity.ErrTransaction
 		}
-		if !exists || blocked || revision != in.SecurityRevision || epoch != in.Session.PasswordResetBaseline || checked == nil || checked.After(time.Now()) || time.Since(*checked) >= identity.SecurityFreshness {
-			return operationResult{}, identity.ErrForbidden
+		payload["reauthentication"] = binding
+	}
+	authorize := func(ctx context.Context, tx pgx.Tx) error {
+		if in.Reauthentication != nil {
+			_, err := reauthenticationForOperationAt(ctx, tx, in.Reauthentication, in.Session.ID)
+			return err
 		}
+		return nil
+	}
+	_, err := s.criticalWithAuthority(ctx, in.Session.ID, "session_create", "", "", payload, func(ctx context.Context, tx pgx.Tx) (operationResult, error) {
 		var accountID string
 		var disabled bool
 		var pending *string
@@ -105,6 +120,16 @@ func (s *IdentityStore) CreateSession(ctx context.Context, in identity.LoginSess
 			if disabled || pending != nil {
 				return operationResult{}, identity.ErrForbidden
 			}
+		}
+		var blocked, exists bool
+		var epoch string
+		var revision uint64
+		var checked, floor *time.Time
+		if err := tx.QueryRow(ctx, `SELECT exists_at_provider,blocked,password_reset,revision,checked_at,password_reset_floor_at FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE`, in.Profile.Key.Issuer, in.Profile.Key.Subject).Scan(&exists, &blocked, &epoch, &revision, &checked, &floor); err != nil {
+			return operationResult{}, err
+		}
+		if !exists || blocked || revision != in.SecurityRevision || epoch != in.Session.PasswordResetBaseline || checked == nil || checked.After(time.Now()) || time.Since(*checked) >= identity.SecurityFreshness || !passwordFloorAllows(epoch, floor) || !passwordIssuedAfterFloor(in.AccessIssuedAt, floor) {
+			return operationResult{}, identity.ErrForbidden
 		}
 		var conflict bool
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.accounts WHERE lower(email)=$1 AND id<>coalesce(nullif($2,'')::uuid,'00000000-0000-0000-0000-000000000000'::uuid))", email, accountID).Scan(&conflict); err != nil {
@@ -139,14 +164,11 @@ func (s *IdentityStore) CreateSession(ctx context.Context, in identity.LoginSess
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO app.identity_sessions(id,account_id,generation,access_hash,refresh_ciphertext,csrf_token,access_expires_at,absolute_expires_at,idle_expires_at,password_reset_baseline,security_pending) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, v.ID, accountID, v.Generation, v.AccessHash[:], v.RefreshCiphertext, v.CSRFToken, v.AccessExpiresAt, v.AbsoluteExpiresAt, v.IdleExpiresAt, v.PasswordResetBaseline, in.Session.ID)
 		return operationResult{AccountID: accountID, SessionID: v.ID, Generation: 1}, err
-	})
+	}, authorize)
 	if err != nil {
 		return identity.Session{}, err
 	}
-	if err := s.CheckHistory(ctx); err != nil {
-		return identity.Session{}, err
-	}
-	return s.session(ctx, in.Session.ID)
+	return s.sessionWithReauthenticationProof(ctx, in.Session.ID, in.AccessIssuedAt, in.Reauthentication)
 }
 func (s *IdentityStore) TouchSession(ctx context.Context, id string, generation uint64, now time.Time) (identity.Session, error) {
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (identity.Session, error) {
@@ -220,8 +242,15 @@ func (s *IdentityStore) BeginRotation(ctx context.Context, id string, generation
 	return identity.Rotation{ID: opID, Session: current}, nil
 }
 func (s *IdentityStore) FinishRotation(ctx context.Context, r identity.Rotation, t identity.SessionTokens) (identity.Session, error) {
+	if !passwordIssuedAfterFloor(t.AccessIssuedAt, nil) {
+		return identity.Session{}, identity.ErrUnauthenticated
+	}
 	opID := uuid.NewSHA1(uuid.NameSpaceOID, []byte(r.ID+"finish")).String()
-	_, err := s.critical(ctx, opID, "rotation_finish", "", r.Session.Account.ID, map[string]any{"rotation_id": r.ID, "session_id": r.Session.ID, "generation": r.Session.Generation + 1, "access_hash": fmt.Sprintf("%x", t.AccessHash), "credential_sha256": fmt.Sprintf("%x", sha256.Sum256(t.RefreshCiphertext))}, func(ctx context.Context, tx pgx.Tx) (operationResult, error) {
+	payload := map[string]any{"rotation_id": r.ID, "session_id": r.Session.ID, "generation": r.Session.Generation + 1, "access_hash": fmt.Sprintf("%x", t.AccessHash), "credential_sha256": fmt.Sprintf("%x", sha256.Sum256(t.RefreshCiphertext))}
+	if !t.AccessIssuedAt.IsZero() {
+		payload["access_issued_at"] = t.AccessIssuedAt
+	}
+	_, err := s.critical(ctx, opID, "rotation_finish", "", r.Session.Account.ID, payload, func(ctx context.Context, tx pgx.Tx) (operationResult, error) {
 		v, p, err := scanSession(tx.QueryRow(ctx, sessionSelect+" WHERE s.id=$1 FOR UPDATE OF s", r.Session.ID))
 		if err != nil {
 			return operationResult{}, err
@@ -236,6 +265,13 @@ func (s *IdentityStore) FinishRotation(ctx context.Context, r identity.Rotation,
 		if err := currentSecurity(ctx, tx, v); err != nil {
 			return operationResult{}, err
 		}
+		var floor *time.Time
+		if err := tx.QueryRow(ctx, "SELECT password_reset_floor_at FROM app.identity_security WHERE issuer=$1 AND subject=$2", v.Key.Issuer, v.Key.Subject).Scan(&floor); err != nil {
+			return operationResult{}, err
+		}
+		if !passwordIssuedAfterFloor(t.AccessIssuedAt, floor) {
+			return operationResult{}, identity.ErrUnauthenticated
+		}
 		if _, err := tx.Exec(ctx, "INSERT INTO app.retired_session_tokens(token_hash,expires_at) VALUES($1,$2) ON CONFLICT DO NOTHING", v.AccessHash[:], v.AbsoluteExpiresAt); err != nil {
 			return operationResult{}, err
 		}
@@ -246,10 +282,7 @@ func (s *IdentityStore) FinishRotation(ctx context.Context, r identity.Rotation,
 	if err != nil {
 		return identity.Session{}, err
 	}
-	if err := s.CheckHistory(ctx); err != nil {
-		return identity.Session{}, err
-	}
-	return s.session(ctx, r.Session.ID)
+	return s.sessionWithProof(ctx, r.Session.ID, t.AccessIssuedAt)
 }
 func (s *IdentityStore) AbortRotation(ctx context.Context, r identity.Rotation) error {
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {

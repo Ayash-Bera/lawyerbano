@@ -17,18 +17,27 @@ func (s *IdentityStore) EnsureSecurity(ctx context.Context, key identity.Key, no
 	leaseID := uuid.NewString()
 	claimed := false
 	snapshot, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (identity.SecuritySnapshot, error) {
+		if err := s.lockGuard(ctx, tx); err != nil {
+			return identity.SecuritySnapshot{}, err
+		}
+		if _, err := securityEpochAt(ctx, tx); err != nil {
+			return identity.SecuritySnapshot{}, err
+		}
 		if _, err := tx.Exec(ctx, "INSERT INTO app.identity_security(issuer,subject) VALUES($1,$2) ON CONFLICT DO NOTHING", key.Issuer, key.Subject); err != nil {
 			return identity.SecuritySnapshot{}, err
 		}
 		var v identity.SecuritySnapshot
-		var checked, until *time.Time
+		var checked, until, floor *time.Time
 		var lease *string
-		if err := tx.QueryRow(ctx, `SELECT exists_at_provider,blocked,password_reset,checked_at,revision,lease_id,lease_until FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE`, key.Issuer, key.Subject).Scan(&v.Exists, &v.Blocked, &v.PasswordReset, &checked, &v.Revision, &lease, &until); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT exists_at_provider,blocked,password_reset,checked_at,revision,lease_id,lease_until,password_reset_floor_at FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE`, key.Issuer, key.Subject).Scan(&v.Exists, &v.Blocked, &v.PasswordReset, &checked, &v.Revision, &lease, &until, &floor); err != nil {
+			return v, err
+		}
+		if _, err := passwordFloorProjectionAt(ctx, tx, key); err != nil {
 			return v, err
 		}
 		if checked != nil {
 			v.CheckedAt = *checked
-			if !now.Before(*checked) && now.Sub(*checked) < maxAge {
+			if !now.Before(*checked) && now.Sub(*checked) < maxAge && passwordFloorAllows(v.PasswordReset, floor) {
 				return v, nil
 			}
 		}
@@ -65,12 +74,15 @@ func (s *IdentityStore) EnsureSecurity(ctx context.Context, key identity.Key, no
 		}
 		var currentRevision uint64
 		var lease *string
-		var until *time.Time
-		if err := tx.QueryRow(ctx, "SELECT revision,lease_id,lease_until FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE", key.Issuer, key.Subject).Scan(&currentRevision, &lease, &until); err != nil {
+		var until, floor *time.Time
+		if err := tx.QueryRow(ctx, "SELECT revision,lease_id,lease_until,password_reset_floor_at FROM app.identity_security WHERE issuer=$1 AND subject=$2 FOR UPDATE", key.Issuer, key.Subject).Scan(&currentRevision, &lease, &until, &floor); err != nil {
 			return operationResult{}, err
 		}
 		if currentRevision != snapshot.Revision || lease == nil || *lease != leaseID || until == nil || !time.Now().Before(*until) {
 			return operationResult{}, identity.ErrSessionStale
+		}
+		if !passwordFloorAllows(fresh.PasswordReset, floor) {
+			return operationResult{}, identity.ErrSecurityUnavailable
 		}
 		if _, err := tx.Exec(ctx, `UPDATE app.identity_security SET exists_at_provider=$3,blocked=$4,password_reset=$5,checked_at=$6,revision=revision+1,lease_id=NULL,lease_until=NULL WHERE issuer=$1 AND subject=$2`, key.Issuer, key.Subject, fresh.Exists, fresh.Blocked, fresh.PasswordReset, now); err != nil {
 			return operationResult{}, err

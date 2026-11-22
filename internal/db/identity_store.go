@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,15 +28,16 @@ func NewIdentityStore(pool *pgxpool.Pool, journal recovery.EvidenceJournal) *Ide
 }
 
 type operationResult struct {
-	AccountID    string          `json:"account_id,omitempty"`
-	Revision     uint64          `json:"revision,omitempty"`
-	SessionID    string          `json:"session_id,omitempty"`
-	Generation   uint64          `json:"generation,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	Grant        *grantEvidence  `json:"grant,omitempty"`
-	ResourceType string          `json:"resource_type,omitempty"`
-	ResourceID   string          `json:"resource_id,omitempty"`
-	Catalogue    json.RawMessage `json:"catalogue,omitempty"`
+	AccountID     string                 `json:"account_id,omitempty"`
+	Revision      uint64                 `json:"revision,omitempty"`
+	SessionID     string                 `json:"session_id,omitempty"`
+	Generation    uint64                 `json:"generation,omitempty"`
+	Error         string                 `json:"error,omitempty"`
+	Grant         *grantEvidence         `json:"grant,omitempty"`
+	ResourceType  string                 `json:"resource_type,omitempty"`
+	ResourceID    string                 `json:"resource_id,omitempty"`
+	Catalogue     json.RawMessage        `json:"catalogue,omitempty"`
+	PasswordFloor *passwordFloorEvidence `json:"password_floor,omitempty"`
 }
 type grantEvidence struct {
 	ID        string     `json:"id"`
@@ -51,7 +51,7 @@ type grantEvidence struct {
 }
 type operation struct {
 	ID, Kind, ActorID, TargetID, State string
-	Intent, Result                     []byte
+	Intent, Result, Hash               []byte
 	Epoch                              int64
 }
 
@@ -136,6 +136,10 @@ func codeError(code string) error {
 
 // All external receipt writes occur between short transactions, never under row locks.
 func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target string, payload any, apply func(context.Context, pgx.Tx) (operationResult, error)) (operationResult, error) {
+	return s.criticalWithAuthority(ctx, id, kind, actor, target, payload, apply, nil)
+}
+
+func (s *IdentityStore) criticalWithAuthority(ctx context.Context, id, kind, actor, target string, payload any, apply func(context.Context, pgx.Tx) (operationResult, error), authorize func(context.Context, pgx.Tx) error) (operationResult, error) {
 	if s.journal == nil {
 		return operationResult{}, identity.ErrRecoveryUnavailable
 	}
@@ -146,34 +150,61 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 	if err != nil {
 		return operationResult{}, fmt.Errorf("encode security intent: %w", err)
 	}
+	if len(body) > 128<<10 {
+		return operationResult{}, ErrOperation
+	}
 	digest := sha256.Sum256(append([]byte(kind+"|"+actor+"|"+target+"|"), body...))
+	var proof securityProof
+	if authorize != nil {
+		proof, err = s.prepareSecurityProof(ctx, id)
+		if err != nil {
+			return operationResult{}, err
+		}
+	}
 	op, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (operation, error) {
 		if err := s.lockGuard(ctx, tx); err != nil {
 			return operation{}, err
 		}
-		var epoch int64
-		if err := tx.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton").Scan(&epoch); err != nil {
+		epoch, err := securityEpochAt(ctx, tx)
+		if err != nil {
 			return operation{}, err
 		}
-		intent, err := json.Marshal(map[string]any{"operation_id": id, "kind": kind, "actor_id": actor, "target_id": target, "epoch": epoch, "request_sha256": hex.EncodeToString(digest[:]), "request": json.RawMessage(body)})
+		if authorize != nil {
+			if err := checkSecurityProofCurrent(ctx, tx, proof); err != nil {
+				return operation{}, err
+			}
+			if err := authorize(ctx, tx); err != nil {
+				return operation{}, err
+			}
+		}
+		var present bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.security_operations WHERE id=$1)", id).Scan(&present); err != nil {
+			return operation{}, err
+		}
+		if !present {
+			var count int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM (SELECT id FROM app.security_operations LIMIT 501) bounded").Scan(&count); err != nil {
+				return operation{}, err
+			}
+			if count >= 500 {
+				return operation{}, identity.ErrRecoveryUnavailable
+			}
+		}
+		intent, err := encodeSecurityIntent(id, kind, actor, target, epoch, digest, body)
 		if err != nil {
 			return operation{}, err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO app.security_operations(id,kind,actor_id,target_id,request_hash,intent_body) VALUES($1,$2,nullif($3,'')::uuid,nullif($4,'')::uuid,$5,$6) ON CONFLICT(id) DO NOTHING`, id, kind, actor, target, digest[:], intent); err != nil {
 			return operation{}, err
 		}
-		o := operation{ID: id, Kind: kind, ActorID: actor, TargetID: target, Epoch: epoch}
-		var stored []byte
-		if err := tx.QueryRow(ctx, "SELECT request_hash,intent_body,state,result_body FROM app.security_operations WHERE id=$1 FOR UPDATE", id).Scan(&stored, &o.Intent, &o.State, &o.Result); err != nil {
+		o, err := scanSecurityOriginal(tx.QueryRow(ctx, "SELECT "+boundedSecurityColumns+" FROM app.security_operations WHERE id=$1 FOR UPDATE", id))
+		if err != nil {
 			return o, err
 		}
-		if hex.EncodeToString(stored) != hex.EncodeToString(digest[:]) {
+		if !bytes.Equal(o.Hash, digest[:]) || o.Kind != kind || o.ActorID != actor || o.TargetID != target || !bytes.Equal(o.Intent, intent) {
 			return o, ErrOperation
 		}
-		var header struct {
-			Epoch int64 `json:"epoch"`
-		}
-		if json.Unmarshal(o.Intent, &header) != nil || header.Epoch != epoch {
+		if o.Epoch != epoch {
 			return o, identity.ErrRecoveryUnavailable
 		}
 		return o, nil
@@ -194,25 +225,41 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 	if err := s.journal.Record(ctx, recovery.Evidence{OperationID: id, Stage: "intent", Kind: kind, Body: op.Intent}); err != nil {
 		return operationResult{}, identity.ErrRecoveryUnavailable
 	}
+	if authorize != nil {
+		proof, err = s.advanceSecurityProof(ctx, proof, op)
+		if err != nil {
+			return operationResult{}, err
+		}
+	}
 	if op.State == "prepared" {
 		result, applyErr := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) ([]byte, error) {
 			if err := s.lockGuard(ctx, tx); err != nil {
 				return nil, err
 			}
-			var epoch int64
-			if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
+			epoch, err := securityEpochAt(ctx, tx)
+			if err != nil {
 				return nil, err
 			}
 			if epoch != op.Epoch {
 				return nil, identity.ErrRecoveryUnavailable
 			}
-			var state string
-			var result []byte
-			if err := tx.QueryRow(ctx, "SELECT state,result_body FROM app.security_operations WHERE id=$1 FOR UPDATE", id).Scan(&state, &result); err != nil {
+			if authorize != nil {
+				if err := checkSecurityProofCurrent(ctx, tx, proof); err != nil {
+					return nil, err
+				}
+				if err := authorize(ctx, tx); err != nil {
+					return nil, err
+				}
+			}
+			current, err := scanSecurityOriginal(tx.QueryRow(ctx, "SELECT "+boundedSecurityColumns+" FROM app.security_operations WHERE id=$1 FOR UPDATE", id))
+			if err != nil {
 				return nil, err
 			}
-			if state != "prepared" {
-				return result, nil
+			if !sameSecurityMetadata(current, op) {
+				return nil, identity.ErrRecoveryUnavailable
+			}
+			if current.State != "prepared" {
+				return current.Result, nil
 			}
 			domain, err := tx.Begin(ctx)
 			if err != nil {
@@ -235,9 +282,14 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 			} else if err := domain.Commit(ctx); err != nil {
 				return nil, err
 			}
-			result, err = json.Marshal(r)
+			result, err := json.Marshal(r)
 			if err != nil {
 				return nil, err
+			}
+			candidate := op
+			candidate.Result = result
+			if !boundedSecurityResult(candidate) {
+				return nil, ErrOperation
 			}
 			_, err = tx.Exec(ctx, "UPDATE app.security_operations SET state='applied',result_body=$2 WHERE id=$1", id, result)
 			return result, err
@@ -247,27 +299,43 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 		}
 		op.Result = result
 	}
-	receipt, _ := json.Marshal(map[string]any{"epoch": op.Epoch, "intent_sha256": fmt.Sprintf("%x", sha256.Sum256(op.Intent)), "result": json.RawMessage(op.Result)})
+	op.State = "applied"
+	receipt := securityReceipt(op)
 	if err := s.journal.Record(ctx, recovery.Evidence{OperationID: id, Stage: "applied", Kind: kind, Body: receipt}); err != nil {
 		return operationResult{}, identity.ErrRecoveryUnavailable
+	}
+	if authorize != nil {
+		proof, err = s.advanceSecurityProof(ctx, proof, op)
+		if err != nil {
+			return operationResult{}, err
+		}
 	}
 	if err := withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.lockGuard(ctx, tx); err != nil {
 			return err
 		}
-		var epoch int64
-		if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
+		epoch, err := securityEpochAt(ctx, tx)
+		if err != nil {
 			return err
 		}
 		if epoch != op.Epoch {
 			return identity.ErrRecoveryUnavailable
 		}
-		var persisted []byte
-		var state string
-		if err := tx.QueryRow(ctx, "SELECT state,result_body FROM app.security_operations WHERE id=$1 FOR UPDATE", id).Scan(&state, &persisted); err != nil {
+		if authorize != nil {
+			if err := checkSecurityProofCurrent(ctx, tx, proof); err != nil {
+				return err
+			}
+			if err := authorize(ctx, tx); err != nil {
+				return err
+			}
+		}
+		current, err := scanSecurityOriginal(tx.QueryRow(ctx, "SELECT "+boundedSecurityColumns+" FROM app.security_operations WHERE id=$1 FOR UPDATE", id))
+		if err != nil {
 			return err
 		}
-		if (state != "applied" && state != "confirmed") || !bytes.Equal(persisted, op.Result) {
+		expected := op
+		expected.State = current.State
+		if (current.State != "applied" && current.State != "confirmed") || !sameRecoveryHistory(current, expected) {
 			return identity.ErrRecoveryUnavailable
 		}
 		if _, err := tx.Exec(ctx, "UPDATE app.security_operations SET state='confirmed',confirmed_at=now() WHERE id=$1 AND state='applied'", id); err != nil {
@@ -276,10 +344,32 @@ func (s *IdentityStore) critical(ctx context.Context, id, kind, actor, target st
 		if _, err := tx.Exec(ctx, "UPDATE app.accounts SET security_pending=NULL WHERE security_pending=$1", id); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "UPDATE app.identity_sessions SET security_pending=NULL WHERE security_pending=$1", id)
+		_, err = tx.Exec(ctx, "UPDATE app.identity_sessions SET security_pending=NULL WHERE security_pending=$1", id)
 		return err
 	}); err != nil {
 		return operationResult{}, identity.ErrRecoveryUnavailable
+	}
+	op.State = "confirmed"
+	if authorize != nil {
+		proof, err = s.advanceSecurityProof(ctx, proof, op)
+		if err != nil {
+			return operationResult{}, err
+		}
+		if err = withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.lockGuard(ctx, tx); err != nil {
+				return err
+			}
+			_, err := securityEpochAt(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := checkSecurityProofCurrent(ctx, tx, proof); err != nil {
+				return err
+			}
+			return authorize(ctx, tx)
+		}); err != nil {
+			return operationResult{}, err
+		}
 	}
 	return decode()
 }
@@ -288,8 +378,37 @@ func (s *IdentityStore) PutTransaction(ctx context.Context, t identity.Transacti
 	if s.journal == nil {
 		return identity.ErrRecoveryUnavailable
 	}
+	var proof securityProof
+	var err error
+	var originalID, originalGeneration, originalIssuer, originalSubject any
+	if t.Reauthentication != nil {
+		binding := *t.Reauthentication
+		t.Reauthentication = &binding
+		if !validReauthentication(t.Reauthentication) {
+			return identity.ErrTransaction
+		}
+		proof, err = s.prepareSecurityProof(ctx, "")
+		if err != nil {
+			return err
+		}
+		originalID, originalGeneration, originalIssuer, originalSubject = binding.SessionID, int64(binding.Generation), binding.Key.Issuer, binding.Key.Subject
+	}
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO app.login_transactions(state_hash,browser_hash,nonce,verifier,return_path,expires_at) VALUES($1,$2,$3,$4,$5,$6)`, t.StateHash[:], t.BrowserHash[:], t.Nonce, t.Verifier, t.ReturnPath, t.ExpiresAt)
+		if err := s.lockGuard(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := securityEpochAt(ctx, tx); err != nil {
+			return err
+		}
+		if t.Reauthentication != nil {
+			if err := checkSecurityProofCurrent(ctx, tx, proof); err != nil {
+				return err
+			}
+			if _, err := reauthenticationAt(ctx, tx, t.Reauthentication); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO app.login_transactions(state_hash,browser_hash,nonce,verifier,return_path,expires_at,reauthentication_session_id,reauthentication_generation,reauthentication_issuer,reauthentication_subject) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, t.StateHash[:], t.BrowserHash[:], t.Nonce, t.Verifier, t.ReturnPath, t.ExpiresAt, originalID, originalGeneration, originalIssuer, originalSubject)
 		return err
 	})
 }
@@ -297,12 +416,20 @@ func (s *IdentityStore) TakeTransaction(ctx context.Context, state, browser iden
 	t, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (identity.Transaction, error) {
 		var t identity.Transaction
 		var hash []byte
-		err := tx.QueryRow(ctx, `DELETE FROM app.login_transactions WHERE state_hash=$1 RETURNING browser_hash,nonce,verifier,return_path,expires_at`, state[:]).Scan(&hash, &t.Nonce, &t.Verifier, &t.ReturnPath, &t.ExpiresAt)
+		var originalID, originalIssuer, originalSubject *string
+		var originalGeneration *int64
+		err := tx.QueryRow(ctx, `DELETE FROM app.login_transactions WHERE state_hash=$1 RETURNING browser_hash,nonce,verifier,return_path,expires_at,reauthentication_session_id,reauthentication_generation,reauthentication_issuer,reauthentication_subject`, state[:]).Scan(&hash, &t.Nonce, &t.Verifier, &t.ReturnPath, &t.ExpiresAt, &originalID, &originalGeneration, &originalIssuer, &originalSubject)
+		if originalID != nil || originalGeneration != nil || originalIssuer != nil || originalSubject != nil {
+			t.Reauthentication = &identity.ReauthenticationBinding{}
+			if originalID != nil && originalGeneration != nil && *originalGeneration > 0 && originalIssuer != nil && originalSubject != nil {
+				t.Reauthentication = &identity.ReauthenticationBinding{SessionID: *originalID, Generation: uint64(*originalGeneration), Key: identity.Key{Issuer: *originalIssuer, Subject: *originalSubject}}
+			}
+		}
 		copy(t.BrowserHash[:], hash)
 		t.StateHash = state
 		return t, err
 	})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (t.BrowserHash != browser || !now.Before(t.ExpiresAt)) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (t.BrowserHash != browser || !now.Before(t.ExpiresAt) || (t.Reauthentication != nil && !validReauthentication(t.Reauthentication))) {
 		return identity.Transaction{}, identity.ErrTransaction
 	}
 	return t, err

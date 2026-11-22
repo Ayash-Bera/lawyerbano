@@ -17,46 +17,56 @@ type securityHistory struct {
 	Originals []securityOriginal
 }
 
-type securityOriginal struct {
-	ID, Kind, ActorID, TargetID, State string
-	Hash, Intent, Result               []byte
-}
+type securityOriginal = operation
 
 func (s *IdentityStore) history(ctx context.Context) (securityHistory, error) {
 	return withTx(ctx, s.pool, securityHistoryAt)
 }
 
 func securityHistoryAt(ctx context.Context, tx pgx.Tx) (securityHistory, error) {
+	return securityHistoryForOperationAt(ctx, tx, "")
+}
+
+func securityHistoryForOperationAt(ctx context.Context, tx pgx.Tx, own string) (securityHistory, error) {
 	var h securityHistory
-	if err := tx.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton").Scan(&h.Epoch); err != nil {
+	var held bool
+	if err := tx.QueryRow(ctx, "SELECT epoch,held FROM app.recovery_barrier WHERE singleton").Scan(&h.Epoch, &held); err != nil {
 		return h, err
 	}
-	rows, err := tx.Query(ctx, "SELECT id,kind,coalesce(actor_id::text,''),coalesce(target_id::text,''),request_hash,CASE WHEN octet_length(intent_body)<=131072 THEN intent_body END,CASE WHEN octet_length(result_body)<=131072 THEN result_body END,state FROM app.security_operations ORDER BY id LIMIT 501")
+	if held {
+		return h, identity.ErrRecoveryUnavailable
+	}
+	rows, err := tx.Query(ctx, "SELECT "+boundedSecurityColumns+" FROM app.security_operations ORDER BY id LIMIT 501")
 	if err != nil {
 		return h, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var original securityOriginal
-		if err := rows.Scan(&original.ID, &original.Kind, &original.ActorID, &original.TargetID, &original.Hash, &original.Intent, &original.Result, &original.State); err != nil {
+		o, err := scanSecurityOriginal(rows)
+		if err != nil {
 			return h, err
 		}
-		id, kind, state, intent, result := original.ID, original.Kind, original.State, original.Intent, original.Result
-		if state != "confirmed" || len(h.Records) >= 1000 || !json.Valid(result) {
+		if (o.State != "confirmed" && o.ID != own) || len(h.Originals) >= 500 || (o.State != "prepared" && o.State != "applied" && o.State != "confirmed") || (o.State != "prepared" && !json.Valid(o.Result)) {
 			return h, identity.ErrRecoveryUnavailable
 		}
-		var header struct {
-			Epoch int64 `json:"epoch"`
-		}
-		if json.Unmarshal(intent, &header) != nil || header.Epoch != h.Epoch {
+		if o.Epoch != h.Epoch {
 			return h, identity.ErrRecoveryUnavailable
 		}
-		receipt, _ := json.Marshal(map[string]any{"epoch": header.Epoch, "intent_sha256": fmt.Sprintf("%x", sha256.Sum256(intent)), "result": json.RawMessage(result)})
+		if o.Kind == "password_changed" {
+			if _, err := passwordResult(o); err != nil {
+				return h, err
+			}
+		}
+		h.Originals = append(h.Originals, o)
+		h.Records = append(h.Records, recovery.Evidence{OperationID: o.ID, Kind: o.Kind, Stage: "intent", Body: o.Intent})
+		if o.State == "prepared" {
+			continue
+		}
+		receipt, _ := json.Marshal(map[string]any{"epoch": o.Epoch, "intent_sha256": fmt.Sprintf("%x", sha256.Sum256(o.Intent)), "result": json.RawMessage(o.Result)})
 		if len(receipt) > 128<<10 {
 			return h, identity.ErrRecoveryUnavailable
 		}
-		h.Originals = append(h.Originals, original)
-		h.Records = append(h.Records, recovery.Evidence{OperationID: id, Kind: kind, Stage: "intent", Body: intent}, recovery.Evidence{OperationID: id, Kind: kind, Stage: "applied", Body: receipt})
+		h.Records = append(h.Records, recovery.Evidence{OperationID: o.ID, Kind: o.Kind, Stage: "applied", Body: receipt})
 	}
 	return h, rows.Err()
 }
