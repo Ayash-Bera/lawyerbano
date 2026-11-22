@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/models"
@@ -17,6 +19,34 @@ type courseworkHTTPRepository struct {
 	session    identity.Session
 	batch, key string
 	input      coursework.MaterialInput
+}
+
+func (f *courseworkHTTPRepository) Materials(context.Context, identity.Session, string, string, int) (coursework.MaterialPage, error) {
+	f.calls++
+	return coursework.MaterialPage{}, f.err
+}
+
+func TestCourseworkMissingEnrollmentIsNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{checkout.ErrNotFound, 404},
+		{fmt.Errorf("current batch enrollment: %w", checkout.ErrNotFound), 404},
+		{coursework.ErrUnavailable, 503},
+	} {
+		repo := &courseworkHTTPRepository{err: tc.err}
+		router := chi.NewRouter()
+		router.Use(requestID)
+		auth := &authFixture{session: identity.Session{ID: scheduleFourth, CSRFToken: "csrf"}}
+		accounts := &accountsFixture{account: models.Account{ID: scheduleOther, Role: "student", ProfileComplete: true, EmailVerified: true}}
+		(&CourseworkOptions{Enabled: true, Repository: repo}).Mount(router, &IdentityOptions{Service: auth, Accounts: accounts, FrontendOrigin: scheduleOrigin})
+		response := liveHTTPRequest(router, "GET", "/v1/batches/"+scheduleID+"/materials", "")
+		liveHTTPResponse(t, response, tc.status)
+		if repo.calls != 1 {
+			t.Fatal("request did not reach current enrollment check")
+		}
+	}
 }
 
 func (f *courseworkHTTPRepository) CreateMaterial(_ context.Context, s identity.Session, batch, key string, input coursework.MaterialInput) (coursework.Operation, error) {

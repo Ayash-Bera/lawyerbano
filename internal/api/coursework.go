@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
 	"github.com/go-chi/chi/v5"
 	"io"
@@ -61,7 +62,7 @@ func courseworkError(w http.ResponseWriter, r *http.Request, err error) {
 		failure(w, r, 422, "validation", "Check the material fields and identifiers.", nil)
 	case errors.Is(err, coursework.ErrConflict):
 		failure(w, r, 409, "operation_conflict", "Reload the current revision or check the original operation.", nil)
-	case errors.Is(err, coursework.ErrNotFound):
+	case errors.Is(err, coursework.ErrNotFound), errors.Is(err, checkout.ErrNotFound):
 		failure(w, r, 404, "not_found", "Material not found.", nil)
 	case errors.Is(err, coursework.ErrHeld):
 		failure(w, r, 409, "inspection_required", "Every selected file must finish inspection before publication.", nil)
