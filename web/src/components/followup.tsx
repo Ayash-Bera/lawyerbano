@@ -85,7 +85,10 @@ function FollowupArea({
     queryKey: ["followup", identity, "scopes"],
     queryFn: () => controller.request(() => client.scopes()),
   });
-  const [filters, setFilters] = useState<Filters>({});
+  const [appliedFilters, setAppliedFilters] = useState<
+    Partial<Record<View, Filters>>
+  >({});
+  const filters = appliedFilters[view] ?? {};
   const activeFilters: Filters =
     view === "events"
       ? {
@@ -112,7 +115,7 @@ function FollowupArea({
         {view === "leads"
           ? "Callback interest and profile contacts are separate sources. Matching contact details do not prove a shared account or a purchase."
           : view === "purchases"
-            ? "Historical captures, refunds and current access are separate facts."
+            ? "Historical captures, refunds and recorded enrolment are separate facts. Learning access is evaluated separately."
             : "Intake receipts, confirmed applications and pending delivery are separate states. Read markers belong to your account."}
       </p>
       <ProductFeedback
@@ -137,7 +140,10 @@ function FollowupArea({
             key={view}
             view={view}
             disabled={busy}
-            onApply={setFilters}
+            initial={filters}
+            onApply={(value) =>
+              setAppliedFilters((current) => ({ ...current, [view]: value }))
+            }
           />
           {(
             view === "events"
@@ -225,18 +231,20 @@ function FollowupArea({
 function FiltersForm({
   view,
   disabled,
+  initial,
   onApply,
 }: {
   view: View;
   disabled: boolean;
+  initial: Filters;
   onApply: (v: Filters) => void;
 }) {
-  const [text, setText] = useState("");
-  const [source, setSource] = useState("");
-  const [state, setState] = useState("");
-  const [type, setType] = useState("");
-  const [severity, setSeverity] = useState("");
-  const [unread, setUnread] = useState(false);
+  const [text, setText] = useState(initial.q ?? "");
+  const [source, setSource] = useState(initial.source ?? "");
+  const [state, setState] = useState(initial.state ?? "");
+  const [type, setType] = useState(initial.type ?? "");
+  const [severity, setSeverity] = useState(initial.severity ?? "");
+  const [unread, setUnread] = useState(initial.unread ?? false);
   function select(
     name: string,
     value: string,
@@ -577,7 +585,7 @@ function FollowupRows({
                 {money(v.refunded_paise)}.
               </p>
               <p>
-                Current access:{" "}
+                Recorded enrolment state:{" "}
                 {v.enrollment_state ? label(v.enrollment_state) : "Unknown"}.
                 Evidence: {label(v.reconciliation_state)}.
               </p>

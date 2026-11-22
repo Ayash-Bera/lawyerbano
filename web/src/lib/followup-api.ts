@@ -1,4 +1,5 @@
 import { canonicalIdSchema as id } from "./identifiers";
+import { ApiError } from "./api";
 import type { ProductTransport } from "./discussions-api";
 import {
   followupQuerySchema,
@@ -15,6 +16,20 @@ import {
   type FollowupScope,
 } from "./followup-contract";
 const base = "/v1/staff/followup";
+function canonicalQuery(q: FollowupQuery) {
+  return JSON.stringify([
+    q.scope.kind,
+    q.scope.id ?? "",
+    q.q ?? "",
+    q.source ?? "",
+    q.state ?? "",
+    q.type ?? "",
+    q.severity ?? "",
+    q.unread ?? false,
+    q.limit,
+    q.after ?? "",
+  ]);
+}
 function query(value: FollowupQuery) {
   const q = followupQuerySchema.parse(value);
   const p = new URLSearchParams({
@@ -51,17 +66,26 @@ export function createFollowupClient(io: ProductTransport) {
       io.request(`${base}/purchases?${query(q)}`, followupPurchasePage),
     events: (q: FollowupQuery) =>
       io.request(`${base}/events?${query(q)}`, staffEventPage),
-    createExport: async (q: FollowupQuery, csrf: string, key: string) =>
-      io.request(
+    createExport: async (q: FollowupQuery, csrf: string, key: string) => {
+      const original = followupQuerySchema.parse(q);
+      const commandKey = id.parse(key);
+      const receipt = await io.request(
         `${base}/contact-exports`,
         contactExportSchema,
         io.mutation(
           "POST",
           csrf,
-          { query: followupQuerySchema.parse(q), expected_revision: 0 },
-          id.parse(key),
+          { query: original, expected_revision: 0 },
+          commandKey,
         ),
-      ),
+      );
+      if (
+        receipt.id !== commandKey ||
+        canonicalQuery(receipt.query) !== canonicalQuery(original)
+      )
+        throw new ApiError("invalid_response");
+      return receipt;
+    },
     export: async (key: string) =>
       io.request(
         `${base}/contact-exports/${id.parse(key)}`,
