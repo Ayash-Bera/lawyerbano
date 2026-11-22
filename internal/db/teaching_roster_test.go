@@ -125,12 +125,20 @@ func TestDisposableTeachingScopeAndPagination(t *testing.T) {
 
 func TestDisposableTeachingClassSubstituteScope(t *testing.T) {
 	var sub string
-	f, class, _ := eventScheduleFixtureAfter(t, func(f scheduleFixture, class string) {
+	f, class, _ := eventScheduleFixtureAfter(t, nil, func(f scheduleFixture, change *scheduling.Change) {
 		sub = scheduleAccount(t, f.liveTestFixture, "instructor")
 		scheduleReadyHost(t, f.liveTestFixture, sub, "teaching-substitute")
 		f.assign(t, sub, f.start.Add(-3*time.Hour), f.start.Add(24*time.Hour))
-		scheduleConfirm(t, f, scheduling.Change{OperationID: uuid.NewString(), Kind: "substitute", ClassID: class, ExpectedRevision: 1, Reason: "Synthetic class-only substitute", Proposal: scheduling.Proposal{SubstituteID: &sub}, EffectiveFrom: f.start, EffectiveUntil: f.start.Add(time.Hour)})
+		change.Proposal.SubstituteID = &sub
 	})
+	c, err := f.store.StaffClass(f.ctx, f.session, class)
+	if err != nil || c.Revision != 1 || c.SubstituteID == nil || *c.SubstituteID != sub {
+		t.Fatal("substitute fixture", err)
+	}
+	now := scheduleNow(t, f.liveTestFixture)
+	if now.Before(c.StartsAt) || !now.Before(c.EndsAt) {
+		t.Fatal("substitute fixture window is not already open")
+	}
 	s := teachingStore(f)
 	actor := eventSession(t, f, sub)
 	q := teaching.Query{Limit: 20}
