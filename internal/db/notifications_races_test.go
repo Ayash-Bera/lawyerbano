@@ -2,6 +2,7 @@ package db_test
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 
@@ -334,5 +335,160 @@ func TestDisposableNotificationsMalformedQueueBounded(t *testing.T) {
 	next, err := s.Next(f.ctx)
 	if err != nil || next == nil || next.OperationKey != m.OperationKey || next.ID == m.ID {
 		t.Fatal("original work not rescheduled", next, err)
+	}
+}
+
+func notificationStoredAnnouncement(t *testing.T, f financeFixture) (*db.NotificationStore, jobs.Message) {
+	t.Helper()
+	f.captured(t)
+	event := notificationPublish(t, f, "operational")
+	s := db.NewNotificationStore(f.pool, f.accounts, f.store)
+	if err := s.Sync(f.ctx, 100); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := notifications.Identity(notifications.AnnouncementPublication, event, f.session.Account.ID)
+	var original *jobs.Message
+	for range 2 {
+		m, err := s.Next(f.ctx)
+		if err != nil || m == nil {
+			t.Fatal(m, err)
+		}
+		if err = s.Project(f.ctx, *m); err != nil {
+			t.Fatal(err)
+		}
+		if m.OperationKey == id {
+			original = m
+		} else if err = s.Archive(f.ctx, *m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if original == nil {
+		t.Fatal("missing original work")
+	}
+	return s, *original
+}
+
+func TestDisposableNotificationsStoredReplayAfterAccessRevocation(t *testing.T) {
+	for _, mode := range []string{"archive", "project", "exhausted", "blocked_archive", "blocked_project", "blocked_exhausted"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newNotificationFixture(t)
+			s, original := notificationStoredAnnouncement(t, f)
+			id := original.OperationKey
+			blocked := strings.HasPrefix(mode, "blocked_")
+			action := strings.TrimPrefix(mode, "blocked_")
+			if blocked {
+				if _, err := f.owner.Exec(f.ctx, "UPDATE app.accounts SET blocked=true WHERE id=$1", f.session.Account.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, bad := range []jobs.Message{
+				{ID: original.ID + 1, ReadCount: original.ReadCount, Kind: original.Kind, OperationKey: original.OperationKey},
+				{ID: original.ID, ReadCount: original.ReadCount + 1, Kind: original.Kind, OperationKey: original.OperationKey},
+				{ID: original.ID, ReadCount: original.ReadCount, Kind: original.Kind, OperationKey: uuid.NewString()},
+			} {
+				if err := s.Project(f.ctx, bad); err == nil {
+					t.Fatal("forged completed projection")
+				}
+				if err := s.Archive(f.ctx, bad); err == nil {
+					t.Fatal("forged completed archive")
+				}
+				if err := s.Fail(f.ctx, bad, "retry_exhausted", true); err == nil {
+					t.Fatal("forged completed failure")
+				}
+			}
+			if _, err := f.owner.Exec(f.ctx, "UPDATE app.batches SET published=false WHERE id=$1", f.request.BatchID); err != nil {
+				t.Fatal(err)
+			}
+			if action == "archive" {
+				if err := s.Archive(f.ctx, original); err != nil {
+					t.Fatal("stored original cannot archive", err)
+				}
+			} else {
+				reads := original.ReadCount
+				if action == "exhausted" {
+					reads = jobs.MaxDeliveries
+				}
+				if _, err := f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_notifications SET read_ct=$2,vt=clock_timestamp()-interval '1 second' WHERE msg_id=$1", original.ID, reads); err != nil {
+					t.Fatal(err)
+				}
+				next, err := s.Next(f.ctx)
+				if err != nil || next == nil || next.ID != original.ID || next.ReadCount != reads+1 {
+					t.Fatal(next, err)
+				}
+				if action == "project" {
+					if err = s.Project(f.ctx, *next); err != nil {
+						t.Fatal("stored replay cannot resolve", err)
+					}
+					err = s.Archive(f.ctx, *next)
+				} else {
+					err = s.Fail(f.ctx, *next, "retry_exhausted", true)
+				}
+				if err != nil {
+					t.Fatal("stored replay cannot archive", err)
+				}
+			}
+			if _, err := s.Get(f.ctx, f.session, id); err == nil || !blocked && !errors.Is(err, notifications.ErrNotFound) {
+				t.Fatal("revoked inbox visible", err)
+			}
+			if _, err := s.MarkRead(f.ctx, f.session, id, uuid.NewString()); err == nil {
+				t.Fatal("revoked receipt marked read")
+			}
+			page, err := s.List(f.ctx, f.session, notifications.Query{Limit: 20})
+			if blocked && err == nil {
+				t.Fatal("blocked inbox list accepted")
+			}
+			for _, v := range page.Items {
+				if v.ID == id {
+					t.Fatal("revoked item listed")
+				}
+			}
+			var state string
+			var failures, holds int
+			var generation int64
+			if err := f.pool.QueryRow(f.ctx, "SELECT state,failures,holds,generation FROM app.notification_work WHERE id=$1", id).Scan(&state, &failures, &holds, &generation); err != nil || state != "in_app_stored" || failures != 0 || holds != 0 || generation != 1 {
+				t.Fatal("historical work identity changed", state, failures, holds, generation, err)
+			}
+			var n int
+			if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.notification_inbox WHERE id=$1", id).Scan(&n); err != nil || n != 1 {
+				t.Fatal("stored receipt rewritten", n, err)
+			}
+			if next, err := s.Next(f.ctx); err != nil || next != nil {
+				t.Fatal("resolved work redelivered", next, err)
+			}
+		})
+	}
+}
+
+func TestDisposableNotificationsCompletedRequiresCurrentProof(t *testing.T) {
+	for _, corruption := range []string{"source", "security"} {
+		t.Run(corruption, func(t *testing.T) {
+			f := newNotificationFixture(t)
+			s, m := notificationQueued(t, f)
+			if err := s.Project(f.ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			if corruption == "source" {
+				if _, err := f.owner.Exec(f.ctx, "UPDATE app.purchase_outbox SET payload=convert_to('{}','UTF8') WHERE kind='purchase_notification'"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_security SET checked_at=clock_timestamp()-interval '6 minutes' WHERE issuer=$1 AND subject=$2", f.session.Key.Issuer, f.session.Key.Subject); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Project(f.ctx, m); err == nil {
+				t.Fatal("completed replay accepted missing current proof")
+			}
+			if err := s.Archive(f.ctx, m); err == nil {
+				t.Fatal("completed archive accepted missing current proof")
+			}
+			if err := s.Fail(f.ctx, m, "retry_exhausted", true); err == nil {
+				t.Fatal("completed failure accepted missing current proof")
+			}
+			var n int
+			if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM pgmq.q_lawyerbano_notifications WHERE msg_id=$1", m.ID).Scan(&n); err != nil || n != 1 {
+				t.Fatal("unresolved delivery removed", n, err)
+			}
+		})
 	}
 }

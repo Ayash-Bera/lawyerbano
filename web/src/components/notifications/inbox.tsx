@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
@@ -34,6 +34,11 @@ function Inbox({ client }: { client: NotificationClient }) {
   const [error, setError] = useState<unknown>();
   const [opening, setOpening] = useState(false);
   const serial = useRef(0);
+  const invalidateDetail = useCallback(() => {
+    serial.current++;
+    setPreview(undefined); setError(undefined); setOpening(false);
+    return serial.current;
+  }, []);
   const q = useQuery({
     queryKey: ["notifications", identity, cursor],
     queryFn: () => controller.request(() => client.list({ cursor }), current),
@@ -44,17 +49,17 @@ function Inbox({ client }: { client: NotificationClient }) {
   useEffect(() => {
     const foreground = () => {
       if (document.visibilityState === "visible") {
-        serial.current++; setPreview(undefined); setError(undefined); setOpening(false);
+        invalidateDetail();
         void refresh();
       }
     };
     window.addEventListener("focus", foreground);
     document.addEventListener("visibilitychange", foreground);
     return () => { window.removeEventListener("focus", foreground); document.removeEventListener("visibilitychange", foreground); };
-  }, [refresh]);
+  }, [refresh, invalidateDetail]);
   async function open(id: string) {
-    const version = ++serial.current;
-    setOpening(true); setPreview(undefined); setError(undefined);
+    const version = invalidateDetail();
+    setOpening(true);
     try {
       const item = await controller.request(() => client.get(id), current);
       const announcement = item.resource.kind === "announcement"
@@ -64,14 +69,13 @@ function Inbox({ client }: { client: NotificationClient }) {
     finally { if (current() && version === serial.current) setOpening(false); }
   }
   async function markRead(id: string) {
-    serial.current++;
-    setError(undefined); setPreview(undefined);
-    try { await controller.request((csrf) => client.markRead(id, csrf, crypto.randomUUID()), current); if (current()) await q.refetch(); }
-    catch (e) { if (current()) setError(e); }
+    const version = invalidateDetail();
+    try { await controller.request((csrf) => client.markRead(id, csrf, crypto.randomUUID()), current); if (current() && version === serial.current) await q.refetch(); }
+    catch (e) { if (current() && version === serial.current) setError(e); }
   }
   return <section className="space-y-6" aria-label="Your notifications">
     <div className="flex flex-wrap items-center gap-4">
-      <Button variant="outline" disabled={q.isFetching} onClick={() => { serial.current++; setPreview(undefined); setError(undefined); void q.refetch(); }}>Refresh notifications</Button>
+      <Button variant="outline" disabled={q.isFetching} onClick={() => { invalidateDetail(); void q.refetch(); }}>Refresh notifications</Button>
       <Link className="underline" href="/notifications/preferences">Notification preferences</Link>
     </div>
     {q.isFetching ? <p role="status">Loading notifications...</p> : q.isError ? <NotificationError error={q.error} /> : q.data && <>
@@ -81,8 +85,8 @@ function Inbox({ client }: { client: NotificationClient }) {
         <div className="flex gap-3"><Button variant="outline" onClick={() => void open(item.id)}>Open notification</Button>
           {!item.read_at && <Button variant="ghost" onClick={() => void markRead(item.id)}>Mark read</Button>}</div>
       </li>)}</ul>}
-      <div className="flex gap-3">{cursor && <Button variant="outline" onClick={() => { serial.current++; setCursor(undefined); setPreview(undefined); }}>Newest notifications</Button>}
-        {q.data.next_cursor && <Button variant="outline" onClick={() => { serial.current++; setCursor(q.data.next_cursor ?? undefined); setPreview(undefined); }}>Older notifications</Button>}</div>
+      <div className="flex gap-3">{cursor && <Button variant="outline" onClick={() => { invalidateDetail(); setCursor(undefined); }}>Newest notifications</Button>}
+        {q.data.next_cursor && <Button variant="outline" onClick={() => { invalidateDetail(); setCursor(q.data.next_cursor ?? undefined); }}>Older notifications</Button>}</div>
     </>}
     {opening && <p role="status">Checking current access...</p>}
     {error !== undefined && <NotificationError error={error} />}
