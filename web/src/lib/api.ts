@@ -4,6 +4,7 @@ import { createAnnouncementClient } from "./announcements-api";
 import { createFollowupClient } from "./followup-api";
 import { createNotificationsClient } from "./notifications-client";
 import { createCourseworkClient } from "./coursework-api";
+import { createTeachingClient } from "./teaching-client";
 import {
   accountSummarySchema,
   grantsSchema,
@@ -136,7 +137,7 @@ const capabilitiesSchema = z.object({
   callbacks: z.boolean(),
   staff: z.boolean().optional(),
   purchases: z.boolean().optional(),
-  instructor_roster: z.boolean().optional(),
+  instructor_roster: z.boolean().default(false),
   staff_catalogue: z.boolean().optional(),
   instructor_catalogue: z.boolean().optional(),
   refunds: z.boolean().default(false),
@@ -437,6 +438,7 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       { request, requestWithStatus, mutation, error: (code, status) => new ApiError(code, status) },
       { uploadOrigins: [], transferTimeoutMs: 10000 },
     ),
+    teaching: createTeachingClient({ request }),
     async recordings(batchID: string, filters: RecordingFilters = {}) {
       const result = await liveRead(
         `/v1/batches/${liveId(batchID)}/recordings?${mediaQuery(filters, false)}`,

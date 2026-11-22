@@ -9,6 +9,7 @@ import type { Role } from "@/lib/identity-contract";
 import { sessionFixture, jsonReply } from "../../tests/session-fixture";
 import { SessionProvider } from "./session-provider";
 import { WorkspaceShell } from "./workspace-shell";
+import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 
 const batch = "11111111-1111-4111-8111-111111111111";
 const classId = "22222222-2222-4222-8222-222222222222";
@@ -47,7 +48,11 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function AvailabilityRefresh() {
   const cache = useQueryClient();
-  return <button onClick={() => void cache.invalidateQueries({ queryKey: ["workspace-capabilities"] })}>Refresh test availability</button>;
+  const { capabilities } = useWorkspaceCapabilities();
+  return <>
+    <button onClick={() => void cache.invalidateQueries({ queryKey: ["workspace-capabilities"] })}>Refresh test availability</button>
+    {capabilities.isError && <p>Test availability failed</p>}
+  </>;
 }
 async function mount(section: string[] = [], role: Role = "instructor", space: "instructor" | "staff" = "instructor") {
   me.account.role = role;
@@ -161,5 +166,6 @@ it.each(["admin", "super_admin"] as const)("gives %s a current staff navigation 
   expect(await screen.findByRole("link", { name: "Teaching rosters" })).toHaveAttribute("href", "/teach");
   capabilityStatus = 503;
   fireEvent.click(screen.getByRole("button", { name: "Refresh test availability" }));
-  await waitFor(() => expect(screen.queryByRole("link", { name: "Teaching rosters" })).toBeNull());
+  await screen.findByText("Test availability failed");
+  expect(screen.queryByRole("link", { name: "Teaching rosters" })).toBeNull();
 });
