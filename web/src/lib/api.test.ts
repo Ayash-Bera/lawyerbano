@@ -219,6 +219,8 @@ describe("public API boundary", () => {
       announcements: false,
       followup: false,
       notifications: false,
+      coursework: false,
+      assignments: false,
     });
   });
 });
@@ -279,5 +281,26 @@ describe("composed followup transport", () => {
     expect(receivedHeaders["x-csrf-token"]).toBe("local-csrf");
     expect(receivedHeaders["idempotency-key"]).toBe(key);
     expect(JSON.parse(receivedBody)).toEqual({ query: { scope: { kind: "platform" }, q: "law & practice", limit: 100 }, expected_revision: 0 });
+  });
+});
+
+
+describe("composed coursework entry transport", () => {
+  const batch = "11111111-1111-4111-8111-111111111111";
+  const course = "22222222-2222-4222-8222-222222222222";
+  const cursor = "33333333-3333-4333-8333-333333333333";
+  it("loads current batch metadata through the central private paged client", async () => {
+    status = 200;
+    const data = { batches: [{ id: batch, course_id: course, title: "Purchased batch", course_title: "Civil procedure", access_state: "active", can_upload: false }], next_cursor: null };
+    reply = { request_id: "coursework-page", data };
+    await expect(createApiClient(origin).coursework.batches(cursor)).resolves.toEqual(data);
+    expect(receivedUrl).toBe("/v1/coursework/batches?limit=20&cursor=33333333-3333-4333-8333-333333333333");
+    expect(receivedMethod).toBe("GET");
+    expect(receivedHeaders.accept).toBe("application/json");
+  });
+  it.each([403, 503])("preserves current batch scope status %s without inventing an empty list", async (failureStatus) => {
+    status = failureStatus;
+    reply = { request_id: "coursework-error", error: { code: "resource_unavailable", message: "Unavailable" } };
+    await expect(createApiClient(origin).coursework.batches()).rejects.toMatchObject({ status: failureStatus, requestId: "coursework-error" });
   });
 });
