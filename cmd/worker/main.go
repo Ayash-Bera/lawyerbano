@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
@@ -98,6 +99,14 @@ func run() error {
 	}
 	if err := liveRuntime.configureDiscovery(cfg.Media); err != nil {
 		return fmt.Errorf("initialize recording discovery planning: %w", err)
+	}
+	var coursework *db.CourseworkStore
+	if accounts != nil && financial != nil {
+		coursework = db.NewCourseworkStore(pool, accounts, financial)
+	}
+	attachmentService, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
+	if err != nil {
+		return err
 	}
 	handle := func(ctx context.Context, message jobs.Message) error {
 		if message.Kind == "finance_report" || message.Kind == "document_render" || message.Kind == "export_csv" {
@@ -191,5 +200,6 @@ func run() error {
 	}()
 	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
 	queue := db.NewMediaDiscoveryQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, cfg.Media.DiscoveryPlanning)
-	return (jobs.Worker{Queue: queue, Handle: routeLiveJobs(liveRuntime.handler, handle), PollInterval: time.Second, Logger: log}).Run(ctx)
+	queue = db.NewProductQueue(queue, coursework, attachmentService.Available())
+	return (jobs.Worker{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log}).Run(ctx)
 }

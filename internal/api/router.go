@@ -36,6 +36,8 @@ type Options struct {
 	LiveWebhooks   *LiveWebhookOptions
 	Discussions    *DiscussionOptions
 	Announcements  *AnnouncementOptions
+	Coursework     *CourseworkOptions
+	Attachments    *AttachmentOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -97,7 +99,9 @@ func New(o Options) http.Handler {
 			"schedule_changes": checkoutReady && scheduling.Enabled,
 			"live_classes":     checkoutReady && live.Enabled,
 			"discussions":      productReady && o.Discussions != nil && !nilLiveDependency(o.Discussions.Repository),
-			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository)})
+			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository),
+			"coursework":       productReady && o.Coursework.Available(),
+			"attachments":      productReady && o.Attachments.Available()})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -243,6 +247,17 @@ func New(o Options) http.Handler {
 	o.FinanceAssets.mount(r, o.Identity)
 	MountDiscussions(r, o.Identity, o.Discussions)
 	MountAnnouncements(r, o.Identity, o.Announcements)
+	currentProduct := func(ctx context.Context) error {
+		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {
+			return livepkg.ErrRecovery
+		}
+		if err := o.Payments.Repository.CheckHistory(ctx); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	o.Coursework.Mount(r, o.Identity, currentProduct)
+	o.Attachments.Mount(r, o.Identity, currentProduct)
 	currentEffects := func(ctx context.Context) error {
 		if !effectsConfigured || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery
@@ -279,7 +294,7 @@ func New(o Options) http.Handler {
 			})
 		}
 	}
-	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/coursework", "/v1/materials", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
 		if prefix == "/v1/classes" && scheduleConfigured {
 			continue
 		}

@@ -1,0 +1,71 @@
+package config
+
+import (
+	"maps"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAttachmentConfigurationRefusesIncomplete(t *testing.T) {
+	for name, extra := range map[string]map[string]string{
+		"unknown flag":                  {"ATTACHMENTS_PROCESSING_RELEASE_APPROVED": "yes"},
+		"missing dependencies":          {"ATTACHMENTS_PROCESSING_RELEASE_APPROVED": "true"},
+		"partial disabled settings":     {"ATTACHMENTS_R2_ACCOUNT_ID": "partial"},
+		"secret without infrastructure": {"ATTACHMENTS_R2_SECRET_ACCESS_KEY": "sensitive-marker"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := values()
+			for key, value := range extra {
+				v[key] = value
+			}
+			_, err := Parse(func(key string) string { return v[key] })
+			if err == nil {
+				t.Fatal("incomplete attachment configuration accepted")
+			}
+			if strings.Contains(err.Error(), "sensitive-marker") {
+				t.Fatal("attachment credential disclosed")
+			}
+		})
+	}
+}
+
+func TestAttachmentConfigurationBudgetsAndSeparation(t *testing.T) {
+	v := map[string]string{
+		"ATTACHMENTS_R2_ACCOUNT_ID": strings.Repeat("a", 32), "ATTACHMENTS_R2_ACCESS_KEY_ID": "private-key", "ATTACHMENTS_R2_SECRET_ACCESS_KEY": "private-secret",
+		"ATTACHMENTS_UPLOAD_ACCESS_KEY_ID": "staging-key", "ATTACHMENTS_UPLOAD_SECRET_ACCESS_KEY": "staging-secret", "ATTACHMENTS_STAGING_BUCKET": "staging-files", "ATTACHMENTS_FROZEN_BUCKET": "frozen-files",
+		"ATTACHMENTS_TEMP_DIR": t.TempDir(), "ATTACHMENTS_UPLOAD_TTL": "1h", "ATTACHMENTS_WORK_TIMEOUT": "20s", "ATTACHMENTS_MAX_CONCURRENT_JOBS": "1", "ATTACHMENTS_ACCOUNT_RESERVED_BYTES": "1073741824", "ATTACHMENTS_BATCH_RESERVED_BYTES": "2147483648",
+		"ATTACHMENTS_PRESIGN_TTL": "2m", "ATTACHMENTS_SCANNER_NETWORK": "unix", "ATTACHMENTS_SCANNER_ADDRESS": "/tmp/product-scanner.sock", "ATTACHMENTS_SCANNER_TIMEOUT": "10s", "ATTACHMENTS_SCANNER_MAX_BYTES": "262144000",
+		"ATTACHMENTS_SCANNER_CONFIG_VERSION": "desired-policy", "ATTACHMENTS_PARSER_POLICY_VERSION": "text-prose-v3", "ATTACHMENTS_MAX_SIGNATURE_AGE": "24h", "ATTACHMENTS_SCAN_FORMATS": "text/plain",
+	}
+	reads := map[string]int{}
+	c, err := parseAttachments(func(key string) string { reads[key]++; return v[key] }, Payments{Configured: true})
+	if err != nil || !c.Configured || c.Enabled || c.Options.WorkTimeout != 20*time.Second || c.Storage.PartSize != 8<<20 {
+		t.Fatal("complete default-off configuration", c.Configured, c.Enabled, err)
+	}
+	for key, count := range reads {
+		if count != 1 {
+			t.Fatal("configuration read more than once", key, count)
+		}
+	}
+	v["ATTACHMENTS_PROCESSING_RELEASE_APPROVED"] = "true"
+	c, err = parseAttachments(func(key string) string { return v[key] }, Payments{Configured: true})
+	if err != nil || !c.Enabled {
+		t.Fatal("explicit processing configuration", err)
+	}
+	for _, tc := range []struct{ key, value string }{
+		{"WORK_TIMEOUT", "21s"}, {"SCANNER_TIMEOUT", "21s"}, {"UPLOAD_TTL", "2h"}, {"PRESIGN_TTL", "6m"},
+		{"MAX_CONCURRENT_JOBS", "0"}, {"ACCOUNT_RESERVED_BYTES", "0"}, {"BATCH_RESERVED_BYTES", ""},
+		{"UPLOAD_ACCESS_KEY_ID", "private-key"}, {"FROZEN_BUCKET", "staging-files"}, {"R2_ACCOUNT_ID", "foreign/host"},
+		{"TEMP_DIR", "relative"}, {"SCANNER_NETWORK", "public"}, {"SCANNER_MAX_BYTES", "262144001"},
+		{"PARSER_POLICY_VERSION", "unknown"}, {"SCAN_FORMATS", "application/pdf"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			bad := maps.Clone(v)
+			bad["ATTACHMENTS_"+tc.key] = tc.value
+			if _, err := parseAttachments(func(key string) string { return bad[key] }, Payments{Configured: true}); err == nil {
+				t.Fatal("unsupported attachment setting accepted")
+			}
+		})
+	}
+}

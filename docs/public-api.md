@@ -82,7 +82,17 @@ Configured finance routes provide owned refunds and documents, staff refund deci
 
 Configured scheduling and live routes provide class lists/details, staff schedule and host administration, operation/permit status and authorized entry. Signed `POST /webhooks/zoom` intake stores validated receipts; intake acknowledgement does not confirm a class transition or recording readiness. Live scheduling, webhook and entry settings are documented in [configuration.md](configuration.md).
 
-Recording discovery planning is worker-only. `MEDIA_DISCOVERY_PLAN_RELEASE_APPROVED` permits confirmed recording applications to produce immutable class-bound discovery requests and journal-confirmed Work. It adds no recording HTTP route, browser capability or playback authority. Materials, general uploads and complete learning overviews remain unfinished. External provider accounts, hosted recovery and real-device journeys remain unverified by source wiring or local fixture tests.
+Recording discovery planning is worker-only. `MEDIA_DISCOVERY_PLAN_RELEASE_APPROVED` permits confirmed recording applications to produce immutable class-bound discovery requests and journal-confirmed Work. It adds no recording HTTP route, browser capability or playback authority. File release/downloads and complete learning overviews remain unfinished. External provider accounts, hosted recovery and real-device journeys remain unverified by source wiring or local fixture tests.
+
+## Coursework and held uploads
+
+`GET /v1/coursework/batches?limit=20&cursor=<uuid>` returns `batches` and `next_cursor` using current purchased, assigned or staff-authorized scope. Each row includes `access_state` and `can_upload`; an expired or unavailable row grants no resource access. This metadata requires identity and financial proof, independently of live-provider and attachment processing flags. The `coursework` capability reports configured workflow availability, with current authorization rechecked on requests.
+
+`GET|POST /v1/batches/{id}/materials`, `GET|PATCH /v1/materials/{id}`, `POST /v1/materials/{id}/publish` and `GET /v1/coursework/operations/{id}` expose material authoring and status. Writes require a canonical UUID `Idempotency-Key`, current session, exact Origin and CSRF token; edits and publication require `expected_revision`. Unpublished and foreign materials remain hidden from learners. Publication refuses files without trusted release evidence.
+
+When attachment processing is explicitly configured and enabled, `POST /v1/materials/{id}/uploads` accepts `expected_revision`, `filename` and `bytes`, returning202 with an original upload/operation identity. `GET /v1/uploads/{id}` returns current owned status. `POST /v1/uploads/{id}/parts` authorizes a bounded part; `POST /v1/uploads/{id}/complete` accepts the expected revision and part manifest and returns202. Accepted completion is durable intent, not a byte receipt. `receipt.received_at` exists only after the original immutable bytes have been verified and recorded. Status distinguishes `quarantined`, `inspection_required` and `scan_error`; retries retain the original operation and receipt. The `attachments` capability describes upload/inspection processing only. Missing processing dependencies return503 and create no work.
+
+The current scanner has no attested effective configuration, so supported clean content remains held. No files download route, attachment cleanup handler or positive release capability is wired in this slice. Storage-provider and scanner deployment proof remain separate from local HTTP, database and worker tests.
 
 ## Batch questions and announcements
 

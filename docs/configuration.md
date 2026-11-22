@@ -1,8 +1,37 @@
 # Local configuration
 
-This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions and announcement APIs. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, general uploads, complete learning-resource journeys and notification delivery remain unfinished.
+This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements and coursework APIs. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, file release and downloads, complete learning-resource journeys and notification delivery remain unfinished.
 
-Discussion and announcement stores are constructed when identity and financial proof dependencies are configured. Their routes do not require `Live.Enabled`, Zoom configuration or payment-effect release. The `discussions` and `announcements` capabilities require configured repositories and last observed identity/financial readiness; each request independently checks current session, ownership or assignment, and journal evidence. There are no new environment flags for these APIs. Publication requires an explicit operational or promotional category and remains `pending_delivery`; neither an outbox row nor a capability flag proves notification delivery. Local Questions browser journeys have exercised the real API and journal-backed database using a test credential bootstrap. Managed login and announcement browser journeys remain separate unverified boundaries.
+Discussion, announcement and coursework stores are constructed when identity and financial proof dependencies are configured. Their routes do not require `Live.Enabled`, Zoom configuration or payment-effect release. Their capabilities require configured repositories and last observed identity/financial readiness; each request independently checks current session, ownership or assignment, and journal evidence. There are no new environment flags for these read and authoring APIs. Announcement publication requires an explicit operational or promotional category and remains `pending_delivery`; neither an outbox row nor a capability flag proves notification delivery. Local Questions and selected announcement browser journeys have exercised the real API and journal-backed database using a test credential bootstrap, including an uncertain publication retry. Managed login, complete browser coverage and learning overviews remain unverified boundaries.
+
+## Coursework and attachment processing
+
+`coursework` describes configured material and owned/assigned batch workflows. Batch metadata remains available with attachment processing disabled. `attachments` describes configured upload and inspection processing, including held outcomes. It does not describe publication or download readiness. The current Clamd adapter cannot attest its effective runtime configuration and always reports release unavailable; even a clean supported text scan stays held for inspection. General format coverage, storage credential isolation, scanner deployment configuration and hosted resource fit require separate evidence.
+
+Leave every attachment setting empty for disabled processing. Partial settings fail startup. A complete group configures processing but remains disabled unless `ATTACHMENTS_PROCESSING_RELEASE_APPROVED=true`. Identity and financial proof dependencies must be configured, while payment-effect and live-provider release flags can remain false. Both server and worker use the same central group:
+
+| Variable | Meaning |
+| --- | --- |
+| ATTACHMENTS_PROCESSING_RELEASE_APPROVED | Default false; only exact true or false accepted |
+| ATTACHMENTS_R2_ACCOUNT_ID | Exact 32-character lowercase hexadecimal account ID |
+| ATTACHMENTS_R2_ACCESS_KEY_ID, ATTACHMENTS_R2_SECRET_ACCESS_KEY | Private server object credentials |
+| ATTACHMENTS_UPLOAD_ACCESS_KEY_ID, ATTACHMENTS_UPLOAD_SECRET_ACCESS_KEY | Separate staging-only signing credentials; access key ID must differ from the private server key |
+| ATTACHMENTS_STAGING_BUCKET, ATTACHMENTS_FROZEN_BUCKET | Distinct private buckets; browser part signatures use staging credentials only |
+| ATTACHMENTS_TEMP_DIR | Existing absolute private spool directory, permissions0700 |
+| ATTACHMENTS_UPLOAD_TTL | Explicit duration from1s through1h |
+| ATTACHMENTS_WORK_TIMEOUT | Explicit processing budget from1ms through20s |
+| ATTACHMENTS_MAX_CONCURRENT_JOBS | Explicit integer from1 through16 |
+| ATTACHMENTS_ACCOUNT_RESERVED_BYTES, ATTACHMENTS_BATCH_RESERVED_BYTES | Explicit positive storage reservation budgets; no infrastructure defaults |
+| ATTACHMENTS_PRESIGN_TTL | Explicit positive part-signature duration, at most5min; part size remains8MiB |
+| ATTACHMENTS_SCANNER_NETWORK, ATTACHMENTS_SCANNER_ADDRESS | unix socket or private/loopback literal TCP endpoint; no public scanner or DNS host |
+| ATTACHMENTS_SCANNER_TIMEOUT | Explicit positive duration no greater than the work timeout |
+| ATTACHMENTS_SCANNER_MAX_BYTES | Explicit positive inspection bound no greater than250MiB |
+| ATTACHMENTS_SCANNER_CONFIG_VERSION | Desired configuration identifier only, never evidence of the running configuration |
+| ATTACHMENTS_PARSER_POLICY_VERSION | text-prose-v3 |
+| ATTACHMENTS_MAX_SIGNATURE_AGE | Explicit positive maximum signature age |
+| ATTACHMENTS_SCAN_FORMATS | text/plain; other uploaded formats remain held |
+
+Initiation and scan work use the existing durable queue with exact operation, message and read-count bindings. Old readers exclude attachment work. Each processing attempt retains its configured bound within the existing20s handler limit; the overall deadline is fixed at first claim plus five original budgets. A read that crashes before claim does not create a processing lease. Technical scan failures preserve the original work, receipt and durable backoff. Exhausted scans can record and acknowledge a held terminal outcome on a later delivery without object I/O or renewed processing time. Unknown finalize outcomes remain retained. Acknowledgement requires the original durable effect and current queue lease after blocking effect checks and archive writes. Cleanup work is not enabled.
 
 ## Start locally
 

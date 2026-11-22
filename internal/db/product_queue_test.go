@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
 	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
@@ -106,17 +107,18 @@ func productAttachmentFixture(t *testing.T) (financeFixture, *db.CourseworkStore
 }
 
 func TestDisposableProductQueueAttachmentLifecycle(t *testing.T) {
-	f, _, store, service, objects, material := productAttachmentFixture(t)
+	f, course, store, service, objects, material := productAttachmentFixture(t)
 	upload, err := service.CreateUpload(f.ctx, f.session, material, uuid.NewString(), attachments.UploadInput{ExpectedRevision: 1, Filename: "notes.txt", Bytes: int64(len(objects.content))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	base := db.NewStore(f.pool, bytes.Repeat([]byte{8}, 32))
-	released := db.NewMediaDiscoveryQueue(base, nil, false, false, false, false)
+	released := db.NewProductQueue(db.NewMediaDiscoveryQueue(base, nil, false, false, false, false), course, true)
 	ctx, cancel := context.WithTimeout(f.ctx, 15*time.Second)
 	defer cancel()
 	queue := &productObservedQueue{Queue: released, cancel: cancel}
 	completion := uuid.NewString()
+	handle := attachmentruntime.Route(service, nil)
 	err = (jobs.Worker{Queue: queue, PollInterval: time.Millisecond, Handle: func(ctx context.Context, msg jobs.Message) error {
 		if msg.ReadCount != 1 || msg.ID <= 0 {
 			t.Fatal("delivery identity lost", msg)
@@ -124,7 +126,7 @@ func TestDisposableProductQueueAttachmentLifecycle(t *testing.T) {
 		if err := released.Archive(ctx, msg); !errors.Is(err, db.ErrStaleAttempt) {
 			t.Fatal("premature attachment acknowledgement", err)
 		}
-		if err := service.HandleWork(ctx, msg); err != nil {
+		if err := handle(ctx, msg); err != nil {
 			return err
 		}
 		if msg.OperationKey == upload.ID {
@@ -162,13 +164,13 @@ func TestDisposableProductQueueAttachmentLifecycle(t *testing.T) {
 }
 
 func TestDisposableProductQueueAttachmentAvailability(t *testing.T) {
-	f, _, _, service, objects, material := productAttachmentFixture(t)
+	f, course, _, service, objects, material := productAttachmentFixture(t)
 	upload, err := service.CreateUpload(f.ctx, f.session, material, uuid.NewString(), attachments.UploadInput{ExpectedRevision: 1, Filename: "notes.txt", Bytes: int64(len(objects.content))})
 	if err != nil {
 		t.Fatal(err)
 	}
 	base := db.NewStore(f.pool, bytes.Repeat([]byte{8}, 32))
-	for _, q := range []jobs.Queue{base, db.NewLiveQueue(base, nil, false, false, false), db.NewMediaDiscoveryQueue(base, nil, false, false, false, false)} {
+	for _, q := range []jobs.Queue{base, db.NewLiveQueue(base, nil, false, false, false), db.NewMediaDiscoveryQueue(base, nil, false, false, false, false), db.NewProductQueue(db.NewLiveQueue(base, nil, false, false, false), course, false)} {
 		if msg, err := q.Next(f.ctx); err != nil || msg != nil {
 			t.Fatal("disabled reader spent attachment delivery", msg, err)
 		}
@@ -177,7 +179,7 @@ func TestDisposableProductQueueAttachmentAvailability(t *testing.T) {
 	if err = f.owner.QueryRow(f.ctx, "SELECT q.read_ct FROM pgmq.q_lawyerbano_jobs q JOIN app.attachment_work w ON w.message_id=q.msg_id WHERE w.id=$1", upload.ID).Scan(&readCount); err != nil || readCount != 0 {
 		t.Fatal("disabled poll spent delivery", readCount, err)
 	}
-	released := db.NewLiveQueue(base, nil, false, false, false)
+	released := db.NewProductQueue(db.NewLiveQueue(base, nil, false, false, false), course, true)
 	if _, err = f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true WHERE singleton"); err != nil {
 		t.Fatal(err)
 	}
