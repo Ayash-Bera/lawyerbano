@@ -15,6 +15,7 @@ import { LiveClassPage } from "./live-class";
 import { LiveHosts } from "./live-hosts";
 import { DiscussionWorkspace } from "./discussions";
 import { AnnouncementWorkspace } from "./announcements";
+import { FollowupWorkspace } from "./followup";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -51,7 +52,8 @@ const spaces = {
       ["Overview", ""],
       ["Students", "/students"],
       ["Purchases", "/purchases"],
-      ["Enquiries", "/leads"],
+      ["Contacts", "/leads"],
+      ["Events", "/events"],
       ["Courses", "/courses"],
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
@@ -91,7 +93,9 @@ export function WorkspaceShell({
         returnTo={space.base + current}
         roles={
           role === "staff"
-            ? ["super_admin", "admin"]
+            ? current === "/leads"
+              ? ["super_admin", "admin", "instructor"]
+              : ["super_admin", "admin"]
             : role === "instructor"
               ? ["super_admin", "instructor"]
               : undefined
@@ -111,12 +115,20 @@ export function WorkspaceShell({
             className="workspace-nav"
           >
             {role === "instructor" && (
-              <Link href="/staff/exports">Financial exports</Link>
+              <>
+                <Link href="/staff/exports">Financial exports</Link>
+                <InstructorContactExports />
+              </>
+            )}
+            {role === "staff" && state.status === "authenticated" && state.me.account.role === "instructor" && (
+              <Link href="/teach">Instructor workspace</Link>
             )}
             {space.links
+              .filter(([, path]) => role !== "staff" || state.status !== "authenticated" || state.me.account.role !== "instructor" || path === "/leads")
               .filter(
                 ([, path]) =>
                   (path !== "/permissions" &&
+                    path !== "/events" &&
                     !(role === "staff" && path === "/questions")) ||
                   (state.status === "authenticated" &&
                     state.me.account.role === "super_admin"),
@@ -177,8 +189,12 @@ export function WorkspaceShell({
               <Documents documentId={section[1]} />
             ) : role === "staff" && current === "/students" ? (
               <StaffList kind="students" />
-            ) : role === "staff" && current === "/leads" ? (
-              <StaffList kind="leads" />
+            ) : role === "staff" && section.length === 1 &&
+              (section[0] === "leads" || section[0] === "purchases" || section[0] === "events") ? (
+              <SessionGate returnTo={space.base + current} roles={section[0] === "events" ? ["super_admin"]
+                : section[0] === "leads" ? ["super_admin", "admin", "instructor"] : ["super_admin", "admin"]}>
+                <WorkspaceFollowup view={section[0]} />
+              </SessionGate>
             ) : role === "staff" && current === "/permissions" ? (
               <StaffPermissions />
             ) : role === "staff" &&
@@ -198,7 +214,7 @@ export function WorkspaceShell({
                   Review the people behind the learning.
                 </h2>
                 <p className="mt-5 text-sm leading-7 text-muted-foreground">
-                  Student and callback lists are view-only. Only super admin can
+                  Student and contact lists are view-only. Only super admin can
                   change roles, account access and scoped permissions.
                 </p>
                 <div className="mt-7 flex flex-wrap gap-3">
@@ -209,7 +225,7 @@ export function WorkspaceShell({
                     className={buttonVariants({ variant: "outline" })}
                     href="/staff/leads"
                   >
-                    View enquiries
+                    View contacts
                   </Link>
                 </div>
               </section>
@@ -247,16 +263,8 @@ function WorkspaceProduct({
   batchId?: string;
   questionId?: string;
 }) {
-  const { state, controller } = useSession();
+  const { controller, capabilities } = useWorkspaceCapabilities();
   const title = resource === "questions" ? "Questions" : "Announcements";
-  const identity = state.status === "authenticated"
-    ? `${state.me.account.id}:${state.me.account.role}:${state.me.account.revision}`
-    : "";
-  const capabilities = useQuery({
-    queryKey: ["workspace-capabilities", identity],
-    queryFn: () => controller.request(() => controller.client.capabilities()),
-    enabled: state.status === "authenticated",
-  });
   if (capabilities.isPending || capabilities.isFetching)
     return <p role="status">Checking {title} availability...</p>;
   if (capabilities.isError)
@@ -266,4 +274,39 @@ function WorkspaceProduct({
   if (resource === "announcements")
     return <AnnouncementWorkspace space={role} client={controller.client.announcements} />;
   return <DiscussionWorkspace space={role} client={controller.client.discussions} batchId={batchId} questionId={questionId} />;
+}
+
+function useWorkspaceCapabilities() {
+  const { state, controller } = useSession();
+  const identity = state.status === "authenticated"
+    ? `${state.me.account.id}:${state.me.account.role}:${state.me.account.revision}`
+    : "";
+  const capabilities = useQuery({
+    queryKey: ["workspace-capabilities", identity],
+    queryFn: () => controller.request(() => controller.client.capabilities()),
+    enabled: state.status === "authenticated",
+  });
+  return { state, controller, identity, capabilities };
+}
+
+function WorkspaceFollowup({ view }: { view: "leads" | "purchases" | "events" }) {
+  const { controller, capabilities } = useWorkspaceCapabilities();
+  if (capabilities.isPending || capabilities.isFetching)
+    return <p role="status">Checking follow-up availability...</p>;
+  if (capabilities.isError)
+    return <RequestError error={capabilities.error} retry={() => void capabilities.refetch()} />;
+  if (!capabilities.data.followup)
+    return <UnavailableFeature title="Follow-up tools are not available yet." description="Contact, purchase and event tools will appear when their protected service is ready." />;
+  return <FollowupWorkspace client={controller.client.followup} view={view} />;
+}
+
+function InstructorContactExports() {
+  const { state, controller, identity, capabilities } = useWorkspaceCapabilities();
+  const scopes = useQuery({
+    queryKey: ["followup", identity, "scopes"],
+    queryFn: () => controller.request(() => controller.client.followup.scopes()),
+    enabled: state.status === "authenticated" && capabilities.data?.followup === true,
+  });
+  if (capabilities.isFetching || !capabilities.data?.followup || scopes.isFetching || scopes.isError || !scopes.data?.export.length) return null;
+  return <Link href="/staff/leads">Contact exports</Link>;
 }

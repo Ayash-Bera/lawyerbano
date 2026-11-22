@@ -217,6 +217,32 @@ describe("public API boundary", () => {
       live_classes: false,
       discussions: false,
       announcements: false,
+      followup: false,
     });
+  });
+});
+
+describe("composed followup transport", () => {
+  const key = "33333333-3333-4333-8333-333333333333";
+  it("loads current staff scopes through the central private transport", async () => {
+    status = 200;
+    const scopes = { read: [], export: [{ kind: "platform" }], events: false, export_max_rows: 500 };
+    reply = { request_id: "scopes", data: scopes };
+    await expect(createApiClient(origin).followup.scopes()).resolves.toEqual(scopes);
+    expect(receivedUrl).toBe("/v1/staff/followup/scopes");
+    expect(receivedMethod).toBe("GET");
+  });
+  it("sends the exact export query and key without retrying an unavailable response", async () => {
+    status = 503;
+    reply = { request_id: "held", error: { code: "resource_unavailable", message: "Held" } };
+    const before = calls;
+    await expect(createApiClient(origin).followup.createExport({ scope: { kind: "platform" }, q: "law & practice", limit: 100 }, "local-csrf", key))
+      .rejects.toMatchObject({ status: 503, requestId: "held" });
+    expect(calls - before).toBe(1);
+    expect(receivedUrl).toBe("/v1/staff/followup/contact-exports");
+    expect(receivedMethod).toBe("POST");
+    expect(receivedHeaders["x-csrf-token"]).toBe("local-csrf");
+    expect(receivedHeaders["idempotency-key"]).toBe(key);
+    expect(JSON.parse(receivedBody)).toEqual({ query: { scope: { kind: "platform" }, q: "law & practice", limit: 100 }, expected_revision: 0 });
   });
 });
