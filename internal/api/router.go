@@ -38,6 +38,7 @@ type Options struct {
 	Announcements  *AnnouncementOptions
 	Coursework     *CourseworkOptions
 	Attachments    *AttachmentOptions
+	Notifications  *NotificationOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -100,6 +101,7 @@ func New(o Options) http.Handler {
 			"live_classes":     checkoutReady && live.Enabled,
 			"discussions":      productReady && o.Discussions != nil && !nilLiveDependency(o.Discussions.Repository),
 			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository),
+			"notifications":    productReady && o.Notifications != nil && !nilLiveDependency(o.Notifications.Repository),
 			"coursework":       productReady && o.Coursework.Available(),
 			"attachments":      productReady && o.Attachments.Available()})
 	})
@@ -247,6 +249,7 @@ func New(o Options) http.Handler {
 	o.FinanceAssets.mount(r, o.Identity)
 	MountDiscussions(r, o.Identity, o.Discussions)
 	MountAnnouncements(r, o.Identity, o.Announcements)
+	MountNotifications(r, o.Identity, o.Notifications)
 	currentProduct := func(ctx context.Context) error {
 		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery
@@ -306,7 +309,9 @@ func New(o Options) http.Handler {
 		}
 		r.Group(func(private chi.Router) {
 			private.Use(identityUnavailable)
-			private.Handle(prefix, http.NotFoundHandler())
+			if prefix != "/v1/notifications" {
+				private.Handle(prefix, http.NotFoundHandler())
+			}
 			private.Handle(prefix+"/*", http.NotFoundHandler())
 		})
 	}

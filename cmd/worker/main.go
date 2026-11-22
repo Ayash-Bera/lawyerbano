@@ -101,8 +101,10 @@ func run() error {
 		return fmt.Errorf("initialize recording discovery planning: %w", err)
 	}
 	var coursework *db.CourseworkStore
+	var notifications *db.NotificationStore
 	if accounts != nil && financial != nil {
 		coursework = db.NewCourseworkStore(pool, accounts, financial)
+		notifications = db.NewNotificationStore(pool, accounts, financial)
 	}
 	attachmentService, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
 	if err != nil {
@@ -159,6 +161,11 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if notifications != nil {
+					if err := cycleNotifications(ctx, notifications.Sync); err != nil && ctx.Err() == nil {
+						log.Warn("notification synchronization deferred")
+					}
+				}
 				if liveRuntime.handler.intake {
 					err := cycleLive(ctx, liveRuntime.store.ReconcileLive, liveRuntime.enqueue)
 					if err != nil && ctx.Err() == nil {
@@ -201,5 +208,9 @@ func run() error {
 	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
 	queue := db.NewMediaDiscoveryQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, cfg.Media.DiscoveryPlanning)
 	queue = db.NewProductQueue(queue, coursework, attachmentService.Available())
-	return (jobs.Worker{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log}).Run(ctx)
+	workers := []jobs.Worker{{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log}}
+	if notifications != nil {
+		workers = append(workers, jobs.Worker{Queue: notifications, Handle: notifications.Project, PollInterval: time.Second, Logger: log})
+	}
+	return runProductWorkers(ctx, workers...)
 }
