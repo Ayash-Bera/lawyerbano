@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { createApiClient } from "@/lib/api";
 import { createSessionController } from "@/lib/session";
 import type { Role } from "@/lib/identity-contract";
@@ -15,16 +16,24 @@ type Reply = { data: unknown; status?: number };
 const lost = { status: 503, data: { code: "unavailable", message: "Response lost" } };
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+function CaptureQueries({ capture }: { capture: (queries: QueryClient) => void }) {
+  capture(useQueryClient());
+  return null;
+}
+
 async function setup(role: Role, section: string[], options: { available?: boolean | "missing"; grant?: boolean; scopeStatus?: number; firstMutation?: Promise<Reply>; space?: "staff" | "instructor" } = {}) {
   let me = sessionFixture(role);
   me.account.id = id;
+  let capabilityFailure = false;
+  let queries!: QueryClient;
+  const capture = (value: QueryClient) => { queries = value; };
   const requests: string[] = [];
   const posts: { path: string; body: unknown; key: string | null }[] = [];
   vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
     const url = new URL(input);
     requests.push(url.pathname);
     if (url.pathname === "/v1/me") return jsonReply(me);
-    if (url.pathname === "/v1/capabilities") return jsonReply({ authentication: true, callbacks: true, checkout: false, live_classes: false,
+    if (url.pathname === "/v1/capabilities") return capabilityFailure ? jsonReply(lost.data, lost.status) : jsonReply({ authentication: true, callbacks: true, checkout: false, live_classes: false,
       ...(options.available === "missing" ? {} : { followup: options.available ?? true }) });
     if (url.pathname === "/v1/staff/followup/scopes") return options.scopeStatus
       ? jsonReply({ code: options.scopeStatus === 403 ? "forbidden" : "unavailable", message: "Not currently available" }, options.scopeStatus)
@@ -49,9 +58,14 @@ async function setup(role: Role, section: string[], options: { available?: boole
   const controller = createSessionController({ client: createApiClient("http://127.0.0.1:18115") });
   await controller.bootstrap();
   let page = 0;
-  const view = (next: string[], space = options.space ?? "staff") => <SessionProvider controller={controller}><WorkspaceShell key={page} role={space} section={next} /></SessionProvider>;
+  const view = (next: string[], space = options.space ?? "staff") => <SessionProvider controller={controller}><CaptureQueries capture={capture} /><WorkspaceShell key={page} role={space} section={next} /></SessionProvider>;
   const ui = render(view(section));
   return { requests, posts, navigate(next: string[], space?: "staff" | "instructor") { page++; ui.rerender(view(next, space)); },
+    async refreshCapabilities(fail: boolean) {
+      capabilityFailure = fail;
+      await act(() => queries.refetchQueries({ queryKey: ["workspace-capabilities"] }));
+      return queries.getQueryCache().find({ queryKey: ["workspace-capabilities"], exact: false })?.state;
+    },
     async switchAccount() { me = { ...me, account: { ...me.account, id: other, role: "student" } }; await act(() => controller.bootstrap()); },
   };
 }
@@ -91,6 +105,17 @@ it.each([true, false])("shows the instructor contact-export entry only for a cur
   await waitFor(() => expect(h.requests).toContain("/v1/staff/followup/scopes"));
   if (grant) expect((await screen.findByRole("link", { name: "Contact exports" })).getAttribute("href")).toBe("/staff/leads");
   else expect(screen.queryByRole("link", { name: "Contact exports" })).toBeNull();
+});
+
+it("hides instructor contact exports after a failed capability refresh despite cached availability", async () => {
+  const h = await setup("instructor", [], { space: "instructor" });
+  await screen.findByRole("link", { name: "Contact exports" });
+  const current = await h.refreshCapabilities(true);
+  expect(current?.status).toBe("error");
+  expect(current?.data).toMatchObject({ followup: true });
+  await waitFor(() => expect(screen.queryByRole("link", { name: "Contact exports" })).toBeNull());
+  await h.refreshCapabilities(false);
+  expect((await screen.findByRole("link", { name: "Contact exports" })).getAttribute("href")).toBe("/staff/leads");
 });
 
 it.each(["admin", "instructor", "student"] as const)("denies staff events to %s without loading event records", async (role) => {

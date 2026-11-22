@@ -297,6 +297,6 @@ function InstructorContactExports() {
     queryFn: () => controller.request(() => controller.client.followup.scopes()),
     enabled: state.status === "authenticated" && capabilities.data?.followup === true,
   });
-  if (capabilities.isFetching || !capabilities.data?.followup || scopes.isFetching || scopes.isError || !scopes.data?.export.length) return null;
+  if (capabilities.isFetching || capabilities.isError || !capabilities.data?.followup || scopes.isFetching || scopes.isError || !scopes.data?.export.length) return null;
   return <Link href="/staff/leads">Contact exports</Link>;
 }
