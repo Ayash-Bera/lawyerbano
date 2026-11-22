@@ -15,6 +15,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/discussions"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -104,6 +105,17 @@ func TestDisposableProductCentralHTTPJourney(t *testing.T) {
 		t.Fatal("unverified finance advertised products")
 	}
 	payment.SetReady(true)
+	scopesPath := "/v1/staff/announcement-scopes?kind=batch&limit=20"
+	scopes := productData[discussions.Page[announcements.ScopeChoice]](t, request("super", "GET", scopesPath, "", nil, 200))
+	if len(scopes.Items) != 1 || scopes.Items[0].Scope != (announcements.Scope{Kind: "batch", ID: f.request.BatchID}) || scopes.Items[0].Label == "" {
+		t.Fatal("current super-admin authoring choices", scopes)
+	}
+	if choices := productData[discussions.Page[announcements.ScopeChoice]](t, request("admin", "GET", scopesPath, "", nil, 200)); len(choices.Items) != 0 {
+		t.Fatal("ungranted admin received authoring scope", choices)
+	}
+	request("learner", "GET", scopesPath, "", nil, 403)
+	request("instructor", "GET", scopesPath, "", nil, 403)
+	request("", "GET", scopesPath, "", nil, 401)
 	for _, actor := range []string{"learner", "instructor", "super"} {
 		page := productData[discussions.Page[discussions.Batch]](t, request(actor, "GET", "/v1/discussion-batches", "", nil, 200))
 		if len(page.Items) != 1 || page.Items[0].ID != f.request.BatchID {
@@ -173,6 +185,28 @@ func TestDisposableProductCentralHTTPJourney(t *testing.T) {
 	if promoted.Publication == nil || promoted.Publication.Category != "promotional" || promoted.Publication.DeliveryStatus != "pending_delivery" {
 		t.Fatal("explicit promotional publication lost its category or implied delivery", promoted)
 	}
+	grant := announcementGrant(t, f, super, admin, models.Scope{Kind: "batch", ID: f.request.BatchID})
+	scopes = productData[discussions.Page[announcements.ScopeChoice]](t, request("admin", "GET", scopesPath, "", nil, 200))
+	if len(scopes.Items) != 1 || scopes.Items[0].Scope.ID != f.request.BatchID {
+		t.Fatal("current publication grant absent from chooser", scopes)
+	}
+	if choices := productData[discussions.Page[announcements.ScopeChoice]](t, request("admin", "GET", "/v1/staff/announcement-scopes?kind=platform", "", nil, 200)); len(choices.Items) != 0 {
+		t.Fatal("batch publication grant expanded to platform", choices)
+	}
+	adminDraft := productData[announcements.Receipt](t, request("admin", "POST", "/v1/staff/announcements", uuid.NewString(), draftInput, 201))
+	adminPublishPath, adminPublishKey := "/v1/staff/announcements/"+adminDraft.ID+"/publish", uuid.NewString()
+	request("admin", "POST", adminPublishPath, adminPublishKey, publish, 200)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.permission_grants SET revoked_at=clock_timestamp() WHERE id=$1", grant); err != nil {
+		t.Fatal(err)
+	}
+	if choices := productData[discussions.Page[announcements.ScopeChoice]](t, request("admin", "GET", scopesPath, "", nil, 200)); len(choices.Items) != 0 {
+		t.Fatal("revoked grant remained selectable", choices)
+	}
+	request("admin", "POST", adminPublishPath, adminPublishKey, publish, 403)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_sessions SET access_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", admin.ID); err != nil {
+		t.Fatal(err)
+	}
+	request("admin", "GET", scopesPath, "", nil, 401)
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.instructor_assignments SET revoked_at=clock_timestamp() WHERE id=$1", assignment); err != nil {
 		t.Fatal(err)
 	}
@@ -191,4 +225,5 @@ func TestDisposableProductCentralHTTPJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("super", "POST", publishPath, publishKey, publish, 401)
+	request("super", "GET", scopesPath, "", nil, 401)
 }

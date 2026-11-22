@@ -9,7 +9,7 @@ import (
 
 func TestProductMountsWithoutDependencies(t *testing.T) {
 	h := New(Options{})
-	for _, path := range []string{"/v1/discussion-batches", "/v1/announcements", "/v1/staff/announcements"} {
+	for _, path := range []string{"/v1/discussion-batches", "/v1/announcements", "/v1/staff/announcements", "/v1/staff/announcement-scopes?kind=batch"} {
 		t.Run(path, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
