@@ -4,7 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError, createApiClient } from "@/lib/api";
-import type { CourseworkClient } from "@/lib/coursework-api";
+import { createCourseworkClient, type CourseworkClient, type CourseworkTransport } from "@/lib/coursework-api";
+import type { z } from "zod";
 import type { Material, Upload } from "@/lib/coursework-contract";
 import type { Role } from "@/lib/identity-contract";
 import { createSessionController } from "@/lib/session";
@@ -39,7 +40,7 @@ function clientFixture() {
     downloadGrant: vi.fn<CourseworkClient["downloadGrant"]>(async () => ({ receipt_id: receiptId, expires_at: new Date(Date.now() + 60000).toISOString(), url: `https://files.test/v1/downloads/${"a".repeat(43)}` })),
   };
 }
-async function setup(role: Role, client = clientFixture(), enabled = true) {
+async function setup(role: Role, client: CourseworkClient = clientFixture(), enabled = true) {
   vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
     if (url.pathname !== "/v1/me") throw new Error("unexpected shared API request");
     return jsonReply(sessionFixture(role));
@@ -271,4 +272,89 @@ it("clears material content when removal loses current authority", async () => {
   await screen.findByText("Current access to these materials could not be verified. Refresh to check access again.");
   expect(screen.queryByText("Property notes")).toBeNull();
   expect(screen.queryByRole("button", { name: "Retry removal" })).toBeNull();
+});
+
+function realUploadClient(firstFailure?: "network" | "response") {
+  const calls: { key: string; input: { filename: string; bytes: number; expected_revision: number } }[] = [];
+  let uploads: Upload[] = [];
+  const transport: CourseworkTransport = {
+    async request<T>(path: string, schema: z.ZodType<T>) {
+      if (path.includes("/uploads?")) return schema.parse({ uploads, next_cursor: null });
+      if (path.startsWith("/v1/batches/")) return schema.parse({ materials: [draft], next_cursor: null });
+      if (path === `/v1/materials/${material}`) return schema.parse(draft);
+      throw new Error("unexpected read");
+    },
+    async requestWithStatus<T>(_path: string, schema: z.ZodType<T>, init?: RequestInit) {
+      const input = JSON.parse(String(init?.body));
+      const key = new Headers(init?.headers).get("Idempotency-Key")!;
+      calls.push({ key, input });
+      if (calls.length === 1 && firstFailure === "network") throw new ApiError("unreachable", 0);
+      if (calls.length === 1 && firstFailure === "response") return { data: schema.parse({ accepted: true }), status: 202 };
+      const upload = { ...pending, id: key, operation_id: key, filename: input.filename, expected_bytes: input.bytes, binding: { ...pending.binding, owner_id: receiptId } };
+      uploads = [upload];
+      return { data: schema.parse(upload), status: 202 };
+    },
+    mutation: (method, csrf, body, key) => ({ method, headers: { "X-CSRF-Token": csrf, "Idempotency-Key": key ?? "" }, body: JSON.stringify(body) }),
+    error: (code, status) => new ApiError(code, status ?? 0),
+  };
+  return { client: createCourseworkClient(transport, { uploadOrigins: [], transferTimeoutMs: 3000 }), calls };
+}
+
+it.each(["bad\\name.txt", "bad\nname.txt"])("corrects local filename %j without sending or freezing an upload intent", async filename => {
+  const { client, calls } = realUploadClient();
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await userEvent.upload(await screen.findByLabelText("Add file"), new File(["abc"], filename));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare upload" }));
+  await screen.findByRole("alert");
+  expect(calls).toHaveLength(0);
+  expect(screen.getByLabelText("Add file")).toBeEnabled();
+  await userEvent.upload(screen.getByLabelText("Add file"), new File(["abc"], "notes.txt"));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare upload" }));
+  await screen.findByText("Ready to transfer");
+  expect(calls).toHaveLength(1);
+  expect(calls[0].input).toEqual({ expected_revision: 1, filename: "notes.txt", bytes: 3 });
+});
+
+it.each(["network", "response"] as const)("retains the original upload intent after an uncertain %s outcome", async failure => {
+  const { client, calls } = realUploadClient(failure);
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await userEvent.upload(await screen.findByLabelText("Add file"), new File(["abc"], "notes.txt"));
+  await userEvent.click(screen.getByRole("button", { name: "Prepare upload" }));
+  await screen.findByRole("alert");
+  expect(screen.getByLabelText("Add file")).toBeDisabled();
+  await userEvent.click(screen.getByRole("button", { name: "Retry upload preparation" }));
+  await screen.findByText("Ready to transfer");
+  expect(calls).toHaveLength(2);
+  expect(calls[1]).toEqual(calls[0]);
+});
+
+it("retries the exact failed material detail read without replaying a mutation", async () => {
+  const client = clientFixture();
+  client.material.mockRejectedValueOnce(new ApiError("unavailable", 503));
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await screen.findByRole("alert");
+  expect(client.material).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: "Retry material details" }));
+  await screen.findByLabelText("Add file");
+  expect(client.material).toHaveBeenCalledTimes(2);
+  expect(client.material.mock.calls[1]).toEqual([material]);
+  expect(client.createMaterial).not.toHaveBeenCalled();
+  expect(client.editMaterial).not.toHaveBeenCalled();
+  expect(client.createUpload).not.toHaveBeenCalled();
+});
+
+it("hides the editor when a retried detail read loses access", async () => {
+  const client = clientFixture();
+  client.material.mockRejectedValueOnce(new ApiError("unavailable", 503)).mockRejectedValueOnce(new ApiError("forbidden", 403));
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Retry material details" }));
+  await screen.findByText("Current access to these materials could not be verified. Refresh to check access again.");
+  expect(screen.queryByLabelText("Add file")).toBeNull();
+  expect(screen.queryByText("Property notes")).toBeNull();
+  expect(client.material).toHaveBeenCalledTimes(2);
+  expect(client.createUpload).not.toHaveBeenCalled();
 });

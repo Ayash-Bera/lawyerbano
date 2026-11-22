@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import type { CourseworkClient } from "@/lib/coursework-api";
 import type { DownloadGrant, Material, MaterialInput, Part, Upload } from "@/lib/coursework-contract";
+import { uploadInputSchema } from "@/lib/coursework-contract";
 import { canonicalIdSchema } from "@/lib/identifiers";
 import type { CourseworkSpace } from "./coursework-overview";
 import { useSession } from "./session-provider";
@@ -122,7 +123,7 @@ function MaterialEditor({ client, materialId, batchId, availability, onDenied, o
   const [removing, setRemoving] = useState(false);
   const query = useQuery({ queryKey: ["coursework-material", materialId], queryFn: () => request(() => client.material(materialId)) });
   const refresh = async () => { await query.refetch(); };
-  if (query.isError) return <p role="alert">Material details are unavailable. Refresh materials to check current access.</p>;
+  if (query.isError) return <div className="space-y-3"><p role="alert">Material details are unavailable. Retry to check current access.</p><Button variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>Retry material details</Button></div>;
   if (query.isPending) return <p role="status">Loading material details...</p>;
   const material = query.data;
   if (material.batch_id !== batchId) return <p role="alert">This material does not belong to the selected batch.</p>;
@@ -172,6 +173,7 @@ function NewUpload({ client, material, onDenied, onCreated }: EditorContext & { 
   const intent = useRef<{ key: string; file: File; revision: number } | undefined>(undefined);
   const start = async () => {
     if (!file || busy) return;
+    if (!intent.current && !uploadInputSchema.safeParse({ expected_revision: material.revision, filename: file.name, bytes: file.size }).success) { setInvalid(true); return; }
     intent.current ??= { key: crypto.randomUUID(), file, revision: material.revision };
     const saved = intent.current;
     setBusy(true); setError(false); setInvalid(false);
