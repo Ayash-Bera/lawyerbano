@@ -300,6 +300,7 @@ CREATE TABLE app.coursework_material_files (
 CREATE INDEX coursework_material_file_receipt ON app.coursework_material_files(receipt_id,material_id,batch_id);
 CREATE TABLE app.attachment_download_grants (
  token_hash bytea PRIMARY KEY CHECK(octet_length(token_hash)=32),
+ operation_id uuid NOT NULL,
  account_id uuid NOT NULL REFERENCES app.accounts(id),
  session_id uuid NOT NULL REFERENCES app.identity_sessions(id),
  receipt_id uuid NOT NULL REFERENCES app.attachment_receipts(id),
@@ -310,9 +311,11 @@ CREATE TABLE app.attachment_download_grants (
  issued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  expires_at timestamptz NOT NULL,
  consumed_at timestamptz,
+ UNIQUE(account_id,operation_id),
  FOREIGN KEY(receipt_id,material_id,batch_id) REFERENCES app.attachment_receipts(id,material_id,batch_id),
  FOREIGN KEY(material_id,batch_id,material_revision) REFERENCES app.coursework_material_revisions(material_id,batch_id,revision),
  CHECK(expires_at>issued_at AND expires_at<=issued_at+interval '60 seconds'),
+ CHECK(consumed_at IS NULL OR (consumed_at>=issued_at AND consumed_at<expires_at)),
  CHECK((material_id IS NULL)=(material_revision IS NULL))
 );
 CREATE INDEX attachment_grant_account ON app.attachment_download_grants(account_id,expires_at);
@@ -320,6 +323,16 @@ CREATE INDEX attachment_grant_session ON app.attachment_download_grants(session_
 CREATE INDEX attachment_grant_receipt ON app.attachment_download_grants(receipt_id,material_id,batch_id);
 CREATE INDEX attachment_grant_material ON app.attachment_download_grants(material_id,batch_id,material_revision);
 CREATE INDEX attachment_grant_batch ON app.attachment_download_grants(batch_id);
+CREATE FUNCTION app.protect_attachment_grant() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF (to_jsonb(NEW)-'consumed_at') IS DISTINCT FROM (to_jsonb(OLD)-'consumed_at')
+  OR OLD.consumed_at IS NOT NULL OR NEW.consumed_at IS NULL THEN
+  RAISE EXCEPTION 'attachment grant identity and consumption are immutable' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION app.protect_attachment_grant() FROM PUBLIC,lawyerbano_runtime;
+CREATE TRIGGER attachment_grant_provenance BEFORE UPDATE ON app.attachment_download_grants FOR EACH ROW EXECUTE FUNCTION app.protect_attachment_grant();
 
 DO $$
 DECLARE t text;

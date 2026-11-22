@@ -33,6 +33,7 @@ func (o *AttachmentOptions) Mount(router chi.Router, account *IdentityOptions, c
 			})
 		})
 		r.Get("/v1/uploads/{id}", o.upload)
+		r.With(account.mutation).Post("/v1/files/{id}/download-grants", o.downloadGrant)
 		r.Group(func(r chi.Router) {
 			r.Use(account.mutation, liveRoles("admin", "instructor", "super_admin"))
 			r.Post("/v1/materials/{id}/uploads", o.createUpload)

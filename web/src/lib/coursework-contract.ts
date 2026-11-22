@@ -25,3 +25,6 @@ export type Upload = z.infer<typeof uploadSchema>;
 export type UploadInput = z.infer<typeof uploadInputSchema>;
 export type Part = z.infer<typeof partSchema>;
 export type SignedPart = z.infer<typeof signedPartSchema>;
+
+export const downloadGrantSchema = z.strictObject({ receipt_id: id, expires_at: timestamp, url: z.url() });
+export type DownloadGrant = z.infer<typeof downloadGrantSchema>;

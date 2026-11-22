@@ -5,3 +5,4 @@ ALTER TABLE app.coursework_assignments DROP CONSTRAINT coursework_assignments_id
 DROP TABLE app.coursework_material_revisions,app.coursework_assignment_revisions,app.coursework_materials,app.coursework_assignments;
 DROP FUNCTION app.protect_attachment_work();
 DROP FUNCTION app.protect_attachment_transfer();
+DROP FUNCTION app.protect_attachment_grant();

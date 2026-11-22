@@ -31,6 +31,7 @@ type Repository interface {
 	FinishWork(context.Context, Work) error
 }
 type Options struct {
+	GrantKey                                                              []byte
 	TempDir, FilesOrigin                                                  string
 	UploadTTL, GrantTTL, TransferTimeout, WorkTimeout, LeaseRenewInterval time.Duration
 	MaxConcurrentJobs                                                     int
@@ -59,6 +60,10 @@ func NewService(repository Repository, objects ObjectStore, scanner Scanner, opt
 	if c, ok := scanner.(*ClamdScanner); ok && c.options.Timeout > options.WorkTimeout {
 		return nil, ErrValidation
 	}
+	if err := validateDownloadOptions(options); err != nil {
+		return nil, err
+	}
+	options.GrantKey = slices.Clone(options.GrantKey)
 	options.ScanPolicy.Formats = slices.Clone(options.ScanPolicy.Formats)
 	return &Service{repository: repository, objects: objects, scanner: scanner, options: options, slots: make(chan struct{}, options.MaxConcurrentJobs)}, nil
 }

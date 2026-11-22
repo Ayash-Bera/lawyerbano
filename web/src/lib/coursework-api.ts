@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { canonicalIdSchema as id } from "./identifiers";
-import { courseworkBatchesSchema, courseworkOperationSchema, materialInputSchema, materialSchema, materialsSchema, partSchema, signedPartSchema, uploadInputSchema, uploadSchema, type MaterialInput, type Part, type SignedPart, type UploadInput } from "./coursework-contract";
+import { courseworkBatchesSchema, courseworkOperationSchema, downloadGrantSchema, materialInputSchema, materialSchema, materialsSchema, partSchema, signedPartSchema, uploadInputSchema, uploadSchema, type MaterialInput, type Part, type SignedPart, type UploadInput } from "./coursework-contract";
 
 export type CourseworkTransport = {
   request<T>(path: string, schema: z.ZodType<T>, init?: RequestInit): Promise<T>;
@@ -8,13 +8,18 @@ export type CourseworkTransport = {
   mutation(method: string, csrf: string, body?: unknown, key?: string): RequestInit;
   error(code: string, status?: number): Error;
 };
-export function createCourseworkClient(transport: CourseworkTransport, options: { uploadOrigins: readonly string[]; transferTimeoutMs: number }) {
+export function createCourseworkClient(transport: CourseworkTransport, options: { uploadOrigins: readonly string[]; transferTimeoutMs: number; filesOrigin?: string }) {
   const origins = new Set(options.uploadOrigins.map((origin) => {
     const parsed = new URL(origin);
     if (parsed.protocol !== "https:" || parsed.origin !== origin || parsed.username || parsed.password) throw transport.error("invalid_upload_configuration");
     return origin;
   }));
   if (!Number.isSafeInteger(options.transferTimeoutMs) || options.transferTimeoutMs <= 0 || options.transferTimeoutMs > 30000) throw transport.error("invalid_upload_configuration");
+  const filesOrigin = options.filesOrigin;
+  if (filesOrigin) {
+    const parsed = new URL(filesOrigin);
+    if (parsed.protocol !== "https:" || parsed.origin !== filesOrigin || parsed.username || parsed.password) throw transport.error("invalid_download_configuration");
+  }
   const identifier = (value: string) => {
     if (!id.safeParse(value).success) throw transport.error("validation");
     return value;
@@ -79,6 +84,14 @@ export function createCourseworkClient(transport: CourseworkTransport, options: 
       const result = await transport.requestWithStatus(`/v1/uploads/${identifier(upload)}/complete`, uploadSchema, transport.mutation("POST", csrf, { expected_revision: revision, parts: parts.map((part) => partSchema.parse(part)) }, identifier(key)), true);
       if (![200, 202].includes(result.status) || result.data.id !== upload) throw transport.error("invalid_response");
       return result.data;
+    },
+    async downloadGrant(receipt: string, revision: number, key: string, csrf: string) {
+      if (!filesOrigin) throw transport.error("downloads_unavailable");
+      if (!Number.isSafeInteger(revision) || revision < 1) throw transport.error("validation");
+      const result = await transport.request(`/v1/files/${identifier(receipt)}/download-grants`, downloadGrantSchema, transport.mutation("POST", csrf, { expected_revision: revision }, identifier(key)));
+      const target = new URL(result.url);
+      if (result.receipt_id !== receipt || Date.parse(result.expires_at) <= Date.now() || target.origin !== filesOrigin || target.username || target.password || target.search || target.hash || !/^\/v1\/downloads\/[A-Za-z0-9_-]{43}$/u.test(target.pathname)) throw transport.error("invalid_response");
+      return result;
     },
     async uploadPart(part: SignedPart, bytes: Blob, signal?: AbortSignal): Promise<Part> {
       const parsed = signedPartSchema.safeParse(part);

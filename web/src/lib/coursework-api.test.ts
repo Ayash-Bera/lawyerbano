@@ -39,3 +39,21 @@ it("uses an allowlisted binary transfer without credentials or redirects", async
   await expect(client.uploadPart({ ...part, headers: { Cookie: "private" } }, new Blob(["abc"]))).rejects.toThrow("invalid_upload_target");
   expect(put).toHaveBeenCalledTimes(1);
 });
+
+it("validates download grants against the configured isolated origin", async () => {
+  let data = { receipt_id: material, expires_at: new Date(Date.now() + 60000).toISOString(), url: "https://files.test/v1/downloads/" + "a".repeat(43) };
+  const request = vi.fn(async <T>(path: string, schema: z.ZodType<T>) => { void path; return schema.parse(data); });
+  const transport = { request, requestWithStatus: vi.fn(), mutation, error } as CourseworkTransport;
+  const client = createCourseworkClient(transport, { uploadOrigins: [], transferTimeoutMs: 3000, filesOrigin: "https://files.test" });
+  expect((await client.downloadGrant(material, 2, key, "csrf")).receipt_id).toBe(material);
+  expect(request.mock.calls[0][0]).toBe(`/v1/files/${material}/download-grants`);
+  expect(mutation).toHaveBeenCalledWith("POST", "csrf", { expected_revision: 2 }, key);
+  for (const url of ["https://foreign.test/v1/downloads/" + "a".repeat(43), "https://files.test/raw/object", data.url + "?redirect=1"]) {
+    data = { ...data, url };
+    await expect(client.downloadGrant(material, 2, key, "csrf")).rejects.toThrow("invalid_response");
+  }
+  const unavailable = createCourseworkClient(transport, { uploadOrigins: [], transferTimeoutMs: 3000 });
+  const calls = request.mock.calls.length;
+  await expect(unavailable.downloadGrant(material, 2, key, "csrf")).rejects.toThrow("downloads_unavailable");
+  expect(request).toHaveBeenCalledTimes(calls);
+});
