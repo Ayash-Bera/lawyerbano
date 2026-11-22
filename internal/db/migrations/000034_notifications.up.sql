@@ -150,6 +150,16 @@ BEGIN
  IF NOT FOUND OR NOT app.fence_notification(work,id,delivery,gen) OR NOT EXISTS(SELECT 1 FROM app.notification_attempts a WHERE a.work_id=work AND a.generation=gen AND a.msg_id=id AND a.read_count=delivery) THEN RETURN false; END IF;
  RETURN pgmq.archive('lawyerbano_notifications',id);
 END $$;
+CREATE FUNCTION app.fence_notification_archive(work uuid,id bigint,delivery integer,generation bigint) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE q record;
+BEGIN
+ SELECT * INTO q FROM pgmq.a_lawyerbano_notifications WHERE msg_id=id FOR SHARE;
+ RETURN FOUND AND q.read_ct=delivery AND q.vt>clock_timestamp() AND q.message=jsonb_build_object('kind','notification_project','operation_key',work::text)
+ AND EXISTS(SELECT 1 FROM app.notification_schedules s JOIN app.notification_work w ON w.id=s.work_id AND w.generation=s.generation
+ JOIN app.notification_sources source ON source.id=w.source_id
+ JOIN app.notification_attempts a ON a.work_id=w.id AND a.generation=s.generation AND a.msg_id=s.msg_id AND a.read_count=delivery AND a.source_hash=source.binding_hash
+ WHERE s.work_id=work AND s.generation=fence_notification_archive.generation AND s.msg_id=fence_notification_archive.id);
+END $$;
 CREATE FUNCTION app.quarantine_notification(id bigint,delivery integer) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE q record;
 BEGIN
@@ -160,5 +170,5 @@ BEGIN
  INSERT INTO app.notification_queue_rejections(msg_id,read_count,message_hash,reason) VALUES(id,delivery,sha256(convert_to(q.message::text,'UTF8')),'invalid_contract');
  RETURN pgmq.archive('lawyerbano_notifications',id);
 END $$;
-REVOKE ALL ON FUNCTION app.enqueue_notification(uuid),app.read_notification(),app.fence_notification(uuid,bigint,integer,bigint),app.archive_notification(uuid,bigint,integer),app.quarantine_notification(bigint,integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.enqueue_notification(uuid),app.read_notification(),app.fence_notification(uuid,bigint,integer,bigint),app.archive_notification(uuid,bigint,integer),app.quarantine_notification(bigint,integer) TO lawyerbano_runtime;
+REVOKE ALL ON FUNCTION app.enqueue_notification(uuid),app.read_notification(),app.fence_notification(uuid,bigint,integer,bigint),app.archive_notification(uuid,bigint,integer),app.quarantine_notification(bigint,integer),app.fence_notification_archive(uuid,bigint,integer,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.enqueue_notification(uuid),app.read_notification(),app.fence_notification(uuid,bigint,integer,bigint),app.archive_notification(uuid,bigint,integer),app.quarantine_notification(bigint,integer),app.fence_notification_archive(uuid,bigint,integer,bigint) TO lawyerbano_runtime;

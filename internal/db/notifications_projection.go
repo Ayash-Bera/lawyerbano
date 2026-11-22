@@ -240,6 +240,18 @@ func (s *NotificationStore) Project(parent context.Context, m jobs.Message) erro
 		if err != nil {
 			return err
 		}
+		if w.State == "in_app_stored" {
+			if err = s.completedAt(ctx, tx, w, p); err != nil {
+				return err
+			}
+			if err = notificationOutcome(ctx, tx, w, m, p, pref, account.Revision, w.State, w.Reason); err != nil {
+				return err
+			}
+			if err = s.completedAt(ctx, tx, w, p); err != nil {
+				return err
+			}
+			return notificationFence(ctx, tx, m, w.Generation)
+		}
 		state, reason := "in_app_stored", ""
 		source, sourceErr := s.sourceAt(ctx, tx, w.Source.Kind, w.Source.EventID, w.Account, p)
 		if sourceErr != nil {

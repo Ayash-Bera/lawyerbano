@@ -168,3 +168,45 @@ func TestDisposableNotificationsAuthorityExpiresDuringAttemptWrite(t *testing.T)
 		t.Fatal(count, err)
 	}
 }
+
+func TestDisposableNotificationsCompletedArchiveFinalFence(t *testing.T) {
+	for _, mode := range []string{"lease", "security", "source"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newNotificationFixture(t)
+			s, m := notificationQueued(t, f)
+			if err := s.Project(f.ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			effect := "PERFORM pg_sleep(1.2);"
+			if mode == "lease" {
+				if _, err := f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_notifications SET vt=clock_timestamp()+interval '1 second' WHERE msg_id=$1", m.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if mode == "security" {
+				if _, err := f.owner.Exec(f.ctx, "UPDATE app.identity_security SET checked_at=clock_timestamp()-interval '299 seconds' WHERE issuer=$1 AND subject=$2", f.session.Key.Issuer, f.session.Key.Subject); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				effect = "UPDATE app.purchase_outbox SET payload=convert_to('{}','UTF8') WHERE kind='purchase_notification';"
+			}
+			if _, err := f.owner.Exec(f.ctx, "CREATE FUNCTION app.notification_test_archive_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+effect+" RETURN NEW; END $$; CREATE TRIGGER notification_test_archive_wait BEFORE INSERT ON pgmq.a_lawyerbano_notifications FOR EACH ROW EXECUTE FUNCTION app.notification_test_archive_wait()"); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := f.owner.Exec(f.ctx, "DROP TRIGGER notification_test_archive_wait ON pgmq.a_lawyerbano_notifications; DROP FUNCTION app.notification_test_archive_wait()"); err != nil {
+					t.Error(err)
+				}
+			})
+			if err := s.Archive(f.ctx, m); err == nil {
+				t.Fatal("invalid final proof archived after write wait")
+			}
+			var n int
+			if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM pgmq.q_lawyerbano_notifications WHERE msg_id=$1", m.ID).Scan(&n); err != nil || n != 1 {
+				t.Fatal("unresolved delivery removed", n, err)
+			}
+			if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM pgmq.a_lawyerbano_notifications WHERE msg_id=$1", m.ID).Scan(&n); err != nil || n != 0 {
+				t.Fatal("invalid delivery archived", n, err)
+			}
+		})
+	}
+}

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createSessionController } from "@/lib/session";
 import { createApiClient, ApiError } from "@/lib/api";
 import { createNotificationsClient } from "@/lib/notifications-client";
@@ -50,4 +50,33 @@ it("keeps promotions opt-in separate and states that push is unavailable",async(
   const choice=await screen.findByRole("checkbox",{name:"Promotional notifications"});expect(choice).not.toBeChecked();
   expect(screen.getByText(/Push notifications are unavailable/)).toBeTruthy();fireEvent.click(choice);fireEvent.click(screen.getByRole("button",{name:"Save preferences"}));
   await waitFor(()=>expect(changes).toEqual([{promotions_in_app:true,expected_revision:1}]));
+});
+
+it.each(["Refresh notifications", "Mark read", "Older notifications", "Newest notifications"])("clears pending detail access on %s and ignores its late response", async (action) => {
+  let finish: ((value: unknown) => void) | undefined;
+  let details = 0;
+  const h = await setup(async (path) => {
+    if (path.endsWith("/read")) return { ...item, read_at: "2026-01-02T00:00:00Z" };
+    if (path === `/v1/notifications/${id}`) {
+      details++;
+      if (details === 1) return new Promise((resolve) => { finish = resolve; });
+      return item;
+    }
+    return { items: [item], next_cursor: path.includes("cursor=") ? null : id };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  if (action === "Newest notifications") {
+    fireEvent.click(await screen.findByRole("button", { name: "Older notifications" }));
+    await screen.findByRole("button", { name: "Newest notifications" });
+  }
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  expect(screen.getByText("Checking current access...")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: action }));
+  await waitFor(() => expect(screen.queryByText("Checking current access...")).toBeNull());
+  await act(async () => { finish?.(item); });
+  expect(screen.queryByRole("region", { name: "Notification details" })).toBeNull();
+  expect(screen.queryByText("Checking current access...")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  expect(await screen.findByRole("link", { name: "View purchase" })).toHaveAttribute("href", `/orders/${id}`);
 });

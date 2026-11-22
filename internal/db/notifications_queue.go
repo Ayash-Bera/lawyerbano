@@ -103,28 +103,14 @@ func (s *NotificationStore) Archive(ctx context.Context, m jobs.Message) error {
 			return notifications.ErrConflict
 		}
 		if w.State == "in_app_stored" {
-			current, err := s.sourceAt(ctx, tx, w.Source.Kind, w.Source.EventID, w.Account, p)
-			if err != nil {
-				return err
-			}
-			if !sameNotificationSource(current, w.Source) {
-				return notifications.ErrUnavailable
-			}
-			if _, err = liveAuthorityAt(ctx, tx, w.Account); err != nil {
+			if err = s.completedAt(ctx, tx, w, p); err != nil {
 				return err
 			}
 		}
 		if err = notificationFence(ctx, tx, m, w.Generation); err != nil {
 			return err
 		}
-		var ok bool
-		if err = tx.QueryRow(ctx, "SELECT app.archive_notification($1,$2,$3)", m.OperationKey, m.ID, m.ReadCount).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			return notifications.ErrConflict
-		}
-		return nil
+		return s.archiveAt(ctx, tx, w, m, p)
 	})
 }
 
@@ -158,7 +144,23 @@ func (s *NotificationStore) Fail(ctx context.Context, m jobs.Message, reason str
 		if err = notificationFence(ctx, tx, m, w.Generation); err != nil {
 			return err
 		}
-		if w.State == "in_app_stored" || w.State == "suppressed" || w.State == "failed_unresolved" {
+		if w.State == "in_app_stored" {
+			if err = s.completedAt(ctx, tx, w, p); err != nil {
+				return err
+			}
+			account, err := currentAccount(ctx, tx, w.Account)
+			if err != nil {
+				return err
+			}
+			if err = notificationOutcome(ctx, tx, w, m, p, pref, account.Revision, w.State, w.Reason); err != nil {
+				return err
+			}
+			if err = s.completedAt(ctx, tx, w, p); err != nil {
+				return err
+			}
+			return s.archiveAt(ctx, tx, w, m, p)
+		}
+		if w.State == "suppressed" || w.State == "failed_unresolved" {
 			return notifications.ErrConflict
 		}
 		var resolved bool
@@ -218,14 +220,7 @@ func (s *NotificationStore) Fail(ctx context.Context, m jobs.Message, reason str
 		if err = notificationFence(ctx, tx, m, w.Generation); err != nil {
 			return err
 		}
-		var ok bool
-		if err = tx.QueryRow(ctx, "SELECT app.archive_notification($1,$2,$3)", w.ID, m.ID, m.ReadCount).Scan(&ok); err != nil {
-			return err
-		}
-		if !ok {
-			return notifications.ErrConflict
-		}
-		return nil
+		return s.archiveAt(ctx, tx, w, m, p)
 	})
 }
 
