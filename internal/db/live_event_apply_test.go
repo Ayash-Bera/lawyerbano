@@ -26,12 +26,15 @@ func eventScheduleFixture(t *testing.T) (scheduleFixture, string, time.Time) {
 	return eventScheduleFixtureAfter(t, nil)
 }
 
-func eventScheduleFixtureAfter(t *testing.T, after func(scheduleFixture, string)) (scheduleFixture, string, time.Time) {
+func eventScheduleFixtureAfter(t *testing.T, after func(scheduleFixture, string), initial ...func(scheduleFixture, *scheduling.Change)) (scheduleFixture, string, time.Time) {
 	t.Helper()
 	f := newScheduleFixture(t)
 	f.store.payments = NewPaymentStore(f.store.pool, f.store.accounts, &liveTestJournal{records: map[string]string{}}, PaymentOptions{MerchantContext: "local"})
 	f.assign(t, f.instructor, scheduleNow(t, f.liveTestFixture).Add(-2*time.Hour), f.start.Add(24*time.Hour))
 	c := f.change(f.start)
+	for _, prepare := range initial {
+		prepare(f, &c)
+	}
 	scheduleConfirm(t, f, c)
 	if after != nil {
 		after(f, c.OperationID)
