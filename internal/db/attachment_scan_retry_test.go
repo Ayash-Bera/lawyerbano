@@ -49,7 +49,7 @@ func (s *retryScanner) Scan(_ context.Context, object attachments.FrozenObject, 
 }
 
 func TestDisposableAttachmentScanRecovery(t *testing.T) {
-	for _, failure := range []string{"object", "scanner", "exhausted"} {
+	for _, failure := range []string{"object", "scanner", "exhausted", "read_crash", "deferred_expiry", "read_limit", "unclaimed_limit"} {
 		t.Run(failure, func(t *testing.T) {
 			f := exportFixture(t)
 			course := db.NewCourseworkStore(f.pool, f.accounts, f.store)
@@ -71,6 +71,9 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 			budget := 20000
 			if failure == "exhausted" {
 				budget = 200
+			}
+			if failure == "deferred_expiry" {
+				budget = 400
 			}
 			if _, err = f.pool.Exec(f.ctx, `INSERT INTO app.attachment_work(id,upload_id,kind,phase,expected_revision,budget_ms) VALUES($1,$2,'attachment_scan','scan',1,$3)`, work, upload, budget); err != nil {
 				t.Fatal(err)
@@ -95,6 +98,29 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 			msg := jobs.Message{ID: message, ReadCount: 1, Kind: "attachment_scan", OperationKey: work}
 			ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
 			defer cancel()
+			if failure == "unclaimed_limit" {
+				if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=5,vt=clock_timestamp() WHERE msg_id=$1", message); err != nil {
+					t.Fatal(err)
+				}
+				if err = f.owner.QueryRow(f.ctx, "SELECT read_ct FROM pgmq.read('lawyerbano_jobs',30,1000) WHERE msg_id=$1", message).Scan(&msg.ReadCount); err != nil || msg.ReadCount != 6 {
+					t.Fatal("unclaimed read limit boundary", msg.ReadCount, err)
+				}
+				if err = service.HandleWork(f.ctx, msg); err != nil {
+					t.Fatal("unclaimed scan not durably exhausted", err)
+				}
+				status, err := store.Upload(f.ctx, f.session, upload)
+				if err != nil || status.State != attachments.ScanError || status.Reason != "scan_retry_exhausted" || status.Receipt == nil || status.Receipt.ID != receipt || len(objects.reads) != 0 {
+					t.Fatal("unclaimed exhaustion performed I/O or lost receipt", status, len(objects.reads), err)
+				}
+				var untouched, safe bool
+				if err = f.pool.QueryRow(f.ctx, "SELECT first_started_at IS NULL AND deadline_at IS NULL AND lease_generation=0 AND read_count=0 AND lease_until IS NULL FROM app.attachment_work WHERE id=$1", work).Scan(&untouched); err != nil || !untouched {
+					t.Fatal("unclaimed exhaustion created a processing lease", untouched, err)
+				}
+				if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,6,'attachment_scan',$2)", message, work).Scan(&safe); err != nil || !safe {
+					t.Fatal("unclaimed exhaustion acknowledgment", safe, err)
+				}
+				return
+			}
 			old, err := store.ClaimWork(ctx, msg)
 			if err != nil {
 				t.Fatal(err)
@@ -121,6 +147,89 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 				t.Fatal("failure lost original receipt", status, err)
 			}
 			if failure == "exhausted" {
+				return
+			}
+			if failure == "deferred_expiry" || failure == "read_limit" {
+				wait := time.Until(deadline)
+				if failure == "read_limit" {
+					wait = 0
+				}
+				if wait > 3*time.Second {
+					t.Fatal("unexpected original deadline", wait)
+				}
+				if wait > 0 {
+					time.Sleep(wait + 10*time.Millisecond)
+				}
+				if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=2,vt=clock_timestamp()+interval '30 seconds' WHERE msg_id=$1", message); err != nil {
+					t.Fatal(err)
+				}
+				msg.ReadCount = 2
+				if failure == "read_limit" {
+					if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=4,vt=clock_timestamp() WHERE msg_id=$1", message); err != nil {
+						t.Fatal(err)
+					}
+					var read int
+					if err = f.owner.QueryRow(f.ctx, "SELECT read_ct FROM pgmq.read('lawyerbano_jobs',0,1000) WHERE msg_id=$1", message).Scan(&read); err != nil || read != 5 {
+						t.Fatal("fifth read crash boundary", read, err)
+					}
+					if err = f.owner.QueryRow(f.ctx, "SELECT read_ct FROM pgmq.read('lawyerbano_jobs',30,1000) WHERE msg_id=$1", message).Scan(&msg.ReadCount); err != nil || msg.ReadCount != 6 {
+						t.Fatal("sixth read recovery boundary", msg.ReadCount, err)
+					}
+				}
+				var oldLease time.Time
+				var oldGeneration int64
+				if err = f.pool.QueryRow(f.ctx, "SELECT lease_until,lease_generation FROM app.attachment_work WHERE id=$1", work).Scan(&oldLease, &oldGeneration); err != nil {
+					t.Fatal(err)
+				}
+				if err = service.HandleWork(f.ctx, msg); err != nil {
+					t.Fatal("elapsed retry did not finalize held", err)
+				}
+				if err = service.HandleWork(f.ctx, msg); err != nil {
+					t.Fatal("terminal replay", err)
+				}
+				status, err = store.Upload(f.ctx, f.session, upload)
+				if err != nil || status.State != attachments.ScanError || status.Reason != "scan_retry_exhausted" || status.Receipt.ID != receipt || len(objects.reads) != 1 {
+					t.Fatal("exhaustion performed provider read or lost held receipt", status, len(objects.reads), err)
+				}
+				var safe bool
+				var preserved time.Time
+				if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,$3,'attachment_scan',$2)", message, work, msg.ReadCount).Scan(&safe); err != nil || !safe {
+					t.Fatal("exhaustion not safely acknowledged", safe, err)
+				}
+				if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,1,'attachment_scan',$2)", message, work).Scan(&safe); err != nil || safe {
+					t.Fatal("old delivery acknowledged exhaustion", safe, err)
+				}
+				if err = store.CommitScan(ctx, old, attachments.ScanEvidence{}, attachments.ScanPolicy{}); !errors.Is(err, attachments.ErrLeaseLost) {
+					t.Fatal("expired scan committed", err)
+				}
+				if err = f.pool.QueryRow(f.ctx, "SELECT deadline_at FROM app.attachment_work WHERE id=$1", work).Scan(&preserved); err != nil || !deadline.Equal(preserved) {
+					t.Fatal("exhaustion reset deadline", preserved, err)
+				}
+				terminal, err := store.ClaimWork(ctx, msg)
+				if err != nil {
+					t.Fatal("terminal outcome read", err)
+				}
+				var completedAt time.Time
+				if err = f.pool.QueryRow(f.ctx, "SELECT completed_at FROM app.attachment_work WHERE id=$1", work).Scan(&completedAt); err != nil {
+					t.Fatal(err)
+				}
+				msg.ReadCount++
+				if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=$2,vt=clock_timestamp()+interval '30 seconds' WHERE msg_id=$1", message, msg.ReadCount); err != nil {
+					t.Fatal(err)
+				}
+				if err = store.FinishWork(ctx, terminal); !errors.Is(err, attachments.ErrLeaseLost) {
+					t.Fatal("stale terminal acknowledgment", err)
+				}
+				if err = service.HandleWork(f.ctx, msg); err != nil {
+					t.Fatal("terminal redelivery reconciliation", err)
+				}
+				var unchanged bool
+				if err = f.pool.QueryRow(f.ctx, "SELECT lease_until=$2 AND lease_generation=$3 AND completed_at=$4 AND deadline_at=$5 AND read_count=1 FROM app.attachment_work WHERE id=$1", work, oldLease, oldGeneration, completedAt, deadline).Scan(&unchanged); err != nil || !unchanged || len(objects.reads) != 1 {
+					t.Fatal("terminal replay renewed processing or read bytes", unchanged, len(objects.reads), err)
+				}
+				if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,$3,'attachment_scan',$2)", message, work, msg.ReadCount).Scan(&safe); err != nil || !safe {
+					t.Fatal("reconciled terminal outcome not current", safe, err)
+				}
 				return
 			}
 			var acknowledged bool
@@ -155,15 +264,28 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 			if wait > 0 {
 				time.Sleep(wait + 10*time.Millisecond)
 			}
-			if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=2,vt=clock_timestamp()+interval '30 seconds' WHERE msg_id=$1", message); err != nil {
-				t.Fatal(err)
+			delivery := 2
+			if failure == "read_crash" {
+				// The queue read commits, then its process dies before ClaimWork.
+				var read int
+				if err = f.owner.QueryRow(f.ctx, "SELECT read_ct FROM pgmq.read('lawyerbano_jobs',0,1000) WHERE msg_id=$1", message).Scan(&read); err != nil || read != 2 {
+					t.Fatal("queue crash boundary not reached", read, err)
+				}
+				if err = f.owner.QueryRow(f.ctx, "SELECT read_ct FROM pgmq.read('lawyerbano_jobs',30,1000) WHERE msg_id=$1", message).Scan(&read); err != nil || read != 3 {
+					t.Fatal("queue redelivery not reached", read, err)
+				}
+				delivery = read
+			} else {
+				if _, err = f.owner.Exec(f.ctx, "UPDATE pgmq.q_lawyerbano_jobs SET read_ct=$2,vt=clock_timestamp()+interval '30 seconds' WHERE msg_id=$1", message, delivery); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if err = store.CommitScan(ctx, old, attachments.ScanEvidence{}, attachments.ScanPolicy{}); !errors.Is(err, attachments.ErrLeaseLost) {
 				t.Fatal("stale lease committed", err)
 			}
 			objects.fail = false
 			scanner.fail = false
-			msg.ReadCount = 2
+			msg.ReadCount = delivery
 			if err = service.HandleWork(f.ctx, msg); err != nil {
 				t.Fatal("restored inspection", err)
 			}
@@ -185,8 +307,12 @@ func TestDisposableAttachmentScanRecovery(t *testing.T) {
 			if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,1,'attachment_scan',$2)", message, work).Scan(&acknowledged); err != nil || acknowledged {
 				t.Fatal("stale delivery acknowledged", acknowledged, err)
 			}
-			if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,2,'attachment_scan',$2)", message, work).Scan(&acknowledged); err != nil || !acknowledged {
+			if err = f.pool.QueryRow(f.ctx, "SELECT app.attachment_delivery_completed($1,$3,'attachment_scan',$2)", message, work, delivery).Scan(&acknowledged); err != nil || !acknowledged {
 				t.Fatal("stable held result not completed", acknowledged, err)
+			}
+			var generation int64
+			if err = f.pool.QueryRow(f.ctx, "SELECT lease_generation FROM app.attachment_work WHERE id=$1", work).Scan(&generation); err != nil || generation != 2 {
+				t.Fatal("lease generation followed skipped queue reads", generation, err)
 			}
 		})
 	}

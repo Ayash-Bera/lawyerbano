@@ -207,3 +207,41 @@ func TestAttachmentServiceReconcilesOriginalFrozenGeneration(t *testing.T) {
 		t.Fatal("did not reconcile original generation", err, r, o.creates)
 	}
 }
+
+func (r *serviceRepository) FinishWork(_ context.Context, w Work) error {
+	if w.Message != r.w.Message || !w.Completed {
+		return ErrLeaseLost
+	}
+	r.finished++
+	return nil
+}
+func TestAttachmentServiceExhaustedDeliveryDoesNotProcess(t *testing.T) {
+	for _, kind := range []string{"attachment_scan", "attachment_finalize"} {
+		for _, completed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/%t", kind, completed), func(t *testing.T) {
+				r := &serviceRepository{w: serviceWork()}
+				r.w.Message.Kind = kind
+				r.w.Message.ReadCount = jobs.MaxDeliveries + 1
+				r.w.State = "held"
+				r.w.Completed = completed
+				o := &serviceObjects{}
+				s := testAttachmentService(t, r, o)
+				err := s.HandleWork(context.Background(), r.w.Message)
+				if kind == "attachment_finalize" {
+					if !errors.Is(err, jobs.ErrInvalidContract) || r.claimed.ID != 0 {
+						t.Fatal("exhausted finalize accepted", err, r.claimed)
+					}
+				} else if completed {
+					if err != nil || r.finished != 1 {
+						t.Fatal("terminal scan outcome not reconciled", err, r.finished)
+					}
+				} else if !errors.Is(err, ErrLeaseLost) || r.finished != 0 {
+					t.Fatal("exhausted scan processing permitted", err, r.finished)
+				}
+				if o.begins != 0 || o.creates != 0 {
+					t.Fatal("exhausted outcome performed provider effect", o)
+				}
+			})
+		}
+	}
+}

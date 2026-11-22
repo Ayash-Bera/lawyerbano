@@ -158,11 +158,13 @@ CREATE TABLE app.attachment_work (
  lease_generation bigint NOT NULL DEFAULT 0 CHECK(lease_generation>=0),
  lease_until timestamptz,
  completed_at timestamptz,
+ terminal_delivery integer CHECK(terminal_delivery>0),
  reason text NOT NULL DEFAULT '' CHECK(length(reason)<=100),
  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE(upload_id,kind,operation_generation),
  UNIQUE(id,upload_id),
  CHECK(message_id IS NULL OR message_id>0),
+ CHECK(terminal_delivery IS NULL OR (kind='attachment_scan' AND state='held' AND reason='scan_retry_exhausted' AND completed_at IS NOT NULL)),
  CHECK((first_started_at IS NULL)=(deadline_at IS NULL)),
  CHECK(deadline_at=first_started_at+5*budget_ms*interval '1 millisecond'),
  CHECK((kind='attachment_finalize' AND phase IN ('initiate','complete','freeze')) OR (kind='attachment_scan' AND phase='scan') OR (kind='attachment_cleanup' AND phase='cleanup')),
@@ -174,12 +176,26 @@ CREATE INDEX attachment_work_upload ON app.attachment_work(upload_id,id);
 CREATE INDEX attachment_work_pending ON app.attachment_work(state,created_at) WHERE completed_at IS NULL;
 
 CREATE FUNCTION app.protect_attachment_work() RETURNS trigger LANGUAGE plpgsql SET search_path=pg_catalog,app AS $$
+DECLARE terminal boolean;
 BEGIN
  IF TG_OP='INSERT' THEN
-  IF NEW.state<>'pending' OR NEW.phase='freeze' OR NEW.source_etag IS NOT NULL OR NEW.source_version<>'' OR NEW.prepared_hash IS NOT NULL OR NEW.message_id IS NOT NULL OR NEW.read_count<>0 OR NEW.lease_generation<>0 OR NEW.lease_until IS NOT NULL OR NEW.completed_at IS NOT NULL OR NEW.first_started_at IS NOT NULL OR NEW.deadline_at IS NOT NULL THEN
+  IF NEW.state<>'pending' OR NEW.phase='freeze' OR NEW.source_etag IS NOT NULL OR NEW.source_version<>'' OR NEW.prepared_hash IS NOT NULL OR NEW.message_id IS NOT NULL OR NEW.read_count<>0 OR NEW.lease_generation<>0 OR NEW.lease_until IS NOT NULL OR NEW.completed_at IS NOT NULL OR NEW.first_started_at IS NOT NULL OR NEW.deadline_at IS NOT NULL OR NEW.terminal_delivery IS NOT NULL THEN
    RAISE EXCEPTION 'attachment work must start unprepared' USING ERRCODE='23514';
   END IF;
   RETURN NEW;
+ END IF;
+ IF NEW.terminal_delivery IS NOT NULL THEN
+ terminal:=NEW.kind='attachment_scan' AND NEW.state='held' AND NEW.reason='scan_retry_exhausted'
+  AND NEW.completed_at IS NOT NULL AND NEW.terminal_delivery>=coalesce(OLD.terminal_delivery,OLD.read_count)
+  AND (OLD.deadline_at<=clock_timestamp() OR NEW.terminal_delivery>5) AND OLD.state IN ('pending','running','held')
+  AND ROW(NEW.phase,NEW.source_etag,NEW.source_version,NEW.prepared_hash,NEW.lease_until,NEW.lease_generation,NEW.read_count)
+   IS NOT DISTINCT FROM ROW(OLD.phase,OLD.source_etag,OLD.source_version,OLD.prepared_hash,OLD.lease_until,OLD.lease_generation,OLD.read_count)
+  AND EXISTS(SELECT 1 FROM pgmq.q_lawyerbano_jobs q WHERE q.msg_id=OLD.message_id AND q.read_ct=NEW.terminal_delivery
+   AND q.vt>clock_timestamp() AND q.message=jsonb_build_object('kind',OLD.kind,'operation_key',OLD.id::text))
+  AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held);
+ END IF;
+ IF NEW.terminal_delivery IS DISTINCT FROM OLD.terminal_delivery AND terminal IS NOT TRUE THEN
+  RAISE EXCEPTION 'invalid attachment terminal delivery' USING ERRCODE='23514';
  END IF;
  IF ROW(NEW.id,NEW.upload_id,NEW.kind,NEW.operation_generation,NEW.expected_revision,NEW.created_at,NEW.budget_ms) IS DISTINCT FROM ROW(OLD.id,OLD.upload_id,OLD.kind,OLD.operation_generation,OLD.expected_revision,OLD.created_at,OLD.budget_ms)
  OR (OLD.message_id IS NOT NULL AND NEW.message_id IS DISTINCT FROM OLD.message_id)
@@ -197,11 +213,11 @@ BEGIN
  END IF;
  IF ROW(NEW.phase,NEW.source_etag,NEW.source_version,NEW.prepared_hash,NEW.reason) IS DISTINCT FROM ROW(OLD.phase,OLD.source_etag,OLD.source_version,OLD.prepared_hash,OLD.reason)
  OR (NEW.state<>OLD.state AND OLD.state IN ('running','uncertain')) THEN
-  IF OLD.state NOT IN ('running','uncertain') OR OLD.lease_until IS NULL OR OLD.lease_until<=clock_timestamp() THEN
+  IF terminal IS NOT TRUE AND (OLD.state NOT IN ('running','uncertain') OR OLD.lease_until IS NULL OR OLD.lease_until<=clock_timestamp()) THEN
    RAISE EXCEPTION 'attachment work lease is not current' USING ERRCODE='23514';
   END IF;
  END IF;
- IF NEW.read_count<OLD.read_count OR NEW.read_count>OLD.read_count+1 OR NEW.lease_generation<OLD.lease_generation OR NEW.lease_generation>OLD.lease_generation+1
+ IF NEW.read_count<OLD.read_count OR NEW.lease_generation<OLD.lease_generation OR NEW.lease_generation>OLD.lease_generation+1
  OR ((NEW.read_count<>OLD.read_count)<>(NEW.lease_generation<>OLD.lease_generation)) THEN
   RAISE EXCEPTION 'invalid attachment lease generation' USING ERRCODE='23514';
  END IF;
@@ -352,12 +368,12 @@ BEGIN
  IF NOT FOUND OR w.message_id IS DISTINCT FROM message OR w.kind<>task_kind OR w.state='held' THEN RETURN; END IF;
  IF w.phase='scan' AND w.state<>'complete' AND EXISTS(
   SELECT 1 FROM app.attachment_scan_attempts a WHERE a.work_id=w.id
-   AND (a.lease_generation=delivery OR a.retry_at>clock_timestamp())) THEN RETURN; END IF;
+   AND ((a.lease_generation=w.lease_generation AND w.read_count=delivery) OR a.retry_at>clock_timestamp())) THEN RETURN; END IF;
  IF w.read_count=delivery THEN
   IF w.lease_until>clock_timestamp() AND w.deadline_at>clock_timestamp() THEN RETURN QUERY SELECT w.lease_generation,w.lease_until; END IF;
   RETURN;
  END IF;
- IF delivery<>w.read_count+1 THEN RETURN; END IF;
+ IF delivery<=w.read_count THEN RETURN; END IF;
  started:=coalesce(w.first_started_at,clock_timestamp());
  deadline:=coalesce(w.deadline_at,started+5*w.budget_ms*interval '1 millisecond');
  IF deadline<=clock_timestamp() THEN RETURN; END IF;
@@ -393,11 +409,12 @@ END $$;
 CREATE FUNCTION app.attachment_effect_complete(target uuid) RETURNS boolean
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
  SELECT EXISTS(SELECT 1 FROM app.attachment_work w JOIN app.attachment_uploads u ON u.id=w.upload_id
- WHERE w.id=target AND w.state='complete' AND CASE w.phase
+ WHERE w.id=target AND (w.state='complete' OR (w.state='held' AND w.reason='scan_retry_exhausted' AND w.terminal_delivery IS NOT NULL AND w.completed_at IS NOT NULL)) AND CASE w.phase
   WHEN 'initiate' THEN u.multipart_id IS NOT NULL AND u.revision>=w.expected_revision+1
   WHEN 'freeze' THEN EXISTS(SELECT 1 FROM app.attachment_receipts r WHERE r.upload_id=u.id
    AND r.object_key='frozen/'||u.id::text||'/'||w.id::text AND r.sha256=w.prepared_hash AND r.byte_length=u.expected_bytes)
-  WHEN 'scan' THEN EXISTS(SELECT 1 FROM app.attachment_receipts r JOIN app.attachment_scan_heads h ON h.receipt_id=r.id
+  WHEN 'scan' THEN (w.state='held' AND u.state='scan_error' AND EXISTS(SELECT 1 FROM app.attachment_receipts r WHERE r.upload_id=u.id))
+   OR EXISTS(SELECT 1 FROM app.attachment_receipts r JOIN app.attachment_scan_heads h ON h.receipt_id=r.id
    JOIN app.attachment_scan_attempts a ON a.id=h.scan_id AND a.receipt_id=r.id AND a.state=h.state
    WHERE r.upload_id=u.id AND a.work_id=w.id AND a.retry_at IS NULL AND a.sha256=r.sha256 AND a.byte_length=r.byte_length)
   WHEN 'cleanup' THEN u.state IN ('canceled','expired')
@@ -414,13 +431,48 @@ END $$;
 
 CREATE FUNCTION app.attachment_delivery_completed(message bigint,delivery integer,task_kind text,target text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-DECLARE operation uuid; generation bigint;
+DECLARE operation uuid; generation bigint; terminal integer; q record;
 BEGIN
  IF target IS NULL OR target !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN RETURN false; END IF;
  operation:=target::uuid;
- SELECT lease_generation INTO generation FROM app.attachment_work WHERE id=operation AND kind=task_kind AND completed_at IS NOT NULL;
+ SELECT read_ct,vt,qj.message INTO q FROM pgmq.q_lawyerbano_jobs qj WHERE msg_id=$1 FOR UPDATE;
+ IF NOT FOUND OR delivery IS NULL OR q.read_ct<>delivery OR q.vt<=clock_timestamp()
+  OR q.message IS DISTINCT FROM jsonb_build_object('kind',task_kind,'operation_key',target)
+  OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RETURN false; END IF;
+ SELECT lease_generation,terminal_delivery INTO generation,terminal FROM app.attachment_work WHERE id=operation AND message_id=message AND kind=task_kind AND completed_at IS NOT NULL FOR UPDATE;
  IF NOT FOUND THEN RETURN false; END IF;
+ IF terminal IS NOT NULL THEN RETURN terminal=delivery AND app.attachment_effect_complete(operation); END IF;
  RETURN app.check_attachment_delivery(message,delivery,operation,generation) AND app.attachment_effect_complete(operation);
+END $$;
+
+CREATE FUNCTION app.exhaust_attachment_scan(message bigint,delivery integer,task_kind text,target uuid) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE q record; w app.attachment_work; u app.attachment_uploads; attempts bigint;
+BEGIN
+ SELECT read_ct,vt,qj.message INTO q FROM pgmq.q_lawyerbano_jobs qj WHERE msg_id=$1 FOR UPDATE;
+ IF NOT FOUND OR delivery IS NULL OR delivery<1 OR q.read_ct<>delivery OR q.vt<=clock_timestamp()
+  OR task_kind IS DISTINCT FROM 'attachment_scan' OR target IS NULL
+  OR q.message IS DISTINCT FROM jsonb_build_object('kind',task_kind,'operation_key',target::text)
+  OR EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held) THEN RETURN false; END IF;
+ SELECT * INTO w FROM app.attachment_work WHERE id=target FOR UPDATE;
+ IF NOT FOUND OR w.message_id IS DISTINCT FROM message OR w.kind<>task_kind
+  OR (coalesce(w.deadline_at>clock_timestamp(),true) AND delivery<=5)
+  OR delivery<coalesce(w.terminal_delivery,w.read_count) OR w.state NOT IN ('pending','running','held') THEN RETURN false; END IF;
+ SELECT * INTO u FROM app.attachment_uploads WHERE id=w.upload_id FOR UPDATE;
+ IF NOT FOUND OR u.state NOT IN ('quarantined','scan_error')
+  OR NOT EXISTS(SELECT 1 FROM app.attachment_receipts r WHERE r.upload_id=u.id) THEN RETURN false; END IF;
+ SELECT count(*) INTO attempts FROM app.attachment_scan_attempts WHERE work_id=w.id;
+ IF w.terminal_delivery IS NULL THEN
+  IF u.revision<>w.expected_revision+attempts THEN RETURN false; END IF;
+  IF attempts>0 AND NOT EXISTS(SELECT 1 FROM app.attachment_receipts r
+   JOIN app.attachment_scan_heads h ON h.receipt_id=r.id
+   JOIN app.attachment_scan_attempts a ON a.id=h.scan_id AND a.receipt_id=r.id AND a.state=h.state
+   WHERE r.upload_id=u.id AND a.work_id=w.id AND a.state='scan_error' AND a.retry_at IS NOT NULL
+    AND a.sha256=r.sha256 AND a.byte_length=r.byte_length) THEN RETURN false; END IF;
+  UPDATE app.attachment_uploads SET state='scan_error',revision=revision+1 WHERE id=u.id;
+ END IF;
+ UPDATE app.attachment_work SET state='held',reason='scan_retry_exhausted',completed_at=coalesce(completed_at,clock_timestamp()),terminal_delivery=delivery WHERE id=target;
+ RETURN true;
 END $$;
 
 CREATE FUNCTION app.defer_attachment_scan(message bigint,delivery integer,target uuid,generation bigint) RETURNS boolean
@@ -442,3 +494,5 @@ REVOKE ALL ON FUNCTION app.enqueue_attachment_work(uuid),app.claim_attachment_de
 GRANT EXECUTE ON FUNCTION app.enqueue_attachment_work(uuid),app.claim_attachment_delivery(bigint,integer,text,uuid),app.check_attachment_delivery(bigint,integer,uuid,bigint),app.renew_attachment_delivery(bigint,integer,uuid,bigint),app.finish_attachment_delivery(bigint,integer,uuid,bigint),app.attachment_delivery_completed(bigint,integer,text,text) TO lawyerbano_runtime;
 REVOKE ALL ON FUNCTION app.defer_attachment_scan(bigint,integer,uuid,bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.defer_attachment_scan(bigint,integer,uuid,bigint) TO lawyerbano_runtime;
+REVOKE ALL ON FUNCTION app.exhaust_attachment_scan(bigint,integer,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.exhaust_attachment_scan(bigint,integer,text,uuid) TO lawyerbano_runtime;

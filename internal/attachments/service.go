@@ -111,7 +111,7 @@ func (s *Service) HandleWork(ctx context.Context, message jobs.Message) error {
 	if !s.Available() {
 		return ErrUnavailable
 	}
-	if message.ID <= 0 || message.ReadCount < 1 || message.ReadCount > jobs.MaxDeliveries || !validID(message.OperationKey) {
+	if message.ID <= 0 || message.ReadCount < 1 || (message.ReadCount > jobs.MaxDeliveries && message.Kind != "attachment_scan") || !validID(message.OperationKey) {
 		return jobs.ErrInvalidContract
 	}
 	select {
@@ -126,7 +126,10 @@ func (s *Service) HandleWork(ctx context.Context, message jobs.Message) error {
 	if err != nil {
 		return err
 	}
-	if w.Message != message || w.LeaseGeneration <= 0 || !time.Now().Before(w.LeaseUntil) || w.Budget <= 0 || w.Budget > s.options.WorkTimeout {
+	if w.Message == message && w.State == "held" && w.Completed {
+		return s.repository.FinishWork(ctx, w)
+	}
+	if message.ReadCount > jobs.MaxDeliveries || w.Message != message || w.LeaseGeneration <= 0 || !time.Now().Before(w.LeaseUntil) || w.Budget <= 0 || w.Budget > s.options.WorkTimeout {
 		return ErrLeaseLost
 	}
 	ctx, stop := context.WithDeadline(ctx, w.LeaseUntil)

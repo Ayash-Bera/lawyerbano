@@ -16,7 +16,7 @@ func (s *AttachmentStore) ClaimWork(ctx context.Context, msg jobs.Message) (atta
 	if s == nil || s.pool == nil || s.coursework == nil {
 		return attachments.Work{}, attachments.ErrUnavailable
 	}
-	if msg.ID <= 0 || msg.ReadCount < 1 || msg.ReadCount > jobs.MaxDeliveries || !canonicalID(msg.OperationKey) || (msg.Kind != "attachment_finalize" && msg.Kind != "attachment_scan" && msg.Kind != "attachment_cleanup") {
+	if msg.ID <= 0 || msg.ReadCount < 1 || (msg.ReadCount > jobs.MaxDeliveries && msg.Kind != "attachment_scan") || !canonicalID(msg.OperationKey) || (msg.Kind != "attachment_finalize" && msg.Kind != "attachment_scan" && msg.Kind != "attachment_cleanup") {
 		return attachments.Work{}, jobs.ErrInvalidContract
 	}
 	deadline, ok := ctx.Deadline()
@@ -32,6 +32,13 @@ func (s *AttachmentStore) ClaimWork(ctx context.Context, msg jobs.Message) (atta
 			return attachments.Work{}, err
 		}
 		work := attachments.Work{Message: msg}
+		var exhausted bool
+		if err := tx.QueryRow(ctx, "SELECT app.exhaust_attachment_scan($1,$2,$3,$4)", msg.ID, msg.ReadCount, msg.Kind, msg.OperationKey).Scan(&exhausted); err != nil {
+			return attachments.Work{}, err
+		}
+		if exhausted {
+			return readAttachmentWork(ctx, tx, work)
+		}
 		err := tx.QueryRow(ctx, "SELECT lease_generation,lease_until FROM app.claim_attachment_delivery($1,$2,$3,$4)", msg.ID, msg.ReadCount, msg.Kind, msg.OperationKey).Scan(&work.LeaseGeneration, &work.LeaseUntil)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return attachments.Work{}, attachments.ErrLeaseLost

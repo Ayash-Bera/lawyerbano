@@ -81,6 +81,28 @@ func finishAttachmentWork(ctx context.Context, tx pgx.Tx, w attachments.Work) er
 }
 
 func (s *AttachmentStore) FinishWork(ctx context.Context, w attachments.Work) error {
+	if s == nil || s.pool == nil || s.coursework == nil {
+		return attachments.ErrUnavailable
+	}
+	if w.State == "held" && w.Completed {
+		proof, err := s.coursework.securityProof(ctx)
+		if err != nil {
+			return err
+		}
+		return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.workAuthorityAt(ctx, tx, w.Message.OperationKey, proof); err != nil {
+				return err
+			}
+			var valid bool
+			if err := tx.QueryRow(ctx, "SELECT app.attachment_delivery_completed($1,$2,$3,$4)", w.Message.ID, w.Message.ReadCount, w.Message.Kind, w.Message.OperationKey).Scan(&valid); err != nil {
+				return err
+			}
+			if !valid {
+				return attachments.ErrLeaseLost
+			}
+			return nil
+		})
+	}
 	return s.workChange(ctx, w, func(ctx context.Context, tx pgx.Tx, current attachments.Work) error {
 		if current.State != "complete" {
 			return attachments.ErrConflict
