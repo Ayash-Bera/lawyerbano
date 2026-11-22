@@ -1,10 +1,12 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -115,6 +117,61 @@ func TestRecoveryReviewAnchors(t *testing.T) {
 	}
 }
 
+func financialPreparedCorruptionFixture(t *testing.T, ctx context.Context, owner *pgx.Conn, id string, corrupt []byte) (func(), func()) {
+	t.Helper()
+	const constraintQuery = `SELECT conname,pg_get_constraintdef(oid),convalidated
+FROM pg_constraint WHERE conrelid='app.financial_operations'::regclass AND contype='c'
+AND cardinality(conkey)=2 AND conkey @> ARRAY[
+ (SELECT attnum FROM pg_attribute WHERE attrelid='app.financial_operations'::regclass AND attname='state'),
+ (SELECT attnum FROM pg_attribute WHERE attrelid='app.financial_operations'::regclass AND attname='result_body')
+]::smallint[]`
+	var name, definition string
+	var validated bool
+	if err := owner.QueryRow(ctx, constraintQuery).Scan(&name, &definition, &validated); err != nil || !validated {
+		t.Fatal("original prepared-result constraint unavailable", err)
+	}
+	quoted := pgx.Identifier{name}.Sanitize()
+	restore := func() {
+		t.Helper()
+		if _, err := owner.Exec(ctx, "UPDATE app.financial_operations SET result_body=NULL WHERE id=$1 AND state='prepared'", id); err != nil {
+			t.Fatal("restore genuine NULL fixture", err)
+		}
+		if _, err := owner.Exec(ctx, "ALTER TABLE app.financial_operations VALIDATE CONSTRAINT "+quoted); err != nil {
+			t.Fatal("validate original fixture constraint", err)
+		}
+		var currentName, currentDefinition string
+		if err := owner.QueryRow(ctx, constraintQuery).Scan(&currentName, &currentDefinition, &validated); err != nil || !validated || currentName != name || currentDefinition != definition {
+			t.Fatal("original fixture constraint changed", err)
+		}
+	}
+	t.Cleanup(restore)
+	inject := func() {
+		t.Helper()
+		tx, err := owner.Begin(ctx)
+		if err != nil {
+			t.Fatal("begin disposable corruption fixture", err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err = tx.Exec(ctx, "ALTER TABLE app.financial_operations DROP CONSTRAINT "+quoted); err != nil {
+			t.Fatal("suspend original fixture constraint", err)
+		}
+		if tag, err := tx.Exec(ctx, "UPDATE app.financial_operations SET result_body=$2 WHERE id=$1", id, corrupt); err != nil || tag.RowsAffected() != 1 {
+			t.Fatal("inject original retained corruption", err)
+		}
+		if _, err = tx.Exec(ctx, "ALTER TABLE app.financial_operations ADD CONSTRAINT "+quoted+" "+definition+" NOT VALID"); err != nil {
+			t.Fatal("restore original fixture predicate", err)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			t.Fatal("commit disposable corruption fixture", err)
+		}
+		var currentName, currentDefinition string
+		if err := owner.QueryRow(ctx, constraintQuery).Scan(&currentName, &currentDefinition, &validated); err != nil || validated || currentName != name || currentDefinition != definition+" NOT VALID" {
+			t.Fatal("corruption fixture lost original constraint", err)
+		}
+	}
+	return inject, restore
+}
+
 func TestRecoveryFinanceProofSQL(t *testing.T) {
 	if os.Getenv("TEST_RECOVERY_PROOF") != "1" {
 		t.Skip("explicit disposable proof lane required")
@@ -171,6 +228,61 @@ func TestRecoveryFinanceProofSQL(t *testing.T) {
 	apply := func(context.Context, pgx.Tx) (any, error) { return map[string]string{"original": "result"}, nil }
 	call := func(s *PaymentStore, session identity.Session, id string) (json.RawMessage, error) {
 		return s.criticalReview(ctx, id, "order_create", session, "", []string{session.Account.ID}, struct{}{}, nil, apply, auth)
+	}
+	for _, proof := range []bool{false, true} {
+		for _, size := range []int{0, 128 << 10, (128 << 10) + 1} {
+			t.Run(fmt.Sprintf("prepared result nullness proof=%t bytes=%d", proof, size), func(t *testing.T) {
+				s, session, j := fixture(t)
+				id := uuid.NewString()
+				corrupt := bytes.Repeat([]byte{'x'}, size)
+				inject, restore := financialPreparedCorruptionFixture(t, ctx, owner, id, corrupt)
+				applies, writes := 0, 0
+				apply := func(context.Context, pgx.Tx) (any, error) { applies++; return struct{}{}, nil }
+				invoke := func() error {
+					if proof {
+						_, err := s.criticalReview(ctx, id, "order_create", session, "", nil, struct{}{}, nil, apply, auth)
+						return err
+					}
+					_, err := s.critical(ctx, id, "order_create", session.Account.ID, "", struct{}{}, nil, apply)
+					return err
+				}
+				j.write = func(e recovery.Evidence) {
+					if e.OperationID == id && e.Stage == "intent" {
+						writes++
+						inject()
+					}
+				}
+				if err := invoke(); !errors.Is(err, checkout.ErrRecovery) {
+					t.Errorf("prepared corruption did not hold: %v", err)
+				}
+				var state string
+				var result []byte
+				if err := owner.QueryRow(ctx, "SELECT state,result_body FROM app.financial_operations WHERE id=$1", id).Scan(&state, &result); err != nil {
+					t.Fatal(err)
+				}
+				if writes != 1 || applies != 0 || state != "prepared" || result == nil || !bytes.Equal(result, corrupt) {
+					t.Errorf("corruption overwritten: writes=%d applies=%d state=%s bytes=%d", writes, applies, state, len(result))
+				}
+				if _, err := scanFinancial(owner.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", id)); !errors.Is(err, checkout.ErrRecovery) {
+					t.Errorf("direct scan accepted prepared corruption: %v", err)
+				}
+				if _, err := withTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) (financialHistory, error) { return financialHistoryAt(ctx, tx, id) }); !errors.Is(err, checkout.ErrRecovery) {
+					t.Errorf("history scan accepted prepared corruption: %v", err)
+				}
+				if t.Failed() {
+					return
+				}
+				j.write = nil
+				restore()
+				if err := invoke(); err != nil || applies != 1 {
+					t.Fatal("genuine NULL original resume", applies, err)
+				}
+				count := len(j.records)
+				if err := invoke(); err != nil || applies != 1 || len(j.records) != count {
+					t.Fatal("original replay changed result or charge", applies, err)
+				}
+			})
+		}
 	}
 	t.Run("all anchors precede every authority phase", func(t *testing.T) {
 		s, session, _ := fixture(t)

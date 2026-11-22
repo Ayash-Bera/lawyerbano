@@ -136,13 +136,32 @@ func financeReceipt(o financialOperation) []byte {
 }
 func scanFinancial(row pgx.Row) (financialOperation, error) {
 	var o financialOperation
-	err := row.Scan(&o.ID, &o.Kind, &o.ActorID, &o.OrderID, &o.Epoch, &o.Hash, &o.Intent, &o.Result, &o.State)
-	return o, err
+	var resultNull bool
+	var resultBytes int64
+	if err := row.Scan(&o.ID, &o.Kind, &o.ActorID, &o.OrderID, &o.Epoch, &o.Hash, &o.Intent, &o.Result, &o.State, &resultNull, &resultBytes); err != nil {
+		return o, err
+	}
+	if !json.Valid(o.Intent) || o.Epoch < 1 || resultBytes > 128<<10 || resultBytes != int64(len(o.Result)) {
+		return o, checkout.ErrRecovery
+	}
+	switch o.State {
+	case "prepared":
+		if !resultNull {
+			return o, checkout.ErrRecovery
+		}
+	case "applied", "confirmed":
+		if !boundedFinancialResult(o, o.Result) {
+			return o, checkout.ErrRecovery
+		}
+	default:
+		return o, checkout.ErrRecovery
+	}
+	return o, nil
 }
 
-const financialColumns = "id,kind,coalesce(actor_id::text,''),coalesce(order_id::text,''),epoch,request_hash,intent_body,result_body,state"
+const financialColumns = "id,kind,coalesce(actor_id::text,''),coalesce(order_id::text,''),epoch,request_hash,CASE WHEN octet_length(intent_body)<=131072 THEN intent_body END,CASE WHEN octet_length(result_body)<=131072 THEN result_body END,state,result_body IS NULL,coalesce(octet_length(result_body),0)"
 
-const boundedFinancialColumns = "id,kind,coalesce(actor_id::text,''),coalesce(order_id::text,''),epoch,request_hash,CASE WHEN octet_length(intent_body)<=131072 THEN intent_body END,CASE WHEN octet_length(result_body)<=131072 THEN result_body END,state"
+const boundedFinancialColumns = financialColumns
 
 func (s *PaymentStore) history(ctx context.Context) (financialHistory, error) {
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (financialHistory, error) {
