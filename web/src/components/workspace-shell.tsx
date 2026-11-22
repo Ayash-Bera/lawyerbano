@@ -17,6 +17,7 @@ import { DiscussionWorkspace } from "./discussions";
 import { AnnouncementWorkspace } from "./announcements";
 import { FollowupWorkspace } from "./followup";
 import { NotificationNavigationLink } from "./notification-workspace";
+import { CourseworkOverview } from "./coursework-overview";
 import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
@@ -147,7 +148,9 @@ export function WorkspaceShell({
               ))}
           </nav>
           <div className="min-w-0">
-            {(section[0] === "questions" && section.length <= 3) ||
+            {(role === "student" || role === "instructor") && section.length === 0 ? (
+              <WorkspaceCoursework role={role} />
+            ) : (section[0] === "questions" && section.length <= 3) ||
             (section[0] === "announcements" && section.length === 1) ? (
               <SessionGate
                 returnTo={space.base + current}
@@ -253,6 +256,17 @@ export function WorkspaceShell({
       </SessionGate>
     </main>
   );
+}
+
+function WorkspaceCoursework({ role }: { role: "student" | "instructor" }) {
+  const { controller, capabilities } = useWorkspaceCapabilities();
+  if (capabilities.isPending || capabilities.isFetching)
+    return <p role="status">Checking coursework availability...</p>;
+  if (capabilities.isError)
+    return <RequestError error={capabilities.error} retry={() => void capabilities.refetch()} />;
+  if (!capabilities.data.coursework)
+    return <UnavailableFeature title="Coursework is not available yet." description="Your batches will appear when their protected service is ready." />;
+  return <CourseworkOverview space={role} client={controller.client.coursework} resources={{ questions: capabilities.data.discussions }} />;
 }
 
 function WorkspaceProduct({

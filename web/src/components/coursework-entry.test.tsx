@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -58,7 +59,7 @@ it.each([
   batches = async () => jsonReply({ batches: [{ ...current, access_state: access }], next_cursor: null });
   await mount(space);
   await screen.findByRole("heading", { name: title });
-  const card = within(screen.getByRole("heading", { name: current.title }).closest("article")!);
+  const card = within((await screen.findByRole("heading", { name: current.title })).closest("article")!);
   expect(card.getByRole("link", { name: "Questions" })).toHaveAttribute("href", href);
   expect(card.queryByRole("link", { name: "Materials" })).toBeNull();
   expect(card.queryByRole("link", { name: "Assignments" })).toBeNull();

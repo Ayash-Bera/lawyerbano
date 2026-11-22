@@ -3,6 +3,7 @@ import { createDiscussionClient } from "./discussions-api";
 import { createAnnouncementClient } from "./announcements-api";
 import { createFollowupClient } from "./followup-api";
 import { createNotificationsClient } from "./notifications-client";
+import { createCourseworkClient } from "./coursework-api";
 import {
   accountSummarySchema,
   grantsSchema,
@@ -149,6 +150,8 @@ const capabilitiesSchema = z.object({
   announcements: z.boolean().default(false),
   followup: z.boolean().default(false),
   notifications: z.boolean().default(false),
+  coursework: z.boolean().default(false),
+  assignments: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof capabilitiesSchema>;
 const errorSchema = z.object({
@@ -430,6 +433,10 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     announcements: createAnnouncementClient({ request, mutation }),
     followup: createFollowupClient({ request, mutation }),
     notifications: createNotificationsClient({ request, mutation }),
+    coursework: createCourseworkClient(
+      { request, requestWithStatus, mutation, error: (code, status) => new ApiError(code, status) },
+      { uploadOrigins: [], transferTimeoutMs: 10000 },
+    ),
     async recordings(batchID: string, filters: RecordingFilters = {}) {
       const result = await liveRead(
         `/v1/batches/${liveId(batchID)}/recordings?${mediaQuery(filters, false)}`,
