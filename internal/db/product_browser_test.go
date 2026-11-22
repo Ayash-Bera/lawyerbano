@@ -15,11 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
-	"github.com/Ayash-Bera/lawyerbano/internal/models"
-	"github.com/google/uuid"
 )
 
 type productBrowserAuth struct {
@@ -257,30 +254,9 @@ func TestDisposableProductBrowserRuntime(t *testing.T) {
 	if os.Getenv("TEST_PRODUCT_BROWSER") != "1" {
 		t.Skip("opt-in local application browser fixture")
 	}
-	f := newFinanceFixture(t)
-	f.captured(t)
-	sessions := map[string]identity.Session{"learner": f.session, "instructor": f.actor(t, "instructor"), "super": f.actor(t, "super_admin"), "admin": f.actor(t, "admin"), "ungranted": f.actor(t, "admin"), "outsider": f.actor(t, "student")}
-	discussionAssign(t, f, sessions["super"], sessions["instructor"], "batch")
-	announcementGrant(t, f, sessions["super"], sessions["admin"], models.Scope{Kind: "batch", ID: f.request.BatchID})
-	auth := productBrowserAuth{accounts: f.accounts, tokens: map[string]identity.Digest{}}
-	roleTokens := map[string]string{}
-	for role, session := range sessions {
-		token := uuid.NewString()
-		roleTokens[role], auth.tokens[token] = token, session.AccessHash
-	}
-	if err := f.accounts.CheckHistory(f.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.CheckHistory(f.ctx); err != nil {
-		t.Fatal(err)
-	}
-	account := &api.IdentityOptions{Service: auth, Accounts: f.accounts, FrontendOrigin: productBrowserOrigin}
-	account.SetReady(true)
-	payment := &api.PaymentOptions{Repository: f.store}
-	payment.SetReady(true)
-	handler := api.New(api.Options{Identity: account, Payments: payment, Origins: []string{productBrowserOrigin}, Ready: f.pool.Ping,
-		Discussions:   &api.DiscussionOptions{Repository: db.NewDiscussionStore(f.pool, f.accounts, f.store)},
-		Announcements: &api.AnnouncementOptions{Repository: db.NewAnnouncementStore(f.pool, f.accounts, f.store)}})
+	fixture := newProductBrowserFixture(t)
+	sessions, account, roleTokens := fixture.sessions, fixture.account, fixture.tokens
+	handler := http.HandlerFunc(fixture.serve)
 	listener, err := net.Listen("tcp4", "127.0.0.1:18115")
 	if err != nil {
 		t.Fatal(err)
