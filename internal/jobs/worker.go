@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/google/uuid"
+	"io"
 	"log/slog"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 var ErrInvalidContract = errors.New("unsupported job contract")
@@ -44,7 +46,7 @@ func (w Worker) Run(ctx context.Context) error {
 		if msg != nil && errors.Is(err, ErrInvalidContract) {
 			err = w.Queue.Fail(ctx, *msg, "invalid_contract", true)
 		} else if err == nil && msg != nil {
-			if msg.ReadCount > MaxDeliveries {
+			if msg.ReadCount > MaxDeliveries && msg.Kind != "attachment_scan" {
 				err = w.Queue.Fail(ctx, *msg, "retry_exhausted", true)
 			} else {
 				err = w.Handle(ctx, *msg)
@@ -76,11 +78,40 @@ func (w Worker) Run(ctx context.Context) error {
 func Decode(id int64, raw []byte) (Message, error) {
 	msg := Message{ID: id}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&msg); err != nil {
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
 		return msg, ErrInvalidContract
 	}
-	if msg.Kind == "payment_reconcile" || msg.Kind == "payment_event" || msg.Kind == "finance_report" || msg.Kind == "document_render" || msg.Kind == "export_csv" || msg.Kind == "live_webhook" || msg.Kind == "live_host" || msg.Kind == "live_schedule" || msg.Kind == "live_registration" || msg.Kind == "live_permit_registration" || msg.Kind == "live_recording" || msg.Kind == "live_media_prepare" {
+	seen := make(map[string]bool, 2)
+	for decoder.More() {
+		field, err := decoder.Token()
+		name, ok := field.(string)
+		if err != nil || !ok || seen[name] {
+			return msg, ErrInvalidContract
+		}
+		seen[name] = true
+		var target *string
+		switch name {
+		case "kind":
+			target = &msg.Kind
+		case "operation_key":
+			target = &msg.OperationKey
+		default:
+			return msg, ErrInvalidContract
+		}
+		if err := decoder.Decode(target); err != nil {
+			return msg, ErrInvalidContract
+		}
+	}
+	end, err := decoder.Token()
+	if err != nil || end != json.Delim('}') || len(seen) != 2 {
+		return msg, ErrInvalidContract
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return msg, ErrInvalidContract
+	}
+	if msg.Kind == "payment_reconcile" || msg.Kind == "payment_event" || msg.Kind == "finance_report" || msg.Kind == "document_render" || msg.Kind == "export_csv" || msg.Kind == "live_webhook" || msg.Kind == "live_host" || msg.Kind == "live_schedule" || msg.Kind == "live_registration" || msg.Kind == "live_permit_registration" || msg.Kind == "live_recording" || msg.Kind == "live_media_prepare" || msg.Kind == "attachment_finalize" || msg.Kind == "attachment_scan" {
 		id, err := uuid.Parse(msg.OperationKey)
 		if err != nil || id == uuid.Nil || id.String() != msg.OperationKey {
 			return msg, ErrInvalidContract

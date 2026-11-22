@@ -1,8 +1,10 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestAttachmentDeliveryContracts(t *testing.T) {
@@ -30,6 +32,52 @@ func TestAttachmentDeliveryContracts(t *testing.T) {
 		if !errors.Is(err, ErrInvalidContract) || message.ID != 91 {
 			t.Fatal("unsupported attachment contract admitted", raw, message, err)
 		}
+	}
+}
+
+type exhaustedProductQueue struct {
+	message  Message
+	cancel   context.CancelFunc
+	archived bool
+	failure  string
+}
+
+func (q *exhaustedProductQueue) Next(context.Context) (*Message, error) { return &q.message, nil }
+func (q *exhaustedProductQueue) Archive(_ context.Context, msg Message) error {
+	q.archived = msg == q.message
+	q.cancel()
+	return nil
+}
+func (q *exhaustedProductQueue) Fail(_ context.Context, msg Message, code string, terminal bool) error {
+	if msg == q.message && terminal {
+		q.failure = code
+	}
+	q.cancel()
+	return nil
+}
+
+func TestWorkerRoutesExhaustedScanToDurableResolution(t *testing.T) {
+	for _, kind := range []string{"attachment_scan", "attachment_finalize", "live_media_prepare"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			q := &exhaustedProductQueue{message: Message{ID: 71, ReadCount: MaxDeliveries + 1, Kind: kind, OperationKey: "e82a51ca-0aa6-48ad-80ba-d80b2a058635"}, cancel: cancel}
+			called := false
+			err := (Worker{Queue: q, PollInterval: time.Millisecond, Handle: func(_ context.Context, msg Message) error {
+				called = msg == q.message
+				return nil
+			}}).Run(ctx)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if kind == "attachment_scan" {
+				if !called || !q.archived || q.failure != "" {
+					t.Fatal("scan terminal resolution bypassed", called, q.archived, q.failure)
+				}
+			} else if called || q.archived || q.failure != "retry_exhausted" {
+				t.Fatal("legacy or unknown-effect attempt limit changed", called, q.archived, q.failure)
+			}
+		})
 	}
 }
 
