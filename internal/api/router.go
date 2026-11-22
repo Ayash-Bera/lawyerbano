@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
+	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
 	"github.com/Ayash-Bera/lawyerbano/internal/leads"
 	livepkg "github.com/Ayash-Bera/lawyerbano/internal/live"
 	"github.com/go-chi/chi/v5"
@@ -91,6 +92,11 @@ func New(o Options) http.Handler {
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
 		productReady := available && liveIdentityReady(o.Identity) && o.Payments != nil && !nilLiveDependency(o.Payments.Repository) && o.Payments.ready.Load()
+		assignmentsAvailable := false
+		if o.Coursework.Available() {
+			repository, ok := o.Coursework.Repository.(coursework.AssignmentRepository)
+			assignmentsAvailable = ok && !nilLiveDependency(repository)
+		}
 		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": false, "checkout": checkoutReady, "callbacks": o.Leads != nil,
 			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
 			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
@@ -103,6 +109,7 @@ func New(o Options) http.Handler {
 			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository),
 			"notifications":    productReady && o.Notifications != nil && !nilLiveDependency(o.Notifications.Repository),
 			"coursework":       productReady && o.Coursework.Available(),
+			"assignments":      productReady && assignmentsAvailable,
 			"attachments":      productReady && o.Attachments.Available()})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {

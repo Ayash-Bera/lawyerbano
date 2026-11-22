@@ -26,7 +26,7 @@ func TestDisposableProductCourseworkHTTPJourney(t *testing.T) {
 	if _, err := f.owner.Exec(f.ctx, "DELETE FROM pgmq.q_lawyerbano_jobs"); err != nil {
 		t.Fatal(err)
 	}
-	auth := discussionHTTPIdentity{sessions: map[string]identity.Session{"learner": f.session, "instructor": instructor, "outsider": outsider}}
+	auth := discussionHTTPIdentity{sessions: map[string]identity.Session{"learner": f.session, "instructor": instructor, "outsider": outsider, "super": super, "admin": f.actor(t, "admin")}}
 	account := &api.IdentityOptions{Service: auth, Accounts: f.accounts, FrontendOrigin: "http://127.0.0.1:3104"}
 	account.SetReady(f.accounts.CheckHistory(f.ctx) == nil)
 	payment := &api.PaymentOptions{Repository: f.store}
@@ -80,7 +80,7 @@ func TestDisposableProductCourseworkHTTPJourney(t *testing.T) {
 	}
 	request := requester(api.New(options))
 	flags := productData[map[string]bool](t, request("", "GET", "/v1/capabilities", "", nil, 200))
-	if !flags["coursework"] || flags["attachments"] || flags["live_classes"] || flags["checkout"] {
+	if !flags["coursework"] || !flags["assignments"] || flags["attachments"] || flags["live_classes"] || flags["checkout"] {
 		t.Fatal("metadata requires processing or providers", flags)
 	}
 	for _, actor := range []string{"learner", "instructor"} {
@@ -93,6 +93,39 @@ func TestDisposableProductCourseworkHTTPJourney(t *testing.T) {
 		t.Fatal("foreign batch choice", page)
 	}
 	request("", "GET", "/v1/coursework/batches", "", nil, 401)
+	assignmentsPath := "/v1/batches/" + f.request.BatchID + "/assignments"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	assignmentInput := coursework.AssignmentInput{Title: "Mounted exercise", Instructions: "Explain the rule.", OpensAt: now.Add(-time.Minute), DueAt: now.Add(10 * time.Second), MaximumMarks: "12.3456"}
+	request("learner", "POST", assignmentsPath, uuid.NewString(), assignmentInput, 403)
+	request("admin", "POST", assignmentsPath, uuid.NewString(), assignmentInput, 403)
+	request("outsider", "GET", assignmentsPath, "", nil, 404)
+	assignmentKey := uuid.NewString()
+	created := productData[coursework.AssignmentOperation](t, request("instructor", "POST", assignmentsPath, assignmentKey, assignmentInput, 201))
+	again := productData[coursework.AssignmentOperation](t, request("instructor", "POST", assignmentsPath, assignmentKey, assignmentInput, 201))
+	if created != again || created.AssignmentID != assignmentKey || created.Revision != 1 {
+		t.Fatal("assignment creation replay changed original command", created, again)
+	}
+	assignmentPath := "/v1/assignments/" + created.AssignmentID
+	request("learner", "GET", assignmentPath, "", nil, 403)
+	if page := productData[coursework.AssignmentPage](t, request("learner", "GET", assignmentsPath, "", nil, 200)); len(page.Assignments) != 0 {
+		t.Fatal("learner listed draft assignment", page)
+	}
+	assignmentInput.ExpectedRevision = 1
+	assignmentInput.Title = "Revised mounted exercise"
+	request("instructor", "PATCH", assignmentPath, uuid.NewString(), assignmentInput, 200)
+	request("instructor", "POST", assignmentPath+"/publish", uuid.NewString(), map[string]int{"expected_revision": 1}, 409)
+	publishKey := uuid.NewString()
+	published := productData[coursework.AssignmentOperation](t, request("instructor", "POST", assignmentPath+"/publish", publishKey, map[string]int{"expected_revision": 2}, 200))
+	if replay := productData[coursework.AssignmentOperation](t, request("instructor", "POST", assignmentPath+"/publish", publishKey, map[string]int{"expected_revision": 2}, 200)); replay != published || published.Revision != 3 {
+		t.Fatal("assignment publication replay changed original command", published, replay)
+	}
+	if view := productData[coursework.Assignment](t, request("learner", "GET", assignmentPath, "", nil, 200)); view.Revision != 3 || !view.Published || view.MaximumMarks != "12.3456" {
+		t.Fatal("mounted published assignment view", view)
+	}
+	request("outsider", "GET", assignmentPath, "", nil, 404)
+	if op := productData[coursework.AssignmentOperation](t, request("instructor", "GET", "/v1/coursework/assignment-operations/"+publishKey, "", nil, 200)); op != published {
+		t.Fatal("assignment operation recovery lost original result", op)
+	}
 	base := "/v1/batches/" + f.request.BatchID + "/materials"
 	request("outsider", "GET", base, "", nil, 404)
 	material := productData[coursework.Operation](t, request("instructor", "POST", base, uuid.NewString(), coursework.MaterialInput{Title: "Mounted material"}, 201))
@@ -142,13 +175,27 @@ func TestDisposableProductCourseworkHTTPJourney(t *testing.T) {
 	}
 	request("instructor", "POST", path+"/publish", uuid.NewString(), coursework.PublishInput{ExpectedRevision: 1, ReceiptIDs: []string{receipt}}, 409)
 	request("instructor", "POST", "/v1/files/"+receipt+"/download-grants", uuid.NewString(), map[string]int{"expected_revision": 1}, 503)
+	if remaining := time.Until(assignmentInput.DueAt); remaining > 0 {
+		time.Sleep(remaining + time.Millisecond)
+	}
+	reopen := coursework.ReopenInput{ExpectedRevision: 3, OpensAt: now, DueAt: now.Add(time.Hour), Reason: "Audited extension"}
+	request("instructor", "POST", assignmentPath+"/reopen", uuid.NewString(), reopen, 403)
+	reopenKey := uuid.NewString()
+	reopened := productData[coursework.AssignmentOperation](t, request("super", "POST", assignmentPath+"/reopen", reopenKey, reopen, 200))
+	if replay := productData[coursework.AssignmentOperation](t, request("super", "POST", assignmentPath+"/reopen", reopenKey, reopen, 200)); replay != reopened || reopened.Revision != 4 {
+		t.Fatal("audited reopening lost original result", reopened, replay)
+	}
+	if err := f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.coursework_assignment_reopens WHERE operation_id=$1 AND previous_revision=3 AND revision=4", reopenKey).Scan(&count); err != nil || count != 1 {
+		t.Fatal("reopen audit missing or duplicated", count, err)
+	}
 	payment.SetReady(false)
 	flags = productData[map[string]bool](t, request("", "GET", "/v1/capabilities", "", nil, 200))
-	if flags["coursework"] || flags["attachments"] {
+	if flags["coursework"] || flags["assignments"] || flags["attachments"] {
 		t.Fatal("unready workflow advertised")
 	}
 	request("instructor", "GET", uploadPath, "", nil, 503)
 	request("learner", "GET", "/v1/coursework/batches", "", nil, 503)
+	request("learner", "GET", assignmentPath, "", nil, 503)
 	payment.SetReady(true)
 	if _, err = f.owner.Exec(f.ctx, "UPDATE app.instructor_assignments SET revoked_at=clock_timestamp() WHERE id=$1", assignment); err != nil {
 		t.Fatal(err)
@@ -157,6 +204,7 @@ func TestDisposableProductCourseworkHTTPJourney(t *testing.T) {
 		t.Fatal("revoked assignment remained navigable", page)
 	}
 	request("instructor", "GET", uploadPath, "", nil, 403)
+	request("instructor", "POST", assignmentsPath, assignmentKey, coursework.AssignmentInput{Title: "Mounted exercise", Instructions: "Explain the rule.", OpensAt: now.Add(-time.Minute), DueAt: now.Add(10 * time.Second), MaximumMarks: "12.3456"}, 403)
 	if _, err = f.owner.Exec(f.ctx, "UPDATE app.identity_sessions SET access_expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", f.session.ID); err != nil {
 		t.Fatal(err)
 	}
