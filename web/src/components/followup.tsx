@@ -13,6 +13,7 @@ import { useProductIdentity } from "./discussions-controls";
 import {
   FollowupCommandFeedback,
   useFollowupCommands,
+  useFollowupRead,
 } from "./followup-commands";
 import { RequestError } from "./account";
 import { Button } from "./ui/button";
@@ -74,17 +75,21 @@ function FollowupArea({
   client: FollowupClient;
   view: View;
 }) {
-  const { controller, identity } = useProductIdentity();
+  const { identity, current } = useProductIdentity();
+  const read = useFollowupRead();
   const commands = useFollowupCommands(client);
+  const [downloadError, setDownloadError] = useState<unknown>();
   const { exportCommand, readCommand } = commands;
   const refreshing = useIsFetching({ queryKey: ["followup", identity] }) > 0;
   const settled = [exportCommand.status, readCommand.status].some(
     (status) => status === "succeeded" || status === "rejected",
   );
   const busy = exportCommand.busy || readCommand.busy || (settled && refreshing);
+  const retainedScope = exportCommand.binding?.query.scope;
+  const exactScope = retainedScope?.kind === "batch" ? retainedScope : undefined;
   const capabilities = useQuery({
-    queryKey: ["followup", identity, "scopes"],
-    queryFn: () => controller.request(() => client.scopes()),
+    queryKey: ["followup", identity, "scopes", exactScope, exactScope ? exportCommand.key : undefined],
+    queryFn: () => read({ kind: "scopes", exportKey: exactScope ? exportCommand.key : undefined }, () => client.scopes(exactScope)),
   });
   const [appliedFilters, setAppliedFilters] = useState<
     Partial<Record<View, Filters>>
@@ -120,6 +125,7 @@ function FollowupArea({
             : "Intake receipts, confirmed applications and pending delivery are separate states. Read markers belong to your account."}
       </p>
       {commands.admissionError && <p role="alert">{commands.admissionError}</p>}
+      {downloadError !== undefined && <RequestError error={downloadError} />}
       <FollowupCommandFeedback
         command={exportCommand}
         message={
@@ -184,10 +190,13 @@ function FollowupArea({
                 {(scope, scopeLabel) => (
                   <Button
                     disabled={busy}
-                    onClick={() => commands.createExport(
-                      { scope, ...activeFilters, limit: 100 },
-                      scopeLabel,
-                    )}
+                    onClick={() => {
+                      setDownloadError(undefined);
+                      commands.createExport(
+                        { scope, ...activeFilters, limit: 100 },
+                        scopeLabel,
+                      );
+                    }}
                   >
                     Create contact export
                   </Button>
@@ -211,6 +220,9 @@ function FollowupArea({
                 client={client}
                 receipt={exportCommand.receipt}
                 disabled={busy}
+                reportError={(error) => {
+                  if (current()) setDownloadError(error);
+                }}
               />
             </section>
           )}
@@ -369,14 +381,15 @@ function ScopePicker({
   disabled: boolean;
   children: (s: FollowupScope, label: string) => ReactNode;
 }) {
-  const { controller, identity } = useProductIdentity();
+  const { identity } = useProductIdentity();
+  const read = useFollowupRead();
   const [kind, setKind] = useState<FollowupScope["kind"]>("platform");
   const [cursor, setCursor] = useState<string>();
   const [selected, setSelected] = useState<string>();
   const q = useQuery({
     queryKey: ["followup", identity, "choices", action, kind, cursor],
     queryFn: () =>
-      controller.request(() => client.choices(action, kind, cursor)),
+      read({ kind: "choices" }, () => client.choices(action, kind, cursor)),
   });
   const items = q.data?.items ?? [];
   const active = items.find((v) => scopeKey(v.scope) === selected) ?? items[0];
@@ -499,13 +512,14 @@ function FollowupRows({
   disabled: boolean;
   mark: (q: FollowupQuery, e: StaffEvent) => void;
 }) {
-  const { controller, identity } = useProductIdentity();
+  const { identity } = useProductIdentity();
+  const read = useFollowupRead();
   const [after, setAfter] = useState<string>();
   const current = { ...query, after };
   const q = useQuery({
     queryKey: ["followup", identity, view, current],
     queryFn: () =>
-      controller.request(async () =>
+      read(view === "events" ? { kind: "events", scope: current.scope } : { kind: view }, async () =>
         view === "leads"
           ? { kind: "leads" as const, page: await client.leads(current) }
           : view === "purchases"
@@ -650,20 +664,23 @@ function ContactDownload({
   client,
   receipt,
   disabled,
+  reportError,
 }: {
   client: FollowupClient;
   receipt: ContactExport;
   disabled: boolean;
+  reportError: (error: unknown) => void;
 }) {
-  const { controller, current } = useProductIdentity();
+  const { current } = useProductIdentity();
+  const read = useFollowupRead();
   const [working, setWorking] = useState(false);
-  const [error, setError] = useState<unknown>();
   async function download() {
     if (working || disabled) return;
     setWorking(true);
-    setError(undefined);
+    reportError(undefined);
     try {
-      const v = await controller.request(
+      const v = await read(
+        { kind: "download", exportID: receipt.id },
         () => client.download(receipt.id),
         current,
       );
@@ -680,14 +697,13 @@ function ContactDownload({
         URL.revokeObjectURL(url);
       }
     } catch (e) {
-      if (current()) setError(e);
+      reportError(e);
     } finally {
       if (current()) setWorking(false);
     }
   }
   return (
     <div className="space-y-2">
-      {error !== undefined && <RequestError error={error} />}
       <Button disabled={disabled || working} onClick={() => void download()}>
         Download contact CSV
       </Button>

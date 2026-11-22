@@ -132,10 +132,15 @@ type PurchasePage struct {
 	FinanceProof string     `json:"finance_proof"`
 }
 type Scopes struct {
-	Read          []Scope `json:"read"`
-	Export        []Scope `json:"export"`
-	Events        bool    `json:"events"`
-	ExportMaxRows int     `json:"export_max_rows"`
+	Read          []Scope           `json:"read"`
+	Export        []Scope           `json:"export"`
+	Events        bool              `json:"events"`
+	ExportMaxRows int               `json:"export_max_rows"`
+	ExportCheck   *ExportScopeCheck `json:"export_check,omitempty"`
+}
+type ExportScopeCheck struct {
+	Scope   Scope `json:"scope"`
+	Allowed bool  `json:"allowed"`
 }
 type ScopeChoice struct {
 	Scope Scope  `json:"scope"`
@@ -187,7 +192,7 @@ type ReadRequest struct {
 	Read             bool   `json:"read"`
 }
 type Repository interface {
-	Scopes(context.Context, identity.Session) (Scopes, error)
+	Scopes(context.Context, identity.Session, ...Scope) (Scopes, error)
 	Choices(context.Context, identity.Session, string, string, discussions.Query) (discussions.Page[ScopeChoice], error)
 	Leads(context.Context, identity.Session, Query) (LeadPage, error)
 	Purchases(context.Context, identity.Session, Query) (PurchasePage, error)

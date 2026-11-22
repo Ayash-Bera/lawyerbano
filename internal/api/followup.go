@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"unicode/utf8"
 
@@ -90,11 +91,27 @@ func MountFollowup(router chi.Router, account *IdentityOptions, o *FollowupOptio
 			followupResult(w, r, 200, v, e)
 		})
 		r.Get(base+"/scopes", func(w http.ResponseWriter, r *http.Request) {
-			if len(r.URL.Query()) != 0 {
+			values, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil {
 				followupError(w, r, followup.ErrValidation)
 				return
 			}
-			v, e := o.Repository.Scopes(r.Context(), productSession(r))
+			var requested []followup.Scope
+			for key, vs := range values {
+				if (key != "export_scope_kind" && key != "export_scope_id") || len(vs) != 1 {
+					followupError(w, r, followup.ErrValidation)
+					return
+				}
+			}
+			if len(values) != 0 {
+				scope := followup.Scope{Kind: values.Get("export_scope_kind"), ID: values.Get("export_scope_id")}
+				if followup.ValidateScope(scope) != nil || scope.Kind == "platform" && values.Has("export_scope_id") {
+					followupError(w, r, followup.ErrValidation)
+					return
+				}
+				requested = append(requested, scope)
+			}
+			v, e := o.Repository.Scopes(r.Context(), productSession(r), requested...)
 			followupResult(w, r, 200, v, e)
 		})
 		r.Get(base+"/leads", func(w http.ResponseWriter, r *http.Request) {

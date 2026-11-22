@@ -186,6 +186,9 @@ func followupGrants(ctx context.Context, tx pgx.Tx, actor string) ([]authorizati
 	return out, rows.Err()
 }
 func followupTx[T any](ctx context.Context, s *FollowupStore, session identity.Session, action string, scope followup.Scope, fn func(context.Context, pgx.Tx, followupProof, models.Account) (T, error)) (T, error) {
+	return followupTxFinal(ctx, s, session, action, scope, fn, nil)
+}
+func followupTxFinal[T any](ctx context.Context, s *FollowupStore, session identity.Session, action string, scope followup.Scope, fn func(context.Context, pgx.Tx, followupProof, models.Account) (T, error), final func(context.Context, pgx.Tx, T) (T, error)) (T, error) {
 	var zero T
 	p, err := s.proof(ctx)
 	if err != nil {
@@ -209,6 +212,9 @@ func followupTx[T any](ctx context.Context, s *FollowupStore, session identity.S
 		if _, err = s.authority(ctx, tx, session, action, scope); err != nil {
 			return zero, err
 		}
+		if final != nil {
+			return final(ctx, tx, v)
+		}
 		return v, nil
 	})
 	if err != nil {
@@ -216,32 +222,47 @@ func followupTx[T any](ctx context.Context, s *FollowupStore, session identity.S
 	}
 	return out, nil
 }
-func (s *FollowupStore) Scopes(ctx context.Context, session identity.Session) (followup.Scopes, error) {
-	return followupTx(ctx, s, session, "scopes", followup.Scope{Kind: "platform"}, func(ctx context.Context, tx pgx.Tx, p followupProof, a models.Account) (followup.Scopes, error) {
+func (s *FollowupStore) Scopes(ctx context.Context, session identity.Session, requested ...followup.Scope) (followup.Scopes, error) {
+	if len(requested) > 1 || len(requested) == 1 && followup.ValidateScope(requested[0]) != nil {
+		return followup.Scopes{}, followup.ErrValidation
+	}
+	return followupTxFinal(ctx, s, session, "scopes", followup.Scope{Kind: "platform"}, func(ctx context.Context, tx pgx.Tx, p followupProof, a models.Account) (followup.Scopes, error) {
 		out := followup.Scopes{Read: []followup.Scope{}, Export: []followup.Scope{}, Events: a.Role == "super_admin", ExportMaxRows: followup.ExportMaxRows}
+		if len(requested) == 1 && !p.verified {
+			return out, followup.ErrUnavailable
+		}
 		if a.Role == "admin" || a.Role == "super_admin" {
 			out.Read = append(out.Read, followup.Scope{Kind: "platform"})
 		}
 		if a.Role == "super_admin" {
 			out.Export = append(out.Export, followup.Scope{Kind: "platform"})
-			return out, nil
-		}
-		grants, err := followupGrants(ctx, tx, a.ID)
-		if err != nil {
-			return out, err
-		}
-		seen := map[followup.Scope]bool{}
-		for _, g := range grants {
-			scope := followup.Scope{Kind: string(g.Scope.Kind), ID: g.Scope.ID}
-			if seen[scope] {
-				continue
-			}
-			seen[scope] = true
-			if _, err = s.authority(ctx, tx, session, "export", scope); err == nil {
-				out.Export = append(out.Export, scope)
-			} else if !errors.Is(err, identity.ErrForbidden) && !errors.Is(err, followup.ErrNotFound) {
+		} else {
+			grants, err := followupGrants(ctx, tx, a.ID)
+			if err != nil {
 				return out, err
 			}
+			seen := map[followup.Scope]bool{}
+			for _, g := range grants {
+				scope := followup.Scope{Kind: string(g.Scope.Kind), ID: g.Scope.ID}
+				if seen[scope] {
+					continue
+				}
+				seen[scope] = true
+				if _, err = s.authority(ctx, tx, session, "export", scope); err == nil {
+					out.Export = append(out.Export, scope)
+				} else if !errors.Is(err, identity.ErrForbidden) && !errors.Is(err, followup.ErrNotFound) {
+					return out, err
+				}
+			}
+		}
+		return out, nil
+	}, func(ctx context.Context, tx pgx.Tx, out followup.Scopes) (followup.Scopes, error) {
+		if len(requested) == 1 {
+			_, err := s.authority(ctx, tx, session, "export", requested[0])
+			if err != nil && !errors.Is(err, identity.ErrForbidden) && !errors.Is(err, followup.ErrNotFound) {
+				return out, err
+			}
+			out.ExportCheck = &followup.ExportScopeCheck{Scope: requested[0], Allowed: err == nil}
 		}
 		return out, nil
 	})
