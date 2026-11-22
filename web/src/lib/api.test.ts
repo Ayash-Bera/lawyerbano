@@ -206,6 +206,8 @@ describe("public API boundary", () => {
       scheduling: false,
       schedule_changes: false,
       live_classes: false,
+      discussions: false,
+      announcements: false,
     });
   });
 });

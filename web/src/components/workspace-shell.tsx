@@ -1,8 +1,9 @@
 "use client";
 import Link from "./document-policy-link";
 import { ArrowUpRight } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { PageHeading } from "./page-heading";
-import { SessionGate, roleNames, SignOutButton } from "./account";
+import { SessionGate, RequestError, roleNames, SignOutButton } from "./account";
 import { useSession } from "./session-provider";
 import { StaffList, StaffPermissions, UnavailableFeature } from "./staff";
 import { CatalogueAdmin } from "./catalogue-admin";
@@ -12,6 +13,7 @@ import { Documents } from "./finance-documents";
 import { LiveSchedule } from "./live-schedule";
 import { LiveClassPage } from "./live-class";
 import { LiveHosts } from "./live-hosts";
+import { DiscussionWorkspace } from "./discussions";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
 const spaces = {
@@ -50,6 +52,7 @@ const spaces = {
       ["Courses", "/courses"],
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
+      ["Questions", "/questions"],
       ["Permissions", "/permissions"],
       ["Refunds", "/refunds"],
       ["Finance", "/finance"],
@@ -109,7 +112,8 @@ export function WorkspaceShell({
             {space.links
               .filter(
                 ([, path]) =>
-                  path !== "/permissions" ||
+                  (path !== "/permissions" &&
+                    !(role === "staff" && path === "/questions")) ||
                   (state.status === "authenticated" &&
                     state.me.account.role === "super_admin"),
               )
@@ -124,7 +128,18 @@ export function WorkspaceShell({
               ))}
           </nav>
           <div className="min-w-0">
-            {section[0] === "schedule" && section.length <= 2 ? (
+            {section[0] === "questions" && section.length <= 3 ? (
+              <SessionGate
+                returnTo={space.base + current}
+                roles={role === "student"
+                  ? ["student"]
+                  : role === "instructor"
+                    ? ["instructor", "super_admin"]
+                    : ["super_admin"]}
+              >
+                <WorkspaceQuestions role={role} batchId={section[1]} questionId={section[2]} />
+              </SessionGate>
+            ) : section[0] === "schedule" && section.length <= 2 ? (
               section[1] ? (
                 <LiveClassPage id={section[1]} space={role} />
               ) : (
@@ -207,4 +222,31 @@ export function WorkspaceShell({
       </SessionGate>
     </main>
   );
+}
+
+function WorkspaceQuestions({
+  role,
+  batchId,
+  questionId,
+}: {
+  role: keyof typeof spaces;
+  batchId?: string;
+  questionId?: string;
+}) {
+  const { state, controller } = useSession();
+  const identity = state.status === "authenticated"
+    ? `${state.me.account.id}:${state.me.account.role}:${state.me.account.revision}`
+    : "";
+  const capabilities = useQuery({
+    queryKey: ["workspace-capabilities", identity],
+    queryFn: () => controller.request(() => controller.client.capabilities()),
+    enabled: state.status === "authenticated",
+  });
+  if (capabilities.isPending || capabilities.isFetching)
+    return <p role="status">Checking Questions availability...</p>;
+  if (capabilities.isError)
+    return <RequestError error={capabilities.error} retry={() => void capabilities.refetch()} />;
+  if (!capabilities.data.discussions)
+    return <UnavailableFeature title="Questions are not available yet." description="Batch questions will appear when their protected service is ready." />;
+  return <DiscussionWorkspace space={role} client={controller.client.discussions} batchId={batchId} questionId={questionId} />;
 }
