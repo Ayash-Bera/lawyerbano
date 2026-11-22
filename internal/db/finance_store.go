@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +44,7 @@ type financialOperation struct {
 type financialHistory struct {
 	Epoch, Revision int64
 	Records         []recovery.Evidence
+	Operations      []financialOperation
 }
 
 func canonicalID(v string) bool {
@@ -142,41 +142,58 @@ func scanFinancial(row pgx.Row) (financialOperation, error) {
 
 const financialColumns = "id,kind,coalesce(actor_id::text,''),coalesce(order_id::text,''),epoch,request_hash,intent_body,result_body,state"
 
+const boundedFinancialColumns = "id,kind,coalesce(actor_id::text,''),coalesce(order_id::text,''),epoch,request_hash,CASE WHEN octet_length(intent_body)<=131072 THEN intent_body END,CASE WHEN octet_length(result_body)<=131072 THEN result_body END,state"
+
 func (s *PaymentStore) history(ctx context.Context) (financialHistory, error) {
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (financialHistory, error) {
-		h := financialHistory{}
-		var held bool
-		if err := tx.QueryRow(ctx, "SELECT epoch,held,(SELECT revision FROM app.financial_guard WHERE singleton) FROM app.recovery_barrier WHERE singleton").Scan(&h.Epoch, &held, &h.Revision); err != nil {
-			return h, err
-		}
-		if held {
-			return h, checkout.ErrRecovery
-		}
-		var eventConflict bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.payment_events WHERE conflict)").Scan(&eventConflict); err != nil {
-			return h, err
-		}
-		if eventConflict {
-			return h, checkout.ErrRecovery
-		}
-		rows, err := tx.Query(ctx, "SELECT "+financialColumns+" FROM app.financial_operations ORDER BY id LIMIT 501")
+		return financialHistoryAt(ctx, tx, "")
+	})
+}
+
+func financialHistoryAt(ctx context.Context, tx pgx.Tx, own string) (financialHistory, error) {
+	h := financialHistory{}
+	var held bool
+	if err := tx.QueryRow(ctx, "SELECT epoch,held,(SELECT revision FROM app.financial_guard WHERE singleton) FROM app.recovery_barrier WHERE singleton").Scan(&h.Epoch, &held, &h.Revision); err != nil {
+		return h, err
+	}
+	if held {
+		return h, checkout.ErrRecovery
+	}
+	var eventConflict bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.payment_events WHERE conflict)").Scan(&eventConflict); err != nil {
+		return h, err
+	}
+	if eventConflict {
+		return h, checkout.ErrRecovery
+	}
+	rows, err := tx.Query(ctx, "SELECT "+boundedFinancialColumns+" FROM app.financial_operations ORDER BY id LIMIT 501")
+	if err != nil {
+		return h, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		o, err := scanFinancial(rows)
 		if err != nil {
 			return h, err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			o, err := scanFinancial(rows)
-			if err != nil {
-				return h, err
-			}
-			if o.State != "confirmed" || o.Epoch != h.Epoch || len(h.Records) >= 1000 {
-				return h, checkout.ErrRecovery
-			}
-			h.Records = append(h.Records, recovery.Evidence{OperationID: o.ID, Stage: "intent", Kind: o.Kind, Body: o.Intent}, recovery.Evidence{OperationID: o.ID, Stage: "applied", Kind: o.Kind, Body: financeReceipt(o)})
+		if (o.State != "confirmed" && o.ID != own) || o.Epoch != h.Epoch || len(h.Operations) >= 500 {
+			return h, checkout.ErrRecovery
 		}
-		return h, rows.Err()
-	})
+		if o.State != "prepared" && o.State != "applied" && o.State != "confirmed" {
+			return h, checkout.ErrRecovery
+		}
+		if !json.Valid(o.Intent) || (o.State != "prepared" && (!json.Valid(o.Result) || len(financeReceipt(o)) > 128<<10)) {
+			return h, checkout.ErrRecovery
+		}
+		h.Operations = append(h.Operations, o)
+		h.Records = append(h.Records, recovery.Evidence{OperationID: o.ID, Stage: "intent", Kind: o.Kind, Body: o.Intent})
+		if o.State != "prepared" {
+			h.Records = append(h.Records, recovery.Evidence{OperationID: o.ID, Stage: "applied", Kind: o.Kind, Body: financeReceipt(o)})
+		}
+	}
+	return h, rows.Err()
 }
+
 func (s *PaymentStore) verifiedHistory(ctx context.Context) (financialHistory, error) {
 	if s == nil || s.journal == nil || s.accounts == nil {
 		return financialHistory{}, checkout.ErrRecovery
@@ -189,7 +206,7 @@ func (s *PaymentStore) verifiedHistory(ctx context.Context) (financialHistory, e
 		return before, checkout.ErrRecovery
 	}
 	after, err := s.history(ctx)
-	if err != nil || after.Epoch != before.Epoch || after.Revision != before.Revision {
+	if err != nil || !sameRecoveryHistory(before, after) {
 		return before, checkout.ErrRecovery
 	}
 	return after, nil
@@ -200,6 +217,10 @@ func (s *PaymentStore) CheckHistory(ctx context.Context) error {
 }
 
 func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order string, payload any, reserve func(context.Context, pgx.Tx) error, apply func(context.Context, pgx.Tx) (any, error)) (json.RawMessage, error) {
+	return s.criticalAuthorized(ctx, id, kind, actor, order, payload, reserve, apply, nil)
+}
+
+func (s *PaymentStore) criticalAuthorized(ctx context.Context, id, kind, actor, order string, payload any, reserve func(context.Context, pgx.Tx) error, apply func(context.Context, pgx.Tx) (any, error), authority *financialAuthority) (json.RawMessage, error) {
 	if !canonicalID(id) || !canonicalID(actor) || (order != "" && !canonicalID(order)) {
 		return nil, checkout.ErrValidation
 	}
@@ -210,13 +231,29 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 	if err != nil {
 		return nil, err
 	}
+	if len(body) > 128<<10 {
+		return nil, checkout.ErrValidation
+	}
 	digest := sha256.Sum256(append([]byte(kind+"|"+actor+"|"+order+"|"), body...))
 	existing, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (financialOperation, error) {
 		return scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", id))
 	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	var proof reviewProof
+	if authority != nil {
+		proof, err = s.prepareReviewProof(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var h financialHistory
 	if errors.Is(err, pgx.ErrNoRows) {
 		h, err = s.verifiedHistory(ctx)
+	}
+	if authority != nil {
+		h, err = proof.financial, nil
 	}
 	if err != nil {
 		return nil, err
@@ -229,7 +266,37 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 		if existing.ID == "" && (h.Epoch != epoch || h.Revision != revision) {
 			return financialOperation{}, checkout.ErrRecovery
 		}
-		intent, err := json.Marshal(map[string]any{"epoch": epoch, "operation_id": id, "kind": kind, "actor_id": actor, "order_id": order, "request_sha256": hex.EncodeToString(digest[:]), "request": json.RawMessage(body)})
+		if existing.ID == "" && authority == nil {
+			current, err := financialHistoryAt(ctx, tx, "")
+			if err != nil || !sameRecoveryHistory(h, current) {
+				return financialOperation{}, checkout.ErrRecovery
+			}
+		}
+		if authority != nil {
+			phase := financialReserve
+			for _, original := range proof.financial.Operations {
+				if original.ID == id && original.State == "confirmed" {
+					phase = financialReplay
+				}
+			}
+			if err := s.checkReviewAuthority(ctx, tx, proof, *authority, phase); err != nil {
+				return financialOperation{}, err
+			}
+		}
+		var present bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.financial_operations WHERE id=$1)", id).Scan(&present); err != nil {
+			return financialOperation{}, err
+		}
+		if !present {
+			var count int
+			if err := tx.QueryRow(ctx, "SELECT count(*) FROM (SELECT id FROM app.financial_operations LIMIT 501) bounded").Scan(&count); err != nil {
+				return financialOperation{}, err
+			}
+			if count >= 500 {
+				return financialOperation{}, checkout.ErrRecovery
+			}
+		}
+		intent, err := encodeFinancialIntent(id, kind, actor, order, epoch, digest, body)
 		if err != nil {
 			return financialOperation{}, err
 		}
@@ -241,7 +308,7 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 		if err != nil {
 			return o, err
 		}
-		if !bytes.Equal(o.Hash, digest[:]) {
+		if !bytes.Equal(o.Hash, digest[:]) || o.Kind != kind || o.ActorID != actor || o.OrderID != order {
 			return o, checkout.ErrConflict
 		}
 		if o.Epoch != epoch {
@@ -273,6 +340,12 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 	if err := s.journal.Record(ctx, recovery.Evidence{OperationID: id, Stage: "intent", Kind: kind, Body: op.Intent}); err != nil {
 		return nil, checkout.ErrPending
 	}
+	if authority != nil {
+		proof, err = s.advanceReviewProof(ctx, proof, op)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if op.State == "prepared" {
 		op.Result, err = withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) ([]byte, error) {
 			epoch, _, err := s.lock(ctx, tx)
@@ -281,6 +354,11 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 			}
 			if epoch != op.Epoch {
 				return nil, checkout.ErrRecovery
+			}
+			if authority != nil {
+				if err := s.checkReviewAuthority(ctx, tx, proof, *authority, financialApply); err != nil {
+					return nil, err
+				}
 			}
 			current, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1 FOR UPDATE", id))
 			if err != nil {
@@ -320,6 +398,9 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 			if err != nil {
 				return nil, err
 			}
+			if !boundedFinancialResult(op, encoded) {
+				return nil, checkout.ErrValidation
+			}
 			if _, err = tx.Exec(ctx, "UPDATE app.financial_operations SET state='applied',result_body=$2 WHERE id=$1", id, encoded); err != nil {
 				return nil, err
 			}
@@ -331,6 +412,21 @@ func (s *PaymentStore) critical(ctx context.Context, id, kind, actor, order stri
 	}
 	if err := s.confirm(ctx, op); err != nil {
 		return nil, checkout.ErrPending
+	}
+	op.State = "confirmed"
+	if authority != nil {
+		proof, err = s.advanceReviewProof(ctx, proof, op)
+		if err != nil {
+			return nil, err
+		}
+		if err = withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if _, _, err := s.lock(ctx, tx); err != nil {
+				return err
+			}
+			return s.checkReviewAuthority(ctx, tx, proof, *authority, financialFinal)
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return decode()
 }
@@ -353,7 +449,9 @@ func (s *PaymentStore) confirm(ctx context.Context, o financialOperation) error 
 		if err != nil {
 			return err
 		}
-		if (current.State != "applied" && current.State != "confirmed") || !bytes.Equal(current.Result, o.Result) || !bytes.Equal(current.Intent, o.Intent) {
+		expected := o
+		expected.State = current.State
+		if (current.State != "applied" && current.State != "confirmed") || !sameRecoveryHistory(current, expected) {
 			return checkout.ErrRecovery
 		}
 		if current.State == "confirmed" {
