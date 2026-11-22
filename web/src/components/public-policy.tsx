@@ -1,3 +1,4 @@
+import "server-only";
 import Link from "@/components/document-policy-link";
 import { findPublicDocument, isPolicySlug, policyDefinitions, publicVersionPath, type PublicContentKind, type PublicContentState } from "@/lib/public-policy";
 
