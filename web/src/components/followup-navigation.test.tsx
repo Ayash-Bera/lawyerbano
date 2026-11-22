@@ -36,12 +36,14 @@ async function setup(firstResponse: () => Promise<unknown>, mode: "export" | "re
   });
   await controller.bootstrap();
   const posts: Post[] = [];
+  const tokens: (string | null)[] = [];
   const accepted = new Set<string>();
   const client = createFollowupClient({
     request: async <T,>(path: string, schema: z.ZodType<T>, init?: RequestInit) => {
       if (init?.method === "POST") {
         const key = new Headers(init.headers).get("Idempotency-Key")!;
         const body = JSON.parse(String(init.body));
+        tokens.push(new Headers(init.headers).get("X-CSRF-Token"));
         posts.push({ key, body });
         accepted.add(key);
         if (posts.length === 1) return schema.parse(await firstResponse());
@@ -114,7 +116,11 @@ async function setup(firstResponse: () => Promise<unknown>, mode: "export" | "re
     session.account.id = "different-account";
     await controller.bootstrap();
   };
-  return { ui, frame, posts, accepted, switchAccount };
+  const rotateCSRF = async () => {
+    session.session.csrf_token = "refreshed-csrf";
+    await controller.bootstrap();
+  };
+  return { ui, frame, posts, tokens, accepted, switchAccount, rotateCSRF };
 }
 
 it("recovers an accepted export after its response is lost and the workspace fully unmounts", async () => {
@@ -122,12 +128,16 @@ it("recovers an accepted export after its response is lost and the workspace ful
   await screen.findByRole("button", { name: "Retry original request" });
   h.ui.rerender(h.frame(null));
   expect(screen.queryByText("Audited contact export")).toBeNull();
+  await act(h.rotateCSRF);
   h.ui.rerender(h.frame("purchases"));
-  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  const retry = await screen.findByRole("button", { name: "Retry original request" });
+  expect(screen.getByText("Contact export for Platform")).toBeTruthy();
+  fireEvent.click(retry);
   await screen.findByText("Contact export saved: 0 rows.");
   expect(h.posts).toHaveLength(2);
   expect(h.posts[1]).toEqual(h.posts[0]);
   expect(h.accepted.size).toBe(1);
+  expect(h.tokens).toEqual(["test-csrf", "refreshed-csrf"]);
 });
 
 it("retains an in-flight export across workspace unmount before the lost response settles", async () => {
@@ -138,7 +148,7 @@ it("retains an in-flight export across workspace unmount before the lost respons
   await act(async () => { reject(new TypeError("Accepted response lost")); });
   h.ui.rerender(h.frame("leads"));
   const retry = await screen.findByRole("button", { name: "Retry original request" });
-  expect((screen.getByRole("button", { name: "Create contact export" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((await screen.findByRole("button", { name: "Create contact export" }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(retry);
   await screen.findByText("Contact export saved: 0 rows.");
   expect(h.posts).toHaveLength(2);
@@ -162,6 +172,7 @@ it("recovers the original read marker revision after unmount despite a newer lis
   h.ui.rerender(h.frame(null));
   h.ui.rerender(h.frame("events"));
   await screen.findByRole("button", { name: "Mark unread" });
+  expect(screen.getByText("Staff event read marker for Platform: outbox:11111111-1111-4111-8111-111111111111")).toBeTruthy();
   fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
   await waitFor(() => expect(h.posts).toHaveLength(2));
   expect(h.posts[1]).toEqual(h.posts[0]);
