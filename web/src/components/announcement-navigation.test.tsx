@@ -1,0 +1,225 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { createApiClient } from "@/lib/api";
+import { createSessionController } from "@/lib/session";
+import { sessionFixture } from "../../tests/session-fixture";
+import { SessionProvider } from "./session-provider";
+import { WorkspaceShell } from "./workspace-shell";
+
+const batch = "11111111-1111-4111-8111-111111111111";
+const announcement = "22222222-2222-4222-8222-222222222222";
+const event = "33333333-3333-4333-8333-333333333333";
+const scope = { kind: "batch" as const, id: batch };
+const now = "2026-11-22T12:00:00Z";
+const draft = { id: announcement, scope, title: "Original batch draft", body: "Original draft body", revision: 3, created_at: now, publication: null };
+type ResponseValue = { status?: number; data: unknown };
+type Kind = "create" | "edit" | "publish";
+type Sent = { path: string; method: string; body: unknown; key: string | null; csrf: string | null };
+const lost: ResponseValue = { status: 503, data: { code: "unavailable", message: "Response lost after commit" } };
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+async function setup(kind: Kind, malformed = false) {
+  let me = sessionFixture("super_admin");
+  me.account.id = "44444444-4444-4444-8444-444444444444";
+  let denied = false;
+  let scopeFailure: ResponseValue | undefined;
+  let draftRevision = draft.revision;
+  let refresh: Promise<void> | undefined;
+  let resumeRefresh!: () => void;
+  let release!: (value: ResponseValue) => void;
+  const response = new Promise<ResponseValue>((resolve) => { release = resolve; });
+  const sent: Sent[] = [];
+  const effects = new Set<string>();
+  vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+    const url = new URL(input);
+    let reply: ResponseValue;
+    if (url.pathname === "/v1/me") reply = { data: me };
+    else if (url.pathname === "/v1/capabilities") reply = { data: { authentication: true, callbacks: true, checkout: false, live_classes: false, announcements: true, discussions: true } };
+    else if (url.pathname === "/v1/announcements") reply = { data: { items: [], next_cursor: null } };
+    else if (url.pathname === "/v1/staff/announcement-scopes") reply = scopeFailure ?? (denied
+      ? { status: 403, data: { code: "forbidden", message: "Authority removed" } }
+      : { data: { items: url.searchParams.get("kind") === "batch"
+        ? [{ scope, label: "Original batch audience" }]
+        : [{ scope: { kind: "platform", id: "" }, label: "Platform audience" }], next_cursor: null } });
+    else if (init?.method === "POST" || init?.method === "PATCH") {
+      const headers = new Headers(init.headers);
+      sent.push({ path: url.pathname, method: init.method, body: JSON.parse(String(init.body)), key: headers.get("Idempotency-Key"), csrf: headers.get("X-CSRF-Token") });
+      effects.add(sent.at(-1)!.key!);
+      reply = sent.length === 1 ? (malformed ? { data: { accepted: true } } : await response) : { data: {
+        id: announcement, revision: kind === "create" ? 1 : kind === "edit" ? 4 : 3,
+        publication: kind === "publish" ? { category: "promotional", event_id: event, revision: 3, recipient_count: 1, created_at: now, delivery_status: "pending_delivery" } : null,
+      } };
+    } else if (url.pathname === "/v1/staff/announcements") {
+      await refresh;
+      reply = denied
+        ? { status: 404, data: { code: "not_found", message: "Not found" } }
+        : { data: { items: url.searchParams.get("scope_kind") === "batch" ? [{ ...draft, revision: draftRevision }] : [], next_cursor: null } };
+    }
+    else reply = { status: 404, data: { code: "not_found", message: "Not found" } };
+    return new Response(JSON.stringify({ request_id: event, ...(reply.status && reply.status >= 400 ? { error: reply.data } : { data: reply.data }) }), { status: reply.status ?? 200 });
+  });
+  const controller = createSessionController({ client: createApiClient("http://127.0.0.1:18115") });
+  await controller.bootstrap();
+  let page = 0;
+  const view = (section: string[]) => <SessionProvider controller={controller}><WorkspaceShell key={page} role="staff" section={section} /></SessionProvider>;
+  const mounted = render(view(["announcements"]));
+  await screen.findByLabelText("Audience type");
+  fireEvent.change(screen.getByLabelText("Audience type"), { target: { value: "batch" } });
+  await screen.findByRole("heading", { name: draft.title });
+  return {
+    controller, sent, effects, release,
+    navigate(section: string[]) { page++; mounted.rerender(view(section)); },
+    deny() { denied = true; },
+    unavailable() { scopeFailure = lost; },
+    holdDraftRefresh() { refresh = new Promise<void>((resolve) => { resumeRefresh = resolve; }); },
+    finishDraftRefresh() { draftRevision++; resumeRefresh(); },
+    async identity(change: "account" | "role" | "logout") {
+      if (change === "logout") { act(() => controller.forget()); return; }
+      me = { ...me, account: { ...me.account, ...(change === "account" ? { id: event } : { role: "admin" as const }), revision: me.account.revision + 1 } };
+      await act(() => controller.bootstrap());
+    },
+    async rotateCsrf() {
+      me = { ...me, session: { ...me.session, csrf_token: "fresh-csrf" } };
+      await act(() => controller.bootstrap());
+    },
+  };
+}
+
+function submit(kind: Kind) {
+  if (kind === "publish") {
+    fireEvent.change(screen.getByLabelText("Publication category"), { target: { value: "promotional" } });
+    fireEvent.click(screen.getByRole("button", { name: "Publish revision 3" }));
+  } else {
+    const label = kind === "create" ? "Save draft" : "Save new revision";
+    if (kind === "edit") fireEvent.click(screen.getByText("Create a new revision"));
+    const form = within(screen.getByRole("form", { name: label }));
+    fireEvent.change(form.getByLabelText("Title"), { target: { value: "Original command title" } });
+    fireEvent.change(form.getByLabelText("Message"), { target: { value: "Original command body" } });
+    fireEvent.click(form.getByRole("button", { name: label }));
+  }
+}
+
+for (const kind of ["create", "edit", "publish"] as const) {
+  it.each(["in flight", "held"])(`retains the original ${kind} command across full page replacement while %s`, async (phase) => {
+    const h = await setup(kind);
+    submit(kind);
+    await waitFor(() => expect(h.sent).toHaveLength(1));
+    if (phase === "held") {
+      await act(async () => { h.release(lost); });
+      await screen.findByRole("button", { name: "Retry original request" });
+    }
+    h.navigate([]);
+    expect(screen.queryByRole("heading", { name: "Publish announcements" })).toBeNull();
+    h.navigate(["announcements"]);
+    try {
+      await screen.findByRole("heading", { name: "Publish announcements" });
+      expect((screen.getByLabelText("Audience type") as HTMLSelectElement).disabled).toBe(true);
+      expect((screen.getByLabelText("Audience type") as HTMLSelectElement).value).toBe("batch");
+      await screen.findByText("Selected audience: Original batch audience");
+      if (kind === "publish") expect((screen.getByLabelText("Publication category") as HTMLSelectElement).value).toBe("promotional");
+    } finally {
+      if (phase === "in flight") await act(async () => { h.release(lost); });
+    }
+    await screen.findByRole("button", { name: "Retry original request" });
+    await h.rotateCsrf();
+    fireEvent.click(screen.getByRole("button", { name: "Retry original request" }));
+    await screen.findByText(kind === "publish" ? "Publication saved as promotional for 1 recipients. Delivery is pending." : `Draft revision ${kind === "create" ? 1 : 4} saved.`);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]).toEqual({ ...h.sent[0], csrf: "fresh-csrf" });
+    expect(h.sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(h.sent[0].body).toEqual({ scope_kind: "batch", scope_id: batch,
+      ...(kind === "publish" ? { expected_revision: 3, category: "promotional" } : { title: "Original command title", body: "Original command body", ...(kind === "edit" ? { expected_revision: 3 } : {}) }),
+    });
+    expect(h.sent[0].path).toBe(`/v1/staff/announcements${kind === "create" ? "" : `/${announcement}${kind === "publish" ? "/publish" : ""}`}`);
+    expect(h.effects.size).toBe(1);
+  });
+}
+
+it("retains a malformed accepted publication response through page replacement", async () => {
+  const h = await setup("publish", true);
+  submit("publish");
+  await screen.findByRole("button", { name: "Retry original request" });
+  h.navigate([]);
+  h.navigate(["announcements"]);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  await screen.findByText("Publication saved as promotional for 1 recipients. Delivery is pending.");
+  expect(h.sent[1]).toEqual(h.sent[0]);
+  h.navigate([]);
+  h.navigate(["announcements"]);
+  await screen.findByText("Publication saved as promotional for 1 recipients. Delivery is pending.");
+  expect(screen.getByText("Original audience: Original batch audience")).toBeTruthy();
+  expect(screen.getByText("Original revision: 3, category: promotional")).toBeTruthy();
+});
+
+it.each(["account", "role", "logout"] as const)("clears private announcement recovery and fences a late response after %s change", async (change) => {
+  const h = await setup("create");
+  submit("create");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  h.navigate([]);
+  await h.identity(change);
+  h.navigate(["announcements"]);
+  await act(async () => { h.release(lost); });
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+  expect(screen.queryByDisplayValue("Original command body")).toBeNull();
+  expect(h.sent).toHaveLength(1);
+});
+
+it("clears original recovery when current publication authority is denied on reentry", async () => {
+  const h = await setup("publish");
+  submit("publish");
+  await act(async () => { h.release(lost); });
+  await screen.findByRole("button", { name: "Retry original request" });
+  h.navigate([]);
+  h.deny();
+  h.navigate(["announcements"]);
+  await screen.findByRole("alert");
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull());
+  expect(screen.queryByText(/Original audience:/)).toBeNull();
+  expect(h.sent).toHaveLength(1);
+});
+
+it("rejects invalid draft input before occupying the announcement channel", async () => {
+  const h = await setup("create");
+  const form = within(screen.getByRole("form", { name: "Save draft" }));
+  fireEvent.change(form.getByLabelText("Title"), { target: { value: "   " } });
+  fireEvent.change(form.getByLabelText("Message"), { target: { value: "Draft body" } });
+  fireEvent.click(form.getByRole("button", { name: "Save draft" }));
+  await screen.findByText("Check the text lengths and required fields.");
+  expect(h.sent).toHaveLength(0);
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+  expect((screen.getByLabelText("Audience type") as HTMLSelectElement).disabled).toBe(false);
+});
+
+it("keeps a held publication recoverable when audience revalidation is unavailable", async () => {
+  const h = await setup("publish");
+  submit("publish");
+  await act(async () => { h.release(lost); });
+  await screen.findByRole("button", { name: "Retry original request" });
+  h.navigate([]);
+  h.unavailable();
+  h.navigate(["announcements"]);
+  await screen.findByText("Original audience: Original batch audience");
+  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  await screen.findByText("Publication saved as promotional for 1 recipients. Delivery is pending.");
+  expect(h.sent[1]).toEqual(h.sent[0]);
+});
+
+it("waits for current drafts after a conflict before admitting an explicit new revision command", async () => {
+  const h = await setup("publish");
+  submit("publish");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  h.holdDraftRefresh();
+  await act(async () => { h.release({ status: 409, data: { code: "revision_conflict", message: "Revision changed" } }); });
+  await screen.findByText("Loading drafts...");
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+  expect((screen.getByLabelText("Audience type") as HTMLSelectElement).disabled).toBe(true);
+  expect(h.sent).toHaveLength(1);
+  await act(async () => { h.finishDraftRefresh(); });
+  await screen.findByRole("button", { name: "Publish revision 4" });
+  fireEvent.change(screen.getByLabelText("Publication category"), { target: { value: "operational" } });
+  fireEvent.click(screen.getByRole("button", { name: "Publish revision 4" }));
+  await waitFor(() => expect(h.sent).toHaveLength(2));
+  expect(h.sent[1].key).not.toBe(h.sent[0].key);
+  expect(h.sent[1].body).toEqual({ scope_kind: "batch", scope_id: batch, expected_revision: 4, category: "operational" });
+});
