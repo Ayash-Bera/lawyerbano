@@ -61,13 +61,17 @@ async function mount(role: Role = "student", section = ["questions"]) {
   const space = role === "student" ? "student" : role === "instructor" ? "instructor" : "staff";
   const controller = createSessionController({ client: createApiClient("http://127.0.0.1:18115") });
   await controller.bootstrap();
+  let page = 0;
   const view = (section: string[]) => (
     <SessionProvider controller={controller}>
-      <WorkspaceShell role={space} section={section} />
+      <WorkspaceShell key={page} role={space} section={section} />
     </SessionProvider>
   );
   const mounted = render(view(section));
-  return { controller, navigate: (section: string[]) => mounted.rerender(view(section)) };
+  return { controller, navigate: (section: string[], replacePage = false) => {
+    if (replacePage) page++;
+    mounted.rerender(view(section));
+  } };
 }
 
 function questionRoute(batchId: string, questionId: string, title: string) {
@@ -296,6 +300,133 @@ it("retains recovery when navigation happens before the first reply response", a
   expect(posted[1]).toEqual(posted[0]);
   expect(screen.getByRole("link", { name: "Original question" }).getAttribute("href"))
     .toBe(`/teach/questions/${batch}/${question}`);
+});
+
+it.each(["in flight", "uncertain"])("recovers the original reply after leaving the Questions section while %s", async (phase) => {
+  const original = questionRoute(batch, question, "Original question");
+  questionRoute(nextBatch, nextQuestion, "Next question");
+  let release!: (reply: Reply) => void;
+  const pending = new Promise<Reply>((resolve) => { release = resolve; });
+  const effects = new Set<string>();
+  const posted: { path: string; body: unknown; key: string | null }[] = [];
+  routes.set(`${original}/replies`, async (url, init) => {
+    if (init?.method !== "POST") return { data: { items: [], next_cursor: null } };
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    posted.push({ path: url.pathname, body: JSON.parse(String(init.body)), key });
+    effects.add(key!);
+    return posted.length === 1 ? pending : { data: { question_id: question, reply_id: replyCursor, revision: 2 } };
+  });
+  const { navigate } = await mount("instructor", ["questions", batch, question]);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Reply before leaving Questions" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  if (phase === "uncertain") {
+    await act(async () => { release({ status: 503, data: { code: "unavailable", message: "Response unavailable" } }); });
+    await screen.findByRole("button", { name: "Retry original request" });
+  }
+  navigate(["materials"]);
+  expect(screen.queryByRole("heading", { name: "Original question" })).toBeNull();
+  navigate([], true);
+  navigate(["questions", nextBatch, nextQuestion]);
+  await screen.findByRole("heading", { name: "Next question" });
+  if (phase === "in flight") {
+    try {
+      expect(screen.getByRole("button", { name: "Post reply" }).closest("fieldset")?.disabled).toBe(true);
+    } finally {
+      await act(async () => { release({ status: 503, data: { code: "unavailable", message: "Response unavailable" } }); });
+    }
+  }
+  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  await screen.findByText("Change saved at revision 2.");
+  expect(screen.getByRole("link", { name: "Original question" }).getAttribute("href"))
+    .toBe(`/teach/questions/${batch}/${question}`);
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual(posted[0]);
+  expect(posted[0]).toMatchObject({ path: `${original}/replies`, body: { body: "Reply before leaving Questions", expected_revision: 1 } });
+  expect(posted[0].key).toBeTruthy();
+  expect(effects.size).toBe(1);
+});
+
+it("rejects invalid reply input before reserving a recoverable command", async () => {
+  const original = questionRoute(batch, question, "Original question");
+  await mount("instructor", ["questions", batch, question]);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "   " } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await screen.findByText("Check the text lengths and required fields.");
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Post reply" }).closest("fieldset")?.disabled).toBe(false);
+  expect(requested.filter((path) => path === `${original}/replies`)).toHaveLength(1);
+});
+
+it("keeps a malformed accepted response recoverable with its original request", async () => {
+  const original = questionRoute(batch, question, "Original question");
+  const posts: { key: string | null; body: unknown }[] = [];
+  routes.set(`${original}/replies`, async (_url, init) => {
+    if (init?.method !== "POST") return { data: { items: [], next_cursor: null } };
+    posts.push({ key: new Headers(init.headers).get("Idempotency-Key"), body: JSON.parse(String(init.body)) });
+    return { data: posts.length === 1 ? { accepted: true } : { question_id: question, reply_id: replyCursor, revision: 2 } };
+  });
+  const { navigate } = await mount("instructor", ["questions", batch, question]);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Committed before invalid response" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await screen.findByRole("button", { name: "Retry original request" });
+  expect(screen.queryByText("Check the text lengths and required fields.")).toBeNull();
+  navigate(["materials"]);
+  navigate(["questions"], true);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  await screen.findByText("Change saved at revision 2.");
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toEqual(posts[0]);
+});
+
+it.each([403, 404])("clears held private recovery when the original question loses authority with %s", async (status) => {
+  const original = questionRoute(batch, question, "Original question");
+  let posts = 0;
+  routes.set(`${original}/replies`, async (_url, init) => {
+    if (init?.method !== "POST") return { data: { items: [], next_cursor: null } };
+    posts++;
+    return { status: 503, data: { code: "unavailable", message: "Unavailable" } };
+  });
+  const { navigate } = await mount("instructor", ["questions", batch, question]);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Private original reply" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await screen.findByRole("button", { name: "Retry original request" });
+  routes.set(original, { status, data: { code: "not_found", message: "Not found" } });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh questions" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull());
+  expect(screen.queryByRole("link", { name: "Original question" })).toBeNull();
+  expect(screen.queryByText("Original question body")).toBeNull();
+  navigate(["materials"]);
+  navigate(["questions"]);
+  await screen.findByRole("link", { name: "Current batch" });
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+  expect(posts).toBe(1);
+});
+
+it("fences a late reply response after changing accounts outside the Questions page", async () => {
+  const original = questionRoute(batch, question, "Original question");
+  let release!: (reply: Reply) => void;
+  const pending = new Promise<Reply>((resolve) => { release = resolve; });
+  let posts = 0;
+  routes.set(`${original}/replies`, async (_url, init) => {
+    if (init?.method !== "POST") return { data: { items: [], next_cursor: null } };
+    posts++;
+    return pending;
+  });
+  const { controller, navigate } = await mount("instructor", ["questions", batch, question]);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Previous account private reply" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await waitFor(() => expect(posts).toBe(1));
+  navigate(["materials"], true);
+  me = { ...me, account: { ...me.account, id: nextQuestion } };
+  await act(() => controller.bootstrap());
+  navigate(["questions"], true);
+  await screen.findByRole("link", { name: "Current batch" });
+  await act(async () => { release({ status: 503, data: { code: "unavailable", message: "Unavailable" } }); });
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Original question" })).toBeNull();
+  expect(screen.queryByText("Previous account private reply")).toBeNull();
+  expect(posts).toBe(1);
 });
 
 it.each([

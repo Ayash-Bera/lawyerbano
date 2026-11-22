@@ -1,8 +1,22 @@
 "use client";
-import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { ApiError } from "@/lib/api";
+import { defineCommandChannel, type CommandBinding } from "@/lib/account-commands";
 import type { DiscussionClient } from "@/lib/discussions-api";
-import type { DiscussionReceipt, Question } from "@/lib/discussions-contract";
+import {
+  discussionTextSchema,
+  discussionEditSchema,
+  discussionReplySchema,
+  moderationSchema,
+  type DiscussionReceipt,
+  type Question,
+  type DiscussionText,
+  type DiscussionEdit,
+  type ReplyInput,
+  type ModerationInput,
+} from "@/lib/discussions-contract";
+import { useAccountCommand } from "./account-commands";
 import Link from "./document-policy-link";
 import { SessionGate, RequestError } from "./account";
 import { Button } from "./ui/button";
@@ -10,7 +24,6 @@ import { Label } from "./ui/label";
 import { Textarea } from "./ui/textarea";
 import {
   useProductIdentity,
-  useProductCommand,
   ProductFeedback,
   ProductPages,
   ProductTextForm,
@@ -21,7 +34,23 @@ type Props = {
   batchId?: string;
   questionId?: string;
 };
-type DiscussionCommand = ReturnType<typeof useProductCommand<DiscussionReceipt>>;
+type Change =
+  | { kind: "ask"; body: DiscussionText }
+  | { kind: "edit"; body: DiscussionEdit }
+  | { kind: "reply"; body: ReplyInput }
+  | { kind: "editReply"; replyId: string; body: ReplyInput }
+  | { kind: "moderate"; body: ModerationInput };
+type Binding = CommandBinding & {
+  batchId: string;
+  questionId?: string;
+  change: Change;
+};
+const channel = defineCommandChannel<Binding, DiscussionReceipt>(
+  "questions", "discussions",
+);
+type DiscussionCommand = ReturnType<typeof useAccountCommand<Binding, DiscussionReceipt>> & {
+  runChange: (change: Change) => void;
+};
 export function DiscussionWorkspace(props: Props) {
   const { account, identity } = useProductIdentity();
   return (
@@ -43,36 +72,67 @@ function base(space: Props["space"]) {
   return `${space === "student" ? "/learn" : space === "instructor" ? "/teach" : "/staff"}/questions`;
 }
 function DiscussionContent(props: Props) {
-  const { identity } = useProductIdentity();
-  const queries = useQueryClient();
-  const command = useProductCommand<DiscussionReceipt>(() =>
-    queries.invalidateQueries({ queryKey: ["discussions", identity] }),
-  );
-  const [origin, setOrigin] = useState<{ href: string; question: boolean }>();
+  const command = useAccountCommand(channel);
+  const [inputError, setInputError] = useState<unknown>();
   const route = `${base(props.space)}/${props.batchId ?? ""}/${props.questionId ?? ""}`;
   const scopedCommand: DiscussionCommand = {
     ...command,
-    run(send) {
-      if (command.busy) return;
-      setOrigin({
-        href: `${base(props.space)}/${props.batchId}${props.questionId ? `/${props.questionId}` : ""}`,
-        question: !!props.questionId,
-      });
-      command.run(send);
+    runChange(change) {
+      if (!props.batchId || command.busy) return;
+      try {
+        if (change.kind === "ask") discussionTextSchema.parse(change.body);
+        else if (change.kind === "edit") discussionEditSchema.parse(change.body);
+        else if (change.kind === "moderate") moderationSchema.parse(change.body);
+        else discussionReplySchema.parse(change.body);
+      } catch (error) {
+        setInputError(error);
+        return;
+      }
+      setInputError(undefined);
+      command.run(
+        {
+          resourceIdentity: resource(props.batchId, props.questionId),
+          destination: `${base(props.space)}/${props.batchId}${props.questionId ? `/${props.questionId}` : ""}`,
+          label: props.questionId ? "Original question" : "Original batch",
+          batchId: props.batchId,
+          questionId: props.questionId,
+          change,
+        },
+        (csrf, key, original) => {
+          const { batchId, questionId, change } = original;
+          switch (change.kind) {
+            case "ask":
+              return props.client.ask(batchId, change.body, csrf, key);
+            case "edit":
+              return props.client.edit(batchId, questionId!, change.body, csrf, key);
+            case "reply":
+              return props.client.reply(batchId, questionId!, change.body, csrf, key);
+            case "editReply":
+              return props.client.editReply(batchId, questionId!, change.replyId, change.body, csrf, key);
+            case "moderate":
+              return props.client.moderate(batchId, questionId!, change.body, csrf, key);
+          }
+        },
+      );
     },
   };
   return (
     <div className="space-y-6">
-      {origin && (
+      {inputError !== undefined && (
+        <ProductFeedback command={{ error: inputError, working: false, held: false, retry: async () => {} }} />
+      )}
+      {(command.binding || command.error !== undefined) && (
         <section aria-label="Original request" className="space-y-3">
-          <p>
-            Request destination:{" "}
-            <Link className="underline" href={origin.href}>
-              {origin.question ? "Original question" : "Original batch"}
-            </Link>
-          </p>
+          {command.binding && (
+            <p>
+              Request destination:{" "}
+              <Link className="underline" href={command.binding.destination}>
+                {command.binding.label}
+              </Link>
+            </p>
+          )}
           <ProductFeedback
-            command={command}
+            command={{ ...command, error: command.error, retry: command.retryOriginal }}
             message={
               command.receipt
                 ? `Change saved at revision ${command.receipt.revision}.`
@@ -101,6 +161,20 @@ function DiscussionContent(props: Props) {
       )}
     </div>
   );
+}
+function resource(batchId: string, questionId?: string) {
+  return `batch:${batchId}${questionId ? `:question:${questionId}` : ""}`;
+}
+function useDiscussionAuthority(
+  error: unknown, batchId: string, questionId: string | undefined,
+  command: DiscussionCommand,
+) {
+  const { binding, clearAuthority } = command;
+  useEffect(() => {
+    if (error instanceof ApiError && [403, 404].includes(error.status) &&
+      binding?.batchId === batchId && (!questionId || binding.questionId === questionId))
+      clearAuthority(binding.resourceIdentity);
+  }, [error, batchId, questionId, binding, clearAuthority]);
 }
 function BatchList({ client, space }: Props) {
   const { controller, identity } = useProductIdentity();
@@ -155,6 +229,7 @@ function QuestionList({
     queryFn: () =>
       controller.request(() => client.questions(batchId, { cursor, hidden })),
   });
+  useDiscussionAuthority(q.error, batchId, undefined, command);
   return (
     <section className="space-y-6">
       <Link className="underline" href={base(space)}>
@@ -219,9 +294,7 @@ function QuestionList({
                   submit="Post question"
                   disabled={command.busy}
                   onSave={(v) =>
-                    command.run((csrf, key) =>
-                      client.ask(batchId, v, csrf, key),
-                    )
+                    command.runChange({ kind: "ask", body: v })
                   }
                 />
               </div>
@@ -255,6 +328,7 @@ function QuestionDetail({
       })),
   });
   const item = q.data?.question;
+  useDiscussionAuthority(q.error, batchId, questionId, command);
   return (
     <section className="space-y-6">
       <Link className="underline" href={`${base(space)}/${batchId}`}>
@@ -295,15 +369,9 @@ function QuestionDetail({
                   initial={item}
                   disabled={command.busy}
                   onSave={(v) =>
-                    command.run((csrf, key) =>
-                      client.edit(
-                        batchId,
-                        questionId,
-                        { ...v, expected_revision: item.revision },
-                        csrf,
-                        key,
-                      ),
-                    )
+                    command.runChange({
+                      kind: "edit", body: { ...v, expected_revision: item.revision },
+                    })
                   }
                 />
               </details>
@@ -332,19 +400,10 @@ function QuestionDetail({
                         disabled={command.busy}
                         initial={{ title: "", body: reply.body }}
                         onSave={(v) =>
-                          command.run((csrf, key) =>
-                            client.editReply(
-                              batchId,
-                              questionId,
-                              reply.id,
-                              {
-                                body: v.body,
-                                expected_revision: item.revision,
-                              },
-                              csrf,
-                              key,
-                            ),
-                          )
+                          command.runChange({
+                            kind: "editReply", replyId: reply.id,
+                            body: { body: v.body, expected_revision: item.revision },
+                          })
                         }
                       />
                     </details>
@@ -355,20 +414,10 @@ function QuestionDetail({
                     reply={{ id: reply.id, hidden: reply.hidden }}
                     disabled={command.busy}
                     submit={(reason, hidden) =>
-                      command.run((csrf, key) =>
-                        client.moderate(
-                          batchId,
-                          questionId,
-                          {
-                            reason,
-                            hidden,
-                            reply_id: reply.id,
-                            expected_revision: item.revision,
-                          },
-                          csrf,
-                          key,
-                        ),
-                      )
+                      command.runChange({
+                        kind: "moderate",
+                        body: { reason, hidden, reply_id: reply.id, expected_revision: item.revision },
+                      })
                     }
                   />
                 )}
@@ -389,15 +438,9 @@ function QuestionDetail({
                   submit="Post reply"
                   disabled={command.busy}
                   onSave={(v) =>
-                    command.run((csrf, key) =>
-                      client.reply(
-                        batchId,
-                        questionId,
-                        { body: v.body, expected_revision: item.revision },
-                        csrf,
-                        key,
-                      ),
-                    )
+                    command.runChange({
+                      kind: "reply", body: { body: v.body, expected_revision: item.revision },
+                    })
                   }
                 />
               )}{" "}
@@ -407,15 +450,9 @@ function QuestionDetail({
                   item={item}
                   disabled={command.busy}
                   submit={(reason, hidden) =>
-                    command.run((csrf, key) =>
-                      client.moderate(
-                        batchId,
-                        questionId,
-                        { reason, hidden, expected_revision: item.revision },
-                        csrf,
-                        key,
-                      ),
-                    )
+                    command.runChange({
+                      kind: "moderate", body: { reason, hidden, expected_revision: item.revision },
+                    })
                   }
                 />
                 <Button variant="outline" onClick={() => setHistory(!history)}>
