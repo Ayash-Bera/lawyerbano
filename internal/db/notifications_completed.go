@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -10,12 +11,40 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Acknowledging an already committed effect does not renew recipient access.
-func (s *NotificationStore) completedAt(ctx context.Context, tx pgx.Tx, w notificationWork, p learningProof) error {
+func notificationTerminalState(state string) bool {
+	return state == "in_app_stored" || state == "suppressed" || state == "failed_unresolved"
+}
+
+// Acknowledging an already committed outcome does not renew recipient access.
+func (s *NotificationStore) completedAt(ctx context.Context, tx pgx.Tx, w notificationWork, m jobs.Message, p learningProof) error {
 	var complete bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.notification_inbox i WHERE i.id=$1 AND i.account_id=$2 AND i.policy_version=$3
+	var err error
+	if w.State == "in_app_stored" {
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.notification_inbox i WHERE i.id=$1 AND i.account_id=$2 AND i.policy_version=$3
  AND EXISTS(SELECT 1 FROM app.notification_attempts a JOIN app.notification_schedules j ON j.work_id=a.work_id AND j.generation=a.generation AND j.msg_id=a.msg_id
  WHERE a.work_id=i.id AND a.state='in_app_stored' AND a.source_hash=$4))`, w.ID, w.Account, notifications.PromotionPolicy, w.Source.Hash).Scan(&complete)
+	} else if w.State == "suppressed" || w.State == "failed_unresolved" {
+		id, idErr := notifications.Identity(w.Source.Kind, w.Source.EventID, w.Account)
+		if idErr != nil || id != w.ID || w.State == "suppressed" && w.Source.Category != notifications.Promotional {
+			return notifications.ErrUnavailable
+		}
+		var state, reason string
+		var hash []byte
+		err = tx.QueryRow(ctx, `SELECT a.state,a.reason,a.source_hash FROM app.notification_attempts a
+ JOIN app.notification_schedules j ON j.work_id=a.work_id AND j.generation=a.generation AND j.msg_id=a.msg_id
+ WHERE a.work_id=$1 AND a.generation=$2 AND a.msg_id=$3 AND a.read_count<=$4
+ AND a.state IN ('suppressed','failed_unresolved') ORDER BY a.read_count LIMIT 1`, w.ID, w.Generation, m.ID, m.ReadCount).Scan(&state, &reason, &hash)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notifications.ErrUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		if state != w.State || reason != w.Reason || !bytes.Equal(hash, w.Source.Hash) {
+			return notifications.ErrUnavailable
+		}
+		err = tx.QueryRow(ctx, "SELECT NOT EXISTS(SELECT 1 FROM app.notification_inbox WHERE id=$1)", w.ID).Scan(&complete)
+	}
 	if err != nil {
 		return err
 	}
@@ -72,8 +101,8 @@ func (s *NotificationStore) archiveAt(ctx context.Context, tx pgx.Tx, w notifica
 	if !ok {
 		return notifications.ErrConflict
 	}
-	if w.State == "in_app_stored" {
-		if err := s.completedAt(ctx, tx, w, p); err != nil {
+	if notificationTerminalState(w.State) {
+		if err := s.completedAt(ctx, tx, w, m, p); err != nil {
 			return err
 		}
 	}
