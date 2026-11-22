@@ -3,9 +3,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
+import { defineCommandChannel, type CommandBinding } from "@/lib/account-commands";
 import type { NotificationClient, NotificationItem, NotificationPreferencesValue } from "@/lib/notifications-client";
 import type { Notice } from "@/lib/announcements-contract";
 import { useSession } from "../session-provider";
+import { useAccountCommand } from "../account-commands";
 import { useProductIdentity } from "../discussions-controls";
 import { SessionGate } from "../account";
 import { Button } from "../ui/button";
@@ -105,39 +107,38 @@ export function NotificationPreferences({ client: provided }: Props) {
   return <SessionGate returnTo="/notifications/preferences">{account && (client
     ? <Preferences key={identity} client={client} /> : <NotificationError />)}</SessionGate>;
 }
+type PreferenceBinding = CommandBinding & Readonly<{ promotionsInApp: boolean; expectedRevision: number }>;
+const preferenceChannel = defineCommandChannel<PreferenceBinding, NotificationPreferencesValue>("notifications.preferences", "notification-preferences");
+const preferenceResource = "own-notification-preferences";
+function usePreferenceCommand() { return useAccountCommand(preferenceChannel); }
 function Preferences({ client }: { client: NotificationClient }) {
   const { controller, identity, current } = useProductIdentity();
+  const command = usePreferenceCommand();
   const q = useQuery({ queryKey: ["notification-preferences", identity], queryFn: () => controller.request(() => client.preferences(), current) });
+  const { clearAuthority } = command;
+  useEffect(() => {
+    if (q.error instanceof ApiError && [401, 403, 404].includes(q.error.status)) clearAuthority(preferenceResource);
+  }, [q.error, clearAuthority]);
   return <section className="space-y-6">
     <p>Purchase confirmations and operational announcements remain in your inbox. Promotional notifications are optional, with at most one promotional event per rolling 24 hours.</p>
     <p>Push notifications are unavailable in this version. Your in-app inbox remains available.</p>
     {q.isFetching ? <p role="status">Loading preferences...</p> : q.isError ? <><NotificationError error={q.error} /><Button onClick={() => void q.refetch()}>Reload preferences</Button></>
-      : q.data && <PreferenceForm key={q.data.revision} value={q.data} client={client} reload={() => q.refetch()} />}
+      : q.data && <PreferenceForm key={q.data.revision} value={q.data} client={client} command={command} />}
     <Link className="underline" href="/notifications">Back to notifications</Link>
   </section>;
 }
-function PreferenceForm({ value, client, reload }: { value: NotificationPreferencesValue; client: NotificationClient; reload: () => Promise<unknown> }) {
-  const { controller, current } = useProductIdentity();
+function PreferenceForm({ value, client, command }: { value: NotificationPreferencesValue; client: NotificationClient; command: ReturnType<typeof usePreferenceCommand> }) {
   const [promotions, setPromotions] = useState(value.promotions_in_app);
-  const [working, setWorking] = useState(false);
-  const [error, setError] = useState<unknown>();
-  const [pending, setPending] = useState<{ key: string; choice: boolean }>();
-  async function save() {
-    if (working || !current()) return;
-    const command = pending ?? { key: crypto.randomUUID(), choice: promotions };
-    setPending(command);
-    setWorking(true); setError(undefined);
-    try {
-      await controller.request((csrf) => client.changePreferences(command.choice, value.revision, csrf, command.key), current);
-      if (current()) { setPending(undefined); await reload(); }
-    } catch (e) {
-      if (current()) { setError(e); if (e instanceof ApiError && e.status === 409) { setPending(undefined); await reload(); } }
-    } finally { if (current()) setWorking(false); }
+  function save() {
+    if (command.working) return;
+    if (command.held) { void command.retryOriginal(); return; }
+    command.run({ resourceIdentity: preferenceResource, destination: "/notifications/preferences", label: "Change notification preferences", promotionsInApp: promotions, expectedRevision: value.revision },
+      (csrf, key, original) => client.changePreferences(original.promotionsInApp, original.expectedRevision, csrf, key));
   }
   return <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); void save(); }}>
-    <div className="flex items-center gap-3"><Input id="notification-promotions" type="checkbox" className="h-4 w-4" checked={promotions} disabled={working || !!pending} onChange={(e) => setPromotions(e.target.checked)} />
+    <div className="flex items-center gap-3"><Input id="notification-promotions" type="checkbox" className="h-4 w-4" checked={command.busy ? command.binding?.promotionsInApp ?? promotions : promotions} disabled={command.busy} onChange={(e) => setPromotions(e.target.checked)} />
       <Label htmlFor="notification-promotions">Promotional notifications</Label></div>
-    {error !== undefined && <NotificationError error={error} />}
-    <Button type="submit" disabled={working}>{working ? "Saving preferences..." : pending ? "Retry save" : "Save preferences"}</Button>
+    {command.error !== undefined && <NotificationError error={command.error} />}
+    <Button type="submit" disabled={command.working}>{command.working ? "Saving preferences..." : command.held ? "Retry save" : "Save preferences"}</Button>
   </form>;
 }

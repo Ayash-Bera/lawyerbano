@@ -80,3 +80,140 @@ it.each(["Refresh notifications", "Mark read", "Older notifications", "Newest no
   fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
   expect(await screen.findByRole("link", { name: "View purchase" })).toHaveAttribute("href", `/orders/${id}`);
 });
+
+it.each(["unavailable", "malformed"])("retains the original preference command across remount after %s and refreshes without applying its old receipt", async (failure) => {
+  const writes: { body: unknown; key: string | null; csrf: string | null }[] = [];
+  let revision = 1;
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") {
+      const headers = new Headers(init.headers);
+      writes.push({ body: JSON.parse(String(init.body)), key: headers.get("Idempotency-Key"), csrf: headers.get("X-CSRF-Token") });
+      if (writes.length === 1) {
+        if (failure === "unavailable") throw new ApiError("resource_unavailable", 503);
+        return { revision: 2, promotions_in_app: true };
+      }
+      return { revision: 2, promotions_in_app: true, push_available: false };
+    }
+    return { revision, promotions_in_app: false, push_available: false };
+  });
+  const page = (show: boolean) => <SessionProvider controller={h.controller}>{show && <NotificationPreferences client={h.client} />}</SessionProvider>;
+  const view = render(page(true));
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Promotional notifications" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await screen.findByRole("button", { name: "Retry save" });
+  view.rerender(page(false));
+  revision = 7;
+  const renewed = sessionFixture("student"); renewed.session.csrf_token = "renewed-csrf";
+  vi.stubGlobal("fetch", async () => jsonReply(renewed));
+  await act(async () => { await h.controller.bootstrap(); });
+  view.rerender(page(true));
+  const retry = await screen.findByRole("button", { name: "Retry save" });
+  expect(screen.getByRole("checkbox")).toBeChecked();
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+  fireEvent.click(retry);
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]).toEqual({ body: { promotions_in_app: true, expected_revision: 1 }, key: writes[0].key, csrf: "renewed-csrf" });
+  await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+  expect(screen.getByRole("checkbox")).not.toBeDisabled();
+});
+
+it("keeps an in-flight preference save owned above page unmount and ignores its receipt as display state", async () => {
+  let finish: ((value: unknown) => void) | undefined;
+  let revision = 1;
+  let writes = 0;
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") { writes++; return new Promise((resolve) => { finish = resolve; }); }
+    return { revision, promotions_in_app: false, push_available: false };
+  });
+  const page = (show: boolean) => <SessionProvider controller={h.controller}>{show && <NotificationPreferences client={h.client} />}</SessionProvider>;
+  const view = render(page(true));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  view.rerender(page(false));
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  revision = 8;
+  view.rerender(page(true));
+  expect(await screen.findByRole("button", { name: "Saving preferences..." })).toBeDisabled();
+  await act(async () => { finish?.({ revision: 2, promotions_in_app: true, push_available: false }); });
+  await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+  expect(writes).toBe(1);
+});
+
+it("fresh-reads a preference conflict before allowing a new command with the current revision", async () => {
+  const writes: { body: unknown; key: string | null }[] = [];
+  let revision = 1;
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") {
+      writes.push({ body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("Idempotency-Key") });
+      if (writes.length === 1) { revision = 9; throw new ApiError("resource_conflict", 409); }
+      return { revision: 10, promotions_in_app: true, push_available: false };
+    }
+    return { revision, promotions_in_app: false, push_available: false };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationPreferences client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1].body).toEqual({ promotions_in_app: true, expected_revision: 9 });
+  expect(writes[1].key).not.toBe(writes[0].key);
+});
+
+it("clears a held preference command when a fresh preference read denies authority", async () => {
+  let denied = false;
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") throw new ApiError("resource_unavailable", 503);
+    if (denied) throw new ApiError("resource_forbidden", 403);
+    return { revision: 1, promotions_in_app: false, push_available: false };
+  });
+  const page = (show: boolean) => <SessionProvider controller={h.controller}>{show && <NotificationPreferences client={h.client} />}</SessionProvider>;
+  const view = render(page(true));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await screen.findByRole("button", { name: "Retry save" });
+  expect(screen.getByText(/Keep this tab open/)).toBeVisible();
+  view.rerender(page(false)); denied = true; view.rerender(page(true));
+  await screen.findByRole("alert");
+  await waitFor(() => expect(screen.queryByText(/Keep this tab open/)).toBeNull());
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it.each(["account", "role", "revision", "logout"])("fences an old preference receipt after %s changes", async (change) => {
+  let finish: ((value: unknown) => void) | undefined;
+  const keys: (string | null)[] = [];
+  let revision = 1;
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") {
+      keys.push(new Headers(init.headers).get("Idempotency-Key"));
+      if (keys.length === 1) return new Promise((resolve) => { finish = resolve; });
+      return { revision: 6, promotions_in_app: true, push_available: false };
+    }
+    return { revision, promotions_in_app: false, push_available: false };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationPreferences client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  revision = 5;
+  const next = sessionFixture(change === "role" ? "admin" : "student");
+  if (change === "account") next.account.id = "another-account";
+  if (change === "revision") next.account.revision++;
+  vi.stubGlobal("fetch", async () => jsonReply(next));
+  await act(async () => {
+    if (change === "logout") h.controller.forget();
+    await h.controller.bootstrap();
+  });
+  await act(async () => { finish?.({ revision: 2, promotions_in_app: true, push_available: false }); });
+  expect(await screen.findByRole("checkbox")).not.toBeChecked();
+  expect(screen.queryByText(/Keep this tab open/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry save" })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(keys).toHaveLength(2));
+  expect(keys[1]).not.toBe(keys[0]);
+});
