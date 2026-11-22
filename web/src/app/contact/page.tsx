@@ -21,8 +21,8 @@ async function CallbackAvailability({ courseSlug }: { courseSlug?: string }) {
       return (
         <>
           <p className="mb-5 text-sm text-muted-foreground">
-            We could not confirm the selected course. You can still send a
-            general enquiry below.
+            We could not confirm the selected course. Check callback
+            availability below.
           </p>
           <CallbackForm disabled={!enabled} />
         </>
