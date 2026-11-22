@@ -1,4 +1,6 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/public-policy-config", () => ({ loadPublicPolicyContent: async () => ({ status: "unavailable", reason: "not_configured" }) }));
 import { renderToStaticMarkup } from "react-dom/server";
 import Page, { generateMetadata } from "./page";
 
