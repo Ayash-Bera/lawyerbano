@@ -75,6 +75,7 @@ func (r *downloadRepository) RedeemDownload(_ context.Context, hash [32]byte) (D
 	}
 	return r.source, nil
 }
+func (r *downloadRepository) RevalidateDownload(context.Context, DownloadSource) error { return nil }
 
 type downloadScannerFixture struct{ unavailableScanner }
 

@@ -38,6 +38,9 @@ func (r *downloadHTTPRepository) RedeemDownload(_ context.Context, hash [32]byte
 	r.calls++
 	return r.source, nil
 }
+func (r *downloadHTTPRepository) RevalidateDownload(context.Context, attachments.DownloadSource) error {
+	return nil
+}
 
 type downloadHTTPObjects struct{ attachments.ObjectStore }
 

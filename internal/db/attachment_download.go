@@ -104,14 +104,70 @@ func (s *AttachmentStore) RedeemDownload(ctx context.Context, hash [32]byte) (at
 		if _, err = s.coursework.readAt(ctx, tx, session, batch, proof, lp, le); err != nil {
 			return attachments.DownloadSource{}, err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE app.attachment_download_grants SET consumed_at=clock_timestamp() WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp()`, hash[:])
+		err = tx.QueryRow(ctx, `UPDATE app.attachment_download_grants SET consumed_at=clock_timestamp() WHERE token_hash=$1 AND consumed_at IS NULL AND expires_at>clock_timestamp() RETURNING consumed_at`, hash[:]).Scan(&source.Redemption.ConsumedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return attachments.DownloadSource{}, attachments.ErrNotFound
+		}
 		if err != nil {
 			return attachments.DownloadSource{}, err
 		}
-		if tag.RowsAffected() != 1 {
-			return attachments.DownloadSource{}, attachments.ErrNotFound
-		}
+		source.Redemption.Hash = hash
 		return source, nil
+	})
+}
+
+func (s *AttachmentStore) RevalidateDownload(ctx context.Context, original attachments.DownloadSource) error {
+	if s == nil || s.pool == nil || s.coursework == nil {
+		return attachments.ErrUnavailable
+	}
+	if original.Redemption.Hash == [32]byte{} || original.Redemption.ConsumedAt.IsZero() || original.Receipt.ValidateFor(original.Receipt.Binding) != nil {
+		return attachments.ErrNotFound
+	}
+	proof, err := s.coursework.securityProof(ctx)
+	if err != nil {
+		return err
+	}
+	lp, le := s.coursework.learning.learningProof(ctx)
+	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.coursework.securityAt(ctx, tx, proof); err != nil {
+			return err
+		}
+		var sessionID, account, receipt, material, batch string
+		var revision uint64
+		err := tx.QueryRow(ctx, `SELECT session_id,account_id,receipt_id,material_id,batch_id,material_revision FROM app.attachment_download_grants WHERE token_hash=$1 AND consumed_at=$2`, original.Redemption.Hash[:], original.Redemption.ConsumedAt).Scan(&sessionID, &account, &receipt, &material, &batch, &revision)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return attachments.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if receipt != original.Receipt.ID || material != original.Receipt.Binding.MaterialID || batch != original.Receipt.Binding.BatchID {
+			return attachments.ErrIntegrity
+		}
+		session, pending, err := scanSession(tx.QueryRow(ctx, sessionSelect+" WHERE s.id=$1", sessionID))
+		if err != nil || pending || session.Account.ID != account {
+			return identity.ErrSessionStale
+		}
+		current, err := s.downloadAt(ctx, tx, session, receipt, revision, proof, lp, le)
+		if err != nil {
+			return err
+		}
+		a, b := current.Receipt, original.Receipt
+		if a.ID != b.ID || a.UploadID != b.UploadID || a.Binding != b.Binding || a.Object != b.Object || !a.ReceivedAt.Equal(b.ReceivedAt) || current.Filename != original.Filename {
+			return attachments.ErrIntegrity
+		}
+		var retained bool
+		if err := tx.QueryRow(ctx, `SELECT consumed_at=$2 FROM app.attachment_download_grants WHERE token_hash=$1 FOR SHARE`, original.Redemption.Hash[:], original.Redemption.ConsumedAt).Scan(&retained); errors.Is(err, pgx.ErrNoRows) {
+			return attachments.ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if !retained {
+			return attachments.ErrNotFound
+		}
+		// Resource/grant locks can wait beyond session or assignment expiry.
+		_, err = s.coursework.readAt(ctx, tx, session, batch, proof, lp, le)
+		return err
 	})
 }
 

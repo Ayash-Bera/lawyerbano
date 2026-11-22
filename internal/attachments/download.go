@@ -21,8 +21,14 @@ type DownloadGrant struct {
 	URL       string    `json:"url"`
 }
 type DownloadSource struct {
-	Receipt  Receipt
-	Filename string
+	Receipt    Receipt
+	Filename   string
+	Redemption DownloadRedemption `json:"-"`
+}
+
+type DownloadRedemption struct {
+	Hash       [32]byte
+	ConsumedAt time.Time
 }
 
 func downloadToken(key []byte, session, receipt, operation string, revision uint64) (string, [32]byte, error) {
@@ -48,12 +54,25 @@ func downloadTokenHash(token string) ([32]byte, error) {
 type DownloadRepository interface {
 	IssueDownload(context.Context, identity.Session, string, string, uint64, [32]byte, time.Duration) (DownloadGrant, error)
 	RedeemDownload(context.Context, [32]byte) (DownloadSource, error)
+	RevalidateDownload(context.Context, DownloadSource) error
 }
 type Download struct {
-	Body     io.ReadCloser
-	Filename string
-	Size     int64
-	Deadline time.Time
+	Body       io.ReadCloser
+	Filename   string
+	Size       int64
+	Deadline   time.Time
+	revalidate func() error
+}
+
+func (d Download) Revalidate() error {
+	if d.revalidate == nil {
+		return ErrUnavailable
+	}
+	if err := d.revalidate(); err != nil {
+		_ = d.Body.Close()
+		return err
+	}
+	return nil
 }
 
 func validateDownloadOptions(o Options) error {
@@ -130,7 +149,21 @@ func (s *Service) RedeemDownload(ctx context.Context, token string) (Download, e
 		return Download{}, ErrIntegrity
 	}
 	deadline, _ := ctx.Deadline()
-	return Download{Body: newDownloadBody(ctx, cancel, body, object.Bytes, release), Filename: source.Filename, Size: object.Bytes, Deadline: deadline}, nil
+	transfer := Download{Body: newDownloadBody(ctx, cancel, body, object.Bytes, release), Filename: source.Filename, Size: object.Bytes, Deadline: deadline,
+		revalidate: func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := s.repository.(DownloadRepository).RevalidateDownload(ctx, source); err != nil {
+				return err
+			}
+			return ctx.Err()
+		},
+	}
+	if err := transfer.Revalidate(); err != nil {
+		return Download{}, err
+	}
+	return transfer, nil
 }
 
 type downloadBody struct {

@@ -91,6 +91,15 @@ func (o *AttachmentOptions) FilesHandler() http.Handler {
 				return
 			}
 		}
+		firstChunk := make([]byte, min(length, 32*1024))
+		if _, err = io.ReadFull(transfer.Body, firstChunk); err != nil {
+			http.Error(w, "File unavailable.", 503)
+			return
+		}
+		if err = transfer.Revalidate(); err != nil {
+			http.Error(w, "File unavailable.", 404)
+			return
+		}
 		filename := path.Base(strings.ReplaceAll(transfer.Filename, `\`, "/"))
 		filename = strings.Map(func(r rune) rune {
 			if unicode.IsControl(r) {
@@ -111,7 +120,10 @@ func (o *AttachmentOptions) FilesHandler() http.Handler {
 			h.Set("Content-Range", "bytes "+strconv.FormatInt(start, 10)+"-"+strconv.FormatInt(start+length-1, 10)+"/"+strconv.FormatInt(transfer.Size, 10))
 		}
 		w.WriteHeader(status)
-		_, err = io.CopyN(w, transfer.Body, length)
+		if _, err = w.Write(firstChunk); err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		_, err = io.CopyN(w, transfer.Body, length-int64(len(firstChunk)))
 		if err != nil {
 			panic(http.ErrAbortHandler)
 		}
