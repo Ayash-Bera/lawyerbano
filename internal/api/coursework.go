@@ -51,6 +51,7 @@ func (o *CourseworkOptions) Mount(router chi.Router, account *IdentityOptions, c
 			w.Post("/v1/batches/{id}/materials", o.createMaterial)
 			w.Patch("/v1/materials/{id}", o.editMaterial)
 			w.Post("/v1/materials/{id}/publish", o.publishMaterial)
+			w.Post("/v1/materials/{id}/remove", o.removeMaterial)
 		})
 	})
 }

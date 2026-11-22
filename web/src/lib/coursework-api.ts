@@ -58,6 +58,12 @@ export function createCourseworkClient(transport: CourseworkTransport, options: 
       if (result.material_id !== material) throw transport.error("invalid_response");
       return result;
     },
+    async removeMaterial(material: string, revision: number, key: string, csrf: string) {
+      if (!Number.isSafeInteger(revision) || revision < 1 || revision >= Number.MAX_SAFE_INTEGER) throw transport.error("validation");
+      const result = await operation(`/v1/materials/${identifier(material)}/remove`, { expected_revision: revision }, key, csrf);
+      if (result.material_id !== material || result.revision !== revision + 1) throw transport.error("invalid_response");
+      return result;
+    },
     async operation(key: string) {
       const result = await transport.request(`/v1/coursework/operations/${identifier(key)}`, courseworkOperationSchema);
       if (result.operation_id !== key) throw transport.error("invalid_response");

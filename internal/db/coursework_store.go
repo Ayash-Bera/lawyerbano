@@ -134,7 +134,7 @@ func readMaterial(ctx context.Context, tx pgx.Tx, id string, write bool) (course
 	}
 	var m coursework.Material
 	err := tx.QueryRow(ctx, `SELECT m.id,m.course_id,m.batch_id,m.revision,r.title,r.description,r.published,m.created_at
- FROM app.coursework_materials m JOIN app.coursework_material_revisions r ON r.material_id=m.id AND r.batch_id=m.batch_id AND r.revision=m.revision WHERE m.id=$1`+suffix, id).Scan(&m.ID, &m.CourseID, &m.BatchID, &m.Revision, &m.Title, &m.Description, &m.Published, &m.CreatedAt)
+ FROM app.coursework_materials m JOIN app.coursework_material_revisions r ON r.material_id=m.id AND r.batch_id=m.batch_id AND r.revision=m.revision WHERE m.id=$1 AND NOT r.removed`+suffix, id).Scan(&m.ID, &m.CourseID, &m.BatchID, &m.Revision, &m.Title, &m.Description, &m.Published, &m.CreatedAt)
 	if err != nil {
 		return m, courseworkError(err)
 	}

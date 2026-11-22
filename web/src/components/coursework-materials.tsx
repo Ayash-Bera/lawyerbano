@@ -63,7 +63,7 @@ function MaterialsPage({ space, client, batchId, availability }: Props & { avail
     {accessLost || query.isError ? <p role="alert">Current access to these materials could not be verified. Refresh to check access again.</p> : query.isPending ? <p role="status">Loading materials...</p> : <>
       {selected && space !== "student" ? <>
         <Button variant="outline" onClick={() => { setSelected(undefined); void query.refetch(); }}>Back to materials</Button>
-        <MaterialEditor key={selected} client={client} materialId={selected} batchId={batchId} availability={availability} onDenied={loseAccess} />
+        <MaterialEditor key={selected} client={client} materialId={selected} batchId={batchId} availability={availability} onDenied={loseAccess} onRemoved={async () => { setSelected(undefined); await query.refetch(); }} />
       </> : <>
         {space !== "student" && <DraftForm client={client} batchId={batchId} onSaved={async id => { setSelected(id); }} onDenied={loseAccess} />}
         {query.data.materials.length === 0 && <p>No materials are available for this batch.</p>}
@@ -115,16 +115,18 @@ function DraftForm({ client, batchId, material, onSaved, onDenied }: EditorConte
   </form>;
 }
 
-function MaterialEditor({ client, materialId, batchId, availability, onDenied }: EditorContext & { materialId: string; batchId: string; availability: Availability }) {
+function MaterialEditor({ client, materialId, batchId, availability, onDenied, onRemoved }: EditorContext & { materialId: string; batchId: string; availability: Availability; onRemoved: () => Promise<void> }) {
   const request = useScopedRequest(onDenied);
   const [files, setFiles] = useState<Record<string, File>>({});
   const [uploadsVersion, setUploadsVersion] = useState(0);
+  const [removing, setRemoving] = useState(false);
   const query = useQuery({ queryKey: ["coursework-material", materialId], queryFn: () => request(() => client.material(materialId)) });
   const refresh = async () => { await query.refetch(); };
   if (query.isError) return <p role="alert">Material details are unavailable. Refresh materials to check current access.</p>;
   if (query.isPending) return <p role="status">Loading material details...</p>;
   const material = query.data;
   if (material.batch_id !== batchId) return <p role="alert">This material does not belong to the selected batch.</p>;
+  if (removing) return <RemoveMaterial client={client} material={material} onDenied={onDenied} onRemoved={onRemoved} onKeep={() => setRemoving(false)} onReload={async () => { await refresh(); setRemoving(false); }} />;
   return <div className="space-y-5">
     <p className="text-sm text-muted-foreground">{material.published ? "Published" : "Draft"} · Revision {material.revision}</p>
     <DraftForm key={material.revision} client={client} material={material} batchId={batchId} onSaved={refresh} onDenied={onDenied} />
@@ -132,6 +134,32 @@ function MaterialEditor({ client, materialId, batchId, availability, onDenied }:
       <NewUpload client={client} material={material} onDenied={onDenied} onCreated={(upload, file) => { setFiles(current => ({ ...current, [upload.id]: file })); setUploadsVersion(value => value + 1); }} />
       <UploadList client={client} material={material} files={files} version={uploadsVersion} available={availability.publish} onPublished={refresh} onDenied={onDenied} />
     </> : <p role="status">File uploads are currently unavailable.</p>}
+    <Button variant="outline" onClick={() => setRemoving(true)}>Remove material</Button>
+  </div>;
+}
+
+function RemoveMaterial({ client, material, onDenied, onRemoved, onKeep, onReload }: EditorContext & { material: Material; onRemoved: () => Promise<void>; onKeep: () => void; onReload: () => Promise<void> }) {
+  const request = useScopedRequest(onDenied);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<"uncertain" | "conflict">();
+  const intent = useRef<{ key: string; revision: number } | undefined>(undefined);
+  const remove = async () => {
+    if (busy) return;
+    intent.current ??= { key: crypto.randomUUID(), revision: material.revision };
+    const saved = intent.current;
+    setBusy(true); setError(undefined);
+    try { await request(csrf => client.removeMaterial(material.id, saved.revision, saved.key, csrf)); await onRemoved(); }
+    catch (error) { setError(error instanceof ApiError && error.status === 409 ? "conflict" : "uncertain"); }
+    finally { setBusy(false); }
+  };
+  return <div className="surface space-y-4 p-5">
+    <h2 className="text-lg font-semibold">Remove material</h2>
+    <p>Remove {material.title} from this batch? Learners will lose access. Previous revisions and file records will be retained.</p>
+    {error && <p role="alert">{error === "conflict" ? "The material changed. Reload it before deciding whether to remove its current revision." : "Removal could not be confirmed. Retry the original request."}</p>}
+    <div className="flex gap-3">
+      {error === "conflict" ? <Button onClick={() => void onReload()}>Reload material</Button> : <Button disabled={busy} onClick={() => void remove()}>{busy ? "Removing material..." : error ? "Retry removal" : "Confirm removal"}</Button>}
+      {!error && <Button variant="outline" disabled={busy} onClick={onKeep}>Keep material</Button>}
+    </div>
   </div>;
 }
 

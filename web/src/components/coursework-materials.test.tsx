@@ -28,6 +28,7 @@ function clientFixture() {
     createMaterial: vi.fn<CourseworkClient["createMaterial"]>(async (_batch, _input, key) => ({ operation_id: key, status: "confirmed", batch_id: batch, material_id: material, revision: 1 })),
     editMaterial: vi.fn<CourseworkClient["editMaterial"]>(),
     publishMaterial: vi.fn<CourseworkClient["publishMaterial"]>(),
+    removeMaterial: vi.fn<CourseworkClient["removeMaterial"]>(async (_id, revision, key) => ({ operation_id: key, status: "confirmed", batch_id: batch, material_id: material, revision: revision + 1 })),
     operation: vi.fn<CourseworkClient["operation"]>(),
     createUpload: vi.fn<CourseworkClient["createUpload"]>(async () => pending),
     upload: vi.fn<CourseworkClient["upload"]>(async () => pending),
@@ -100,6 +101,7 @@ it("offers released learner downloads without staff controls and clears content 
   await screen.findByText("<script>untrusted</script>");
   expect(document.querySelector("script")).toBeNull();
   expect(screen.queryByRole("button", { name: "Create draft" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove material" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Prepare download for page.html" }));
   const link = await screen.findByRole("link", { name: "Download page.html" });
   expect(link).toHaveAttribute("href", `https://files.test/v1/downloads/${"a".repeat(43)}`);
@@ -219,4 +221,54 @@ it("starts a fresh grant authorization after the previous grant is definitively 
   await userEvent.click(screen.getByRole("button", { name: "Prepare download for notes.txt" }));
   await screen.findByRole("link", { name: "Download notes.txt" });
   expect(client.downloadGrant.mock.calls[1][2]).not.toBe(client.downloadGrant.mock.calls[0][2]);
+});
+
+it("retries uncertain removal with the original revision and clears the removed editor", async () => {
+  const client = clientFixture();
+  client.removeMaterial.mockRejectedValueOnce(new ApiError("unreachable", 0));
+  client.removeMaterial.mockImplementationOnce(async (_id, revision, key) => {
+    client.materials.mockResolvedValue({ materials: [], next_cursor: null });
+    return { operation_id: key, status: "confirmed", batch_id: batch, material_id: material, revision: revision + 1 };
+  });
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove material" }));
+  expect(screen.queryByLabelText("Add file")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Keep material" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Retry removal" }));
+  await screen.findByText("No materials are available for this batch.");
+  expect(screen.queryByRole("heading", { name: "Remove material" })).toBeNull();
+  expect(client.removeMaterial.mock.calls[1]).toEqual(client.removeMaterial.mock.calls[0]);
+  expect(client.removeMaterial.mock.calls[0]).toEqual([material, 1, expect.any(String), "test-csrf"]);
+});
+it("reloads a changed material before accepting a new removal intent", async () => {
+  const client = clientFixture();
+  client.removeMaterial.mockRejectedValueOnce(new ApiError("operation_conflict", 409));
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove material" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Retry removal" })).toBeNull();
+  client.material.mockResolvedValue({ ...draft, revision: 2 });
+  await userEvent.click(screen.getByRole("button", { name: "Reload material" }));
+  await screen.findByText("Draft · Revision 2");
+  await userEvent.click(screen.getByRole("button", { name: "Remove material" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+  await waitFor(() => expect(client.removeMaterial).toHaveBeenCalledTimes(2));
+  expect(client.removeMaterial.mock.calls[1][1]).toBe(2);
+  expect(client.removeMaterial.mock.calls[1][2]).not.toBe(client.removeMaterial.mock.calls[0][2]);
+});
+it("clears material content when removal loses current authority", async () => {
+  const client = clientFixture();
+  client.removeMaterial.mockRejectedValueOnce(new ApiError("forbidden", 403));
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Remove material" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
+  await screen.findByText("Current access to these materials could not be verified. Refresh to check access again.");
+  expect(screen.queryByText("Property notes")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry removal" })).toBeNull();
 });

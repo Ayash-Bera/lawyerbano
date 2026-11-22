@@ -67,3 +67,21 @@ it("validates download grants against the configured isolated origin", async () 
   await expect(unavailable.downloadGrant(material, 2, key, "csrf")).rejects.toThrow("downloads_unavailable");
   expect(request).toHaveBeenCalledTimes(calls);
 });
+
+it("binds removal to the exact material, revision and durable operation", async () => {
+  let data = { operation_id: key, material_id: material, batch_id: batch, revision: 3, status: "confirmed" };
+  const request = vi.fn(async <T>(path: string, schema: z.ZodType<T>) => { void path; return schema.parse(data); });
+  const transport = { request, requestWithStatus: vi.fn(), mutation, error } as CourseworkTransport;
+  const client = createCourseworkClient(transport, { uploadOrigins: [], transferTimeoutMs: 3000 });
+  expect((await client.removeMaterial(material, 2, key, "csrf")).revision).toBe(3);
+  expect(request.mock.calls[0][0]).toBe(`/v1/materials/${material}/remove`);
+  expect(mutation).toHaveBeenCalledWith("POST", "csrf", { expected_revision: 2 }, key);
+  for (const revision of [0, -1, 1.5, Number.MAX_SAFE_INTEGER]) {
+    await expect(client.removeMaterial(material, revision, key, "csrf")).rejects.toThrow("validation");
+  }
+  expect(request).toHaveBeenCalledTimes(1);
+  data = { ...data, material_id: owner };
+  await expect(client.removeMaterial(material, 2, key, "csrf")).rejects.toThrow("invalid_response");
+  data = { ...data, material_id: material, revision: 4 };
+  await expect(client.removeMaterial(material, 2, key, "csrf")).rejects.toThrow("invalid_response");
+});

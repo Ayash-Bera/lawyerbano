@@ -103,6 +103,9 @@ func (s *CourseworkStore) materialChange(ctx context.Context, session identity.S
 				return coursework.Operation{}, err
 			}
 		}
+		if _, err := s.staffAt(ctx, tx, session, batch, authorization.UploadMaterial, proof); err != nil {
+			return coursework.Operation{}, err
+		}
 		changed, err := tx.Exec(ctx, "UPDATE app.coursework_materials SET revision=revision+1 WHERE id=$1 AND revision=$2", id, revision)
 		if err != nil {
 			return coursework.Operation{}, err

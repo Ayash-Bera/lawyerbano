@@ -24,7 +24,7 @@ func (s *CourseworkStore) Materials(ctx context.Context, session identity.Sessio
 		if err != nil {
 			return out, err
 		}
-		rows, err := tx.Query(ctx, `SELECT m.id FROM app.coursework_materials m JOIN app.coursework_material_revisions r ON r.material_id=m.id AND r.revision=m.revision WHERE m.batch_id=$1 AND ($2='' OR m.id>nullif($2,'')::uuid) AND (NOT $3 OR r.published) ORDER BY m.id LIMIT $4`, batch, cursor, student, limit+1)
+		rows, err := tx.Query(ctx, `SELECT m.id FROM app.coursework_materials m JOIN app.coursework_material_revisions r ON r.material_id=m.id AND r.revision=m.revision WHERE m.batch_id=$1 AND NOT r.removed AND ($2='' OR m.id>nullif($2,'')::uuid) AND (NOT $3 OR r.published) ORDER BY m.id LIMIT $4`, batch, cursor, student, limit+1)
 		if err != nil {
 			return out, err
 		}
