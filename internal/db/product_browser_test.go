@@ -17,6 +17,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -72,8 +73,9 @@ func TestDisposableProductBrowserRuntime(t *testing.T) {
 	}
 	f := newFinanceFixture(t)
 	f.captured(t)
-	sessions := map[string]identity.Session{"learner": f.session, "instructor": f.actor(t, "instructor"), "super": f.actor(t, "super_admin"), "admin": f.actor(t, "admin"), "outsider": f.actor(t, "student")}
+	sessions := map[string]identity.Session{"learner": f.session, "instructor": f.actor(t, "instructor"), "super": f.actor(t, "super_admin"), "admin": f.actor(t, "admin"), "ungranted": f.actor(t, "admin"), "outsider": f.actor(t, "student")}
 	discussionAssign(t, f, sessions["super"], sessions["instructor"], "batch")
+	announcementGrant(t, f, sessions["super"], sessions["admin"], models.Scope{Kind: "batch", ID: f.request.BatchID})
 	auth := productBrowserAuth{accounts: f.accounts, tokens: map[string]identity.Digest{}}
 	roleTokens := map[string]string{}
 	for role, session := range sessions {
@@ -124,7 +126,7 @@ func TestDisposableProductBrowserRuntime(t *testing.T) {
 			base := "/learn/questions"
 			if role == "instructor" {
 				base = "/teach/questions"
-			} else if role == "super" || role == "admin" {
+			} else if role == "super" || role == "admin" || role == "ungranted" {
 				base = "/staff/questions"
 			}
 			http.Redirect(w, r, productBrowserOrigin+base, http.StatusSeeOther)
