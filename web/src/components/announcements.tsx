@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { useIsFetching, useQuery } from "@tanstack/react-query";
+import { skipToken, useIsFetching, useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import { defineCommandChannel, type CommandBinding } from "@/lib/account-commands";
 import { canonicalIdSchema } from "@/lib/identifiers";
@@ -182,6 +182,17 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
     queryFn: () => controller.request(() => client.scopes(kind, { cursor })),
   });
   useAnnouncementAuthority(choices.error, command);
+  const currentChoices = choices.isSuccess && !choices.isFetching;
+  // A paged chooser cannot establish access to an omitted original scope.
+  const originalDrafts = useQuery({
+    queryKey: ["announcements", identity, "drafts", original?.scope, undefined],
+    queryFn: original
+      ? () => controller.request(() => client.list(original.scope))
+      : skipToken,
+    enabled: !!original && currentChoices,
+  });
+  useAnnouncementAuthority(originalDrafts.error, command, original?.scope);
+  const revealOriginal = currentChoices && originalDrafts.isSuccess && !originalDrafts.isFetching;
   const items = choices.data?.items ?? [];
   const active = pending
     ? { scope: pending.scope, label: pending.scopeLabel }
@@ -232,7 +243,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
           Refresh audiences
         </Button>
       </div>
-      {original && (
+      {original && revealOriginal && (
         <section aria-label="Original announcement request" className="space-y-2 rounded-lg border p-4">
           <Link href={original.destination}>{original.label}</Link>
           <p>Original audience: {original.scopeLabel}</p>
@@ -246,7 +257,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
           </>}
         </section>
       )}
-      <ProductFeedback command={command} message={message} />
+      <ProductFeedback command={command} message={revealOriginal ? message : undefined} />
       {choices.isFetching ? (
         <p role="status">Loading authorized audiences...</p>
       ) : choices.isError ? (
@@ -258,6 +269,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
         <>
           {active ? (
             <>
+              {(!pending || revealOriginal) && <>
               <Label htmlFor="announcement-scope">Audience</Label>
               <select
                 id="announcement-scope"
@@ -281,6 +293,7 @@ function AnnouncementAuthor({ client }: { client: AnnouncementClient }) {
                   </option>
                 ))}
               </select>
+              </>}
               <AnnouncementDrafts
                 key={scopeKey(active.scope)}
                 client={client}
@@ -351,7 +364,6 @@ function AnnouncementDrafts({
   const receipt = command.receipt;
   return (
     <div className="space-y-5">
-      <p>Selected audience: {scopeLabel}</p>
       <Button
         variant="outline"
         disabled={q.isFetching || command.busy}
@@ -366,6 +378,7 @@ function AnnouncementDrafts({
       ) : (
         q.data && (
           <>
+            <p>Selected audience: {scopeLabel}</p>
             <div className="rounded-lg border p-5">
               <h3 className="mb-4 font-semibold">New announcement</h3>
               <ProductTextForm

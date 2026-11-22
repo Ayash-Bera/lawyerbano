@@ -24,12 +24,17 @@ async function setup(kind: Kind, malformed = false) {
   me.account.id = "44444444-4444-4444-8444-444444444444";
   let denied = false;
   let scopeFailure: ResponseValue | undefined;
+  let draftFailure: ResponseValue | undefined;
+  let omitOriginal = false;
+  let scopeRefresh: Promise<void> | undefined;
+  let resumeScopeRefresh!: () => void;
   let draftRevision = draft.revision;
   let refresh: Promise<void> | undefined;
   let resumeRefresh!: () => void;
   let release!: (value: ResponseValue) => void;
   const response = new Promise<ResponseValue>((resolve) => { release = resolve; });
   const sent: Sent[] = [];
+  const draftReads: string[] = [];
   const effects = new Set<string>();
   vi.stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
     const url = new URL(input);
@@ -37,11 +42,14 @@ async function setup(kind: Kind, malformed = false) {
     if (url.pathname === "/v1/me") reply = { data: me };
     else if (url.pathname === "/v1/capabilities") reply = { data: { authentication: true, callbacks: true, checkout: false, live_classes: false, announcements: true, discussions: true } };
     else if (url.pathname === "/v1/announcements") reply = { data: { items: [], next_cursor: null } };
-    else if (url.pathname === "/v1/staff/announcement-scopes") reply = scopeFailure ?? (denied
-      ? { status: 403, data: { code: "forbidden", message: "Authority removed" } }
-      : { data: { items: url.searchParams.get("kind") === "batch"
-        ? [{ scope, label: "Original batch audience" }]
-        : [{ scope: { kind: "platform", id: "" }, label: "Platform audience" }], next_cursor: null } });
+    else if (url.pathname === "/v1/staff/announcement-scopes") {
+      await scopeRefresh;
+      reply = scopeFailure ?? (denied
+        ? { status: 403, data: { code: "forbidden", message: "Authority removed" } }
+        : { data: { items: url.searchParams.get("kind") === "batch"
+          ? omitOriginal ? [{ scope: { kind: "batch", id: event }, label: "Another current audience" }] : [{ scope, label: "Original batch audience" }]
+          : [{ scope: { kind: "platform", id: "" }, label: "Platform audience" }], next_cursor: omitOriginal ? event : null } });
+    }
     else if (init?.method === "POST" || init?.method === "PATCH") {
       const headers = new Headers(init.headers);
       sent.push({ path: url.pathname, method: init.method, body: JSON.parse(String(init.body)), key: headers.get("Idempotency-Key"), csrf: headers.get("X-CSRF-Token") });
@@ -51,10 +59,11 @@ async function setup(kind: Kind, malformed = false) {
         publication: kind === "publish" ? { category: "promotional", event_id: event, revision: 3, recipient_count: 1, created_at: now, delivery_status: "pending_delivery" } : null,
       } };
     } else if (url.pathname === "/v1/staff/announcements") {
+      draftReads.push(url.search);
       await refresh;
-      reply = denied
+      reply = draftFailure ?? (denied
         ? { status: 404, data: { code: "not_found", message: "Not found" } }
-        : { data: { items: url.searchParams.get("scope_kind") === "batch" ? [{ ...draft, revision: draftRevision }] : [], next_cursor: null } };
+        : { data: { items: url.searchParams.get("scope_kind") === "batch" ? [{ ...draft, revision: draftRevision }] : [], next_cursor: null } });
     }
     else reply = { status: 404, data: { code: "not_found", message: "Not found" } };
     return new Response(JSON.stringify({ request_id: event, ...(reply.status && reply.status >= 400 ? { error: reply.data } : { data: reply.data }) }), { status: reply.status ?? 200 });
@@ -68,12 +77,16 @@ async function setup(kind: Kind, malformed = false) {
   fireEvent.change(screen.getByLabelText("Audience type"), { target: { value: "batch" } });
   await screen.findByRole("heading", { name: draft.title });
   return {
-    controller, sent, effects, release,
+    controller, sent, effects, release, draftReads,
     navigate(section: string[]) { page++; mounted.rerender(view(section)); },
     deny() { denied = true; },
     unavailable() { scopeFailure = lost; },
+    restoreAudiences() { scopeFailure = undefined; },
+    omitOriginalAudience() { omitOriginal = true; },
+    holdAudienceRefresh() { scopeRefresh = new Promise<void>((resolve) => { resumeScopeRefresh = resolve; }); },
+    finishAudienceRefresh(value?: ResponseValue) { scopeFailure = value; resumeScopeRefresh(); },
     holdDraftRefresh() { refresh = new Promise<void>((resolve) => { resumeRefresh = resolve; }); },
-    finishDraftRefresh() { draftRevision++; resumeRefresh(); },
+    finishDraftRefresh(value?: ResponseValue) { draftFailure = value; draftRevision++; resumeRefresh(); },
     async identity(change: "account" | "role" | "logout") {
       if (change === "logout") { act(() => controller.forget()); return; }
       me = { ...me, account: { ...me.account, ...(change === "account" ? { id: event } : { role: "admin" as const }), revision: me.account.revision + 1 } };
@@ -199,10 +212,102 @@ it("keeps a held publication recoverable when audience revalidation is unavailab
   h.navigate([]);
   h.unavailable();
   h.navigate(["announcements"]);
-  await screen.findByText("Original audience: Original batch audience");
+  await screen.findByRole("button", { name: "Retry original request" });
+  expect(screen.queryByText("Original audience: Original batch audience")).toBeNull();
   fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
-  await screen.findByText("Publication saved as promotional for 1 recipients. Delivery is pending.");
+  await waitFor(() => expect(h.sent).toHaveLength(2));
   expect(h.sent[1]).toEqual(h.sent[0]);
+  h.navigate([]);
+  h.restoreAudiences();
+  h.navigate(["announcements"]);
+  await screen.findByText("Publication saved as promotional for 1 recipients. Delivery is pending.");
+});
+
+function expectOriginalHidden() {
+  expect(screen.queryByRole("region", { name: "Original announcement request" })).toBeNull();
+  expect(screen.queryByText("Original audience: Original batch audience")).toBeNull();
+  expect(screen.queryByText("Original command title")).toBeNull();
+  expect(screen.queryByText("Original command body")).toBeNull();
+  expect(screen.queryByText("Selected audience: Original batch audience")).toBeNull();
+}
+
+it.each(["held", "inflight"] as const)("hides original private content while a delayed audience denial resolves for a %s command", async (phase) => {
+  const h = await setup("create");
+  submit("create");
+  await waitFor(() => expect(h.sent).toHaveLength(1));
+  if (phase === "held") { await act(async () => h.release(lost)); await screen.findByRole("button", { name: "Retry original request" }); }
+  h.navigate([]);
+  h.holdAudienceRefresh();
+  h.navigate(["announcements"]);
+  await screen.findByText("Loading authorized audiences...");
+  expectOriginalHidden();
+  await act(async () => h.finishAudienceRefresh({ status: 403, data: { code: "forbidden", message: "Authority removed" } }));
+  await screen.findByRole("alert");
+  if (phase === "inflight") await act(async () => h.release(lost));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull());
+  expectOriginalHidden();
+  expect(h.sent).toHaveLength(1);
+});
+
+it.each(["listed", "another-page"] as const)("withholds retained draft content until exact scope reauthorization when its audience is %s", async (choice) => {
+  const h = await setup("create");
+  submit("create");
+  await act(async () => h.release(lost));
+  await screen.findByRole("button", { name: "Retry original request" });
+  h.navigate([]);
+  if (choice === "another-page") h.omitOriginalAudience();
+  h.holdDraftRefresh();
+  const readsBefore = h.draftReads.length;
+  h.navigate(["announcements"]);
+  await screen.findByText("Loading drafts...");
+  expectOriginalHidden();
+  expect(screen.getByRole("button", { name: "Retry original request" })).toBeTruthy();
+  expect((screen.getByLabelText("Audience type") as HTMLSelectElement).disabled).toBe(true);
+  await act(async () => h.finishDraftRefresh());
+  await screen.findByText("Original command body");
+  expect(h.draftReads.length - readsBefore).toBe(1);
+  expect(screen.getByText("Original audience: Original batch audience")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry original request" }));
+  await screen.findByText("Draft revision 1 saved.");
+  expect(h.sent[1]).toEqual(h.sent[0]);
+  expect(h.effects.size).toBe(1);
+});
+
+it("clears private recovery on an exact-scope denial after the chooser omitted that audience", async () => {
+  const h = await setup("create");
+  submit("create");
+  await act(async () => h.release(lost));
+  await screen.findByRole("button", { name: "Retry original request" });
+  h.navigate([]);
+  h.omitOriginalAudience();
+  h.holdDraftRefresh();
+  h.navigate(["announcements"]);
+  await screen.findByText("Loading drafts...");
+  expectOriginalHidden();
+  await act(async () => h.finishDraftRefresh({ status: 404, data: { code: "not_found", message: "Current scope unavailable" } }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull());
+  expectOriginalHidden();
+  expect(h.sent).toHaveLength(1);
+});
+
+it("retains only generic recovery when the omitted original audience cannot be reauthorized", async () => {
+  const h = await setup("create");
+  submit("create");
+  await act(async () => h.release(lost));
+  await screen.findByRole("button", { name: "Retry original request" });
+  h.navigate([]);
+  h.omitOriginalAudience();
+  h.holdDraftRefresh();
+  h.navigate(["announcements"]);
+  await screen.findByText("Loading drafts...");
+  await act(async () => h.finishDraftRefresh(lost));
+  expectOriginalHidden();
+  fireEvent.click(screen.getByRole("button", { name: "Retry original request" }));
+  await waitFor(() => expect(h.sent).toHaveLength(2));
+  expect(h.sent[1]).toEqual(h.sent[0]);
+  expect(h.effects.size).toBe(1);
+  expectOriginalHidden();
+  expect(screen.queryByText("Draft revision 1 saved.")).toBeNull();
 });
 
 it("waits for current drafts after a conflict before admitting an explicit new revision command", async () => {
