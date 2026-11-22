@@ -354,7 +354,7 @@ func allowedReturnPath(value string) bool {
 			return false
 		}
 	}
-	if value == "/account" || value == "/account/complete-profile" || value == "/account/security" {
+	if value == "/account" || value == "/account/complete-profile" || value == "/account/security" || value == "/notifications" || value == "/notifications/preferences" {
 		return true
 	}
 	for _, prefix := range []string{"/learn", "/teach", "/staff"} {
