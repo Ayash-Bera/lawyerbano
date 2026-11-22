@@ -98,6 +98,14 @@ func (q *LiveQueue) Next(ctx context.Context) (*jobs.Message, error) {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return liveQueueMessage{}, nil
 			}
+			if err != nil {
+				return out, err
+			}
+			err = tx.QueryRow(ctx, `SELECT $2::jsonb IS DISTINCT FROM jsonb_build_object('kind',kind,'operation_key',id::text)
+ FROM app.attachment_work WHERE message_id=$1 FOR SHARE`, out.id, string(out.raw)).Scan(&out.invalid)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nil
+			}
 			return out, err
 		})
 	}
@@ -114,6 +122,9 @@ func (q *LiveQueue) Next(ctx context.Context) (*jobs.Message, error) {
 	}
 	msg, err := jobs.Decode(out.id, out.raw)
 	msg.ReadCount = out.count
+	if out.invalid {
+		return &msg, jobs.ErrInvalidContract
+	}
 	return &msg, err
 }
 
@@ -220,12 +231,22 @@ func (q *LiveQueue) attachmentDelivery(ctx context.Context, msg jobs.Message, fi
 		if !ok {
 			return ErrStaleAttempt
 		}
+		if err = store.workAuthorityAt(ctx, tx, msg.OperationKey, proof); err != nil {
+			return err
+		}
+		if err = tx.QueryRow(ctx, "SELECT app.attachment_delivery_retained($1,$2,$3,$4)", msg.ID, msg.ReadCount, msg.Kind, msg.OperationKey).Scan(&bound); err != nil {
+			return err
+		}
+		if !bound {
+			return ErrStaleAttempt
+		}
 		return nil
 	})
 }
 
 type liveQueueMessage struct {
-	id    int64
-	count int
-	raw   []byte
+	id      int64
+	count   int
+	raw     []byte
+	invalid bool
 }

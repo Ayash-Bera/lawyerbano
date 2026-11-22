@@ -183,7 +183,7 @@ func TestDisposableProductQueueMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
-	signatures := []string{"app.read_job()", "app.read_live_job(boolean,boolean,boolean)", "app.read_live_job(boolean,boolean,boolean,boolean)", "app.read_product_job(boolean,boolean,boolean,boolean,boolean)", "app.archive_job(bigint,integer)", "app.fail_job(bigint,integer,text,boolean)", "app.attachment_message_current(bigint,integer,text,text)"}
+	signatures := []string{"app.read_job()", "app.read_live_job(boolean,boolean,boolean)", "app.read_live_job(boolean,boolean,boolean,boolean)", "app.read_product_job(boolean,boolean,boolean,boolean,boolean)", "app.archive_job(bigint,integer)", "app.fail_job(bigint,integer,text,boolean)", "app.attachment_message_current(bigint,integer,text,text)", "app.attachment_delivery_retained(bigint,integer,text,text)"}
 	original := make(map[string]string)
 	for _, signature := range signatures {
 		var body string

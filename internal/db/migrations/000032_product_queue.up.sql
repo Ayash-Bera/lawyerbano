@@ -1,13 +1,47 @@
 CREATE FUNCTION app.attachment_message_current(id bigint,delivery integer,kind text,operation text) RETURNS boolean
-LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
- SELECT $2>0 AND $3 IN ('attachment_finalize','attachment_scan')
- AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held)
- AND EXISTS(SELECT 1 FROM pgmq.q_lawyerbano_jobs q JOIN app.attachment_work w ON w.message_id=q.msg_id
-  WHERE q.msg_id=$1 AND q.read_ct=$2 AND q.vt>clock_timestamp() AND w.id::text=$4 AND w.kind=$3
-   AND q.message=jsonb_build_object('kind',$3,'operation_key',$4));
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE q record; w app.attachment_work;
+BEGIN
+ SELECT read_ct,vt,message INTO q FROM pgmq.q_lawyerbano_jobs WHERE msg_id=$1 FOR UPDATE;
+ IF NOT FOUND OR $2 IS NULL OR $2<1 OR $3 NOT IN ('attachment_finalize','attachment_scan')
+  OR q.read_ct<>$2 OR q.message IS DISTINCT FROM jsonb_build_object('kind',$3,'operation_key',$4) THEN RETURN false; END IF;
+ SELECT * INTO w FROM app.attachment_work WHERE message_id=$1 FOR UPDATE;
+ RETURN FOUND AND w.id::text=$4 AND w.kind=$3 AND q.vt>clock_timestamp()
+  AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held);
+END;
 $$;
 REVOKE ALL ON FUNCTION app.attachment_message_current(bigint,integer,text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION app.attachment_message_current(bigint,integer,text,text) TO lawyerbano_runtime;
+
+CREATE FUNCTION app.attachment_delivery_retained(id bigint,delivery integer,kind text,operation text) RETURNS boolean
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE q record; w app.attachment_work; archived boolean:=false;
+BEGIN
+ SELECT read_ct,vt,message INTO q FROM pgmq.q_lawyerbano_jobs WHERE msg_id=$1 FOR UPDATE;
+ IF NOT FOUND THEN
+  archived:=true;
+  SELECT read_ct,vt,message INTO q FROM pgmq.a_lawyerbano_jobs WHERE msg_id=$1 FOR SHARE;
+  IF NOT FOUND THEN RETURN false; END IF;
+ ELSIF EXISTS(SELECT 1 FROM pgmq.a_lawyerbano_jobs WHERE msg_id=$1) THEN RETURN false;
+ END IF;
+ IF $2 IS NULL OR $2<1 OR $3 NOT IN ('attachment_finalize','attachment_scan') OR q.read_ct<>$2
+  OR q.message IS DISTINCT FROM jsonb_build_object('kind',$3,'operation_key',$4) THEN RETURN false; END IF;
+ SELECT * INTO w FROM app.attachment_work WHERE message_id=$1 FOR UPDATE;
+ IF NOT FOUND OR w.id::text IS DISTINCT FROM $4 OR w.kind IS DISTINCT FROM $3 THEN RETURN false; END IF;
+ IF archived AND (w.completed_at IS NULL OR NOT app.attachment_effect_complete(w.id)) THEN RETURN false; END IF;
+ IF w.terminal_delivery IS NOT NULL THEN
+  IF w.kind<>'attachment_scan' OR w.state<>'held' OR w.reason<>'scan_retry_exhausted'
+   OR w.terminal_delivery<>$2 OR w.completed_at IS NULL OR NOT app.attachment_effect_complete(w.id) THEN RETURN false; END IF;
+ ELSIF archived OR w.read_count=$2 THEN
+  IF w.read_count<>$2 OR $2>5 OR w.lease_generation<=0 OR w.lease_until IS NULL OR w.deadline_at IS NULL
+   OR w.lease_until<=clock_timestamp() OR w.deadline_at<=clock_timestamp() OR w.state='held' THEN RETURN false; END IF;
+ -- An unclaimed delivery may retain a failure receipt, but cannot acknowledge an effect.
+ ELSIF w.read_count>$2 THEN RETURN false;
+ END IF;
+ RETURN q.vt>clock_timestamp() AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held);
+END $$;
+REVOKE ALL ON FUNCTION app.attachment_delivery_retained(bigint,integer,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.attachment_delivery_retained(bigint,integer,text,text) TO lawyerbano_runtime;
 
 CREATE FUNCTION app.read_product_job(intake boolean,scheduling boolean,joining boolean,discovery boolean,attachments boolean)
 RETURNS TABLE(msg_id bigint,read_count integer,message jsonb)
@@ -81,7 +115,7 @@ BEGIN
   OR (attachment AND app.attachment_message_current(id,delivery,kind,operation) IS NOT TRUE) THEN RETURN false; END IF;
  BEGIN
   IF NOT pgmq.archive('lawyerbano_jobs',id) THEN RETURN false; END IF;
-  IF until_at<=clock_timestamp() OR (attachment AND EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held))
+  IF until_at<=clock_timestamp() OR (attachment AND app.attachment_delivery_retained(id,delivery,kind,operation) IS NOT TRUE)
   THEN RAISE EXCEPTION 'archive lease expired' USING ERRCODE='P0004'; END IF;
   RETURN true;
  EXCEPTION WHEN SQLSTATE 'P0004' THEN RETURN false;
@@ -115,6 +149,7 @@ BEGIN
    END IF;
   END IF;
   IF until_at<=clock_timestamp() OR (attachment AND EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held))
+   OR (attachment AND code<>'invalid_contract' AND app.attachment_delivery_retained(id,delivery,body->>'kind',body->>'operation_key') IS NOT TRUE)
   THEN RAISE EXCEPTION 'failure lease expired' USING ERRCODE='P0004'; END IF;
   RETURN true;
  EXCEPTION WHEN SQLSTATE 'P0004' THEN RETURN false;

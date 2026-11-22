@@ -63,3 +63,4 @@ $$;
 DROP FUNCTION app.read_product_job(boolean,boolean,boolean,boolean,boolean);
 
 DROP FUNCTION app.attachment_message_current(bigint,integer,text,text);
+DROP FUNCTION app.attachment_delivery_retained(bigint,integer,text,text);

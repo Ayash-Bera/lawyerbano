@@ -83,6 +83,10 @@ func (q *productObservedQueue) Fail(ctx context.Context, msg jobs.Message, reaso
 }
 
 func productAttachmentFixture(t *testing.T) (financeFixture, *db.CourseworkStore, *db.AttachmentStore, *attachments.Service, *productObjects, string) {
+	return productAttachmentFixtureBudget(t, 20*time.Second)
+}
+
+func productAttachmentFixtureBudget(t *testing.T, budget time.Duration) (financeFixture, *db.CourseworkStore, *db.AttachmentStore, *attachments.Service, *productObjects, string) {
 	t.Helper()
 	f := exportFixture(t)
 	if _, err := f.owner.Exec(f.ctx, "DELETE FROM pgmq.q_lawyerbano_jobs"); err != nil {
@@ -99,7 +103,7 @@ func productAttachmentFixture(t *testing.T) (financeFixture, *db.CourseworkStore
 	if err = os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	service, err := attachments.NewService(store, objects, &retryScanner{}, attachments.Options{TempDir: dir, UploadTTL: time.Hour, WorkTimeout: 20 * time.Second, MaxConcurrentJobs: 1, MaxReservedBytesPerAccount: 1 << 30, MaxReservedBytesPerBatch: 1 << 30, ScanPolicy: attachments.ScanPolicy{ConfigVersion: "desired", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}})
+	service, err := attachments.NewService(store, objects, &retryScanner{}, attachments.Options{TempDir: dir, UploadTTL: time.Hour, WorkTimeout: budget, MaxConcurrentJobs: 1, MaxReservedBytesPerAccount: 1 << 30, MaxReservedBytesPerBatch: 1 << 30, ScanPolicy: attachments.ScanPolicy{ConfigVersion: "desired", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 48 * time.Hour, Formats: []string{"text/plain"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
