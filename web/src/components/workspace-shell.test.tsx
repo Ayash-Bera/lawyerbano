@@ -358,6 +358,66 @@ it("rejects invalid reply input before reserving a recoverable command", async (
   expect(requested.filter((path) => path === `${original}/replies`)).toHaveLength(1);
 });
 
+it.each(["in flight", "held"])("guards document unload for a %s reply and keeps the original retry after cancellation", async (phase) => {
+  const original = questionRoute(batch, question, "Original question");
+  let release!: (reply: Reply) => void;
+  const pending = new Promise<Reply>((resolve) => { release = resolve; });
+  const posted: { path: string; body: unknown; key: string | null }[] = [];
+  routes.set(`${original}/replies`, async (url, init) => {
+    if (init?.method !== "POST") return { data: { items: [], next_cursor: null } };
+    posted.push({ path: url.pathname, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("Idempotency-Key") });
+    return posted.length === 1 ? pending : { data: { question_id: question, reply_id: replyCursor, revision: 2 } };
+  });
+  const { navigate } = await mount("instructor", ["questions", batch, question]);
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Reply before document navigation" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  if (phase === "held") {
+    await act(async () => { release({ status: 503, data: { code: "unavailable", message: "Response lost" } }); });
+    await screen.findByRole("button", { name: "Retry original request" });
+  }
+  try {
+    // Back across a document boundary and reload both dispatch this cancelable event.
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    navigate(["materials"], true);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+    expect(screen.getByText(/Keep this tab open until your request is resolved/)).toBeTruthy();
+  } finally {
+    if (phase === "in flight") {
+      await act(async () => { release({ status: 503, data: { code: "unavailable", message: "Response lost" } }); });
+    }
+  }
+  navigate(["questions"], true);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry original request" }));
+  await screen.findByText("Change saved at revision 2.");
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual(posted[0]);
+  expect(posted[0]).toMatchObject({ path: `${original}/replies`, body: { body: "Reply before document navigation", expected_revision: 1 } });
+  expect(posted[0].key).toBeTruthy();
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  expect(screen.queryByText(/Keep this tab open until your request is resolved/)).toBeNull();
+});
+
+it("releases the document unload guard when the account changes while a reply is unresolved", async () => {
+  const original = questionRoute(batch, question, "Original question");
+  routes.set(`${original}/replies`, async (_url, init) => init?.method === "POST"
+    ? { status: 503, data: { code: "unavailable", message: "Response lost" } }
+    : { data: { items: [], next_cursor: null } });
+  const { controller, navigate } = await mount("instructor", ["questions", batch, question]);
+  fireEvent.change(await screen.findByLabelText("Reply"), { target: { value: "Private reply" } });
+  fireEvent.click(screen.getByRole("button", { name: "Post reply" }));
+  await screen.findByRole("button", { name: "Retry original request" });
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+  navigate(["materials"], true);
+  me = { ...me, account: { ...me.account, id: nextQuestion } };
+  await act(() => controller.bootstrap());
+  expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  expect(screen.queryByText(/Keep this tab open until your request is resolved/)).toBeNull();
+  navigate(["questions"]);
+  expect(screen.queryByRole("button", { name: "Retry original request" })).toBeNull();
+});
+
 it("keeps a malformed accepted response recoverable with its original request", async () => {
   const original = questionRoute(batch, question, "Original question");
   const posts: { key: string | null; body: unknown }[] = [];

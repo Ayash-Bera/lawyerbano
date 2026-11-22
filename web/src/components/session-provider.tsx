@@ -10,7 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createSessionController, type SessionController } from "@/lib/session";
 import { safeReturnPath } from "@/lib/return-path";
 import { createAccountCommandRegistry } from "@/lib/account-commands";
-import { AccountCommandsContext } from "./account-commands";
+import { AccountCommandNavigationGuard, AccountCommandsContext } from "./account-commands";
 
 const SessionContext = createContext<SessionController | null>(null);
 export function SessionProvider({
@@ -106,6 +106,7 @@ export function SessionProvider({
     <SessionContext.Provider value={controller}>
       <QueryClientProvider client={queries}>
         <AccountCommandsContext.Provider value={commands}>
+          <AccountCommandNavigationGuard />
           {children}
         </AccountCommandsContext.Provider>
       </QueryClientProvider>
