@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { createAssignmentClient } from "./coursework-assignments-api";
 import { canonicalIdSchema as id } from "./identifiers";
 import { courseworkBatchesSchema, courseworkOperationSchema, downloadGrantSchema, materialInputSchema, materialSchema, materialsSchema, partSchema, signedPartSchema, uploadInputSchema, uploadSchema, uploadsSchema, type MaterialInput, type Part, type SignedPart, type UploadInput } from "./coursework-contract";
 
@@ -31,6 +32,7 @@ export function createCourseworkClient(transport: CourseworkTransport, options: 
     return result;
   };
   return {
+    ...createAssignmentClient(transport),
     batches(cursor?: string) { return transport.request(`/v1/coursework/batches?${query(cursor)}`, courseworkBatchesSchema); },
     async materials(batch: string, cursor?: string) {
       const page = await transport.request(`/v1/batches/${identifier(batch)}/materials?${query(cursor)}`, materialsSchema);

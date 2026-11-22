@@ -23,6 +23,13 @@ const draft: Material = { id: material, course_id: receiptId, batch_id: batch, r
 const pending: Upload = { id: uploadId, operation_id: uploadId, binding: { purpose: "material", owner_id: "test-account", batch_id: batch, material_id: material }, filename: "notes.txt", expected_bytes: 3, state: "uploading", revision: 2, expires_at: "2027-01-01T00:00:00Z", receipt: null, reason: "" };
 function clientFixture() {
   return {
+    assignments: vi.fn<CourseworkClient["assignments"]>(),
+    assignment: vi.fn<CourseworkClient["assignment"]>(),
+    createAssignment: vi.fn<CourseworkClient["createAssignment"]>(),
+    editAssignment: vi.fn<CourseworkClient["editAssignment"]>(),
+    publishAssignment: vi.fn<CourseworkClient["publishAssignment"]>(),
+    reopenAssignment: vi.fn<CourseworkClient["reopenAssignment"]>(),
+    assignmentOperation: vi.fn<CourseworkClient["assignmentOperation"]>(),
     batches: vi.fn<CourseworkClient["batches"]>(),
     materials: vi.fn<CourseworkClient["materials"]>(async () => ({ materials: [draft], next_cursor: null })),
     material: vi.fn<CourseworkClient["material"]>(async () => draft),

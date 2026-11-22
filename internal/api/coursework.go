@@ -46,6 +46,7 @@ func (o *CourseworkOptions) Mount(router chi.Router, account *IdentityOptions, c
 		r.Get("/v1/batches/{id}/materials", o.materials)
 		r.Get("/v1/materials/{id}", o.material)
 		r.Get("/v1/coursework/operations/{id}", o.operation)
+		o.mountAssignments(r, account)
 		r.Group(func(w chi.Router) {
 			w.Use(account.mutation, liveRoles("admin", "instructor", "super_admin"))
 			w.Post("/v1/batches/{id}/materials", o.createMaterial)

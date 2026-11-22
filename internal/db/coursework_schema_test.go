@@ -16,7 +16,7 @@ func TestDisposableCourseworkMigrationRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
-	for _, path := range []string{"migrations/000027_coursework_attachments.down.sql", "migrations/000027_coursework_attachments.up.sql"} {
+	for _, path := range []string{"migrations/000028_coursework_submissions.down.sql", "migrations/000027_coursework_attachments.down.sql", "migrations/000027_coursework_attachments.up.sql", "migrations/000028_coursework_submissions.up.sql"} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -33,7 +33,7 @@ func TestDisposableCourseworkMigrationRoundTrip(t *testing.T) {
 
 func TestDisposableCourseworkSchema(t *testing.T) {
 	f := newFinanceFixture(t)
-	for _, table := range []string{"coursework_materials", "coursework_material_revisions", "coursework_assignments", "coursework_assignment_revisions", "coursework_operations", "attachment_uploads", "attachment_parts", "attachment_work", "attachment_receipts", "attachment_scan_attempts", "attachment_scan_heads", "coursework_material_files", "attachment_download_grants"} {
+	for _, table := range []string{"coursework_materials", "coursework_material_revisions", "coursework_assignments", "coursework_assignment_revisions", "coursework_operations", "attachment_uploads", "attachment_parts", "attachment_work", "attachment_receipts", "attachment_scan_attempts", "attachment_scan_heads", "coursework_material_files", "attachment_download_grants", "coursework_assignment_reopens"} {
 		var count int
 		if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app."+table).Scan(&count); err != nil {
 			t.Fatal("missing runtime schema", table, err)
