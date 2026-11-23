@@ -394,7 +394,7 @@ func cors(origins []string) func(http.Handler) http.Handler {
 					failure(w, r, 403, "origin_forbidden", "Origin is required.", nil)
 					return
 				}
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key, Authorization")
 				w.WriteHeader(204)
 				return
