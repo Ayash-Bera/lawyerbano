@@ -19,6 +19,7 @@ import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 import { Skeleton } from "./ui/skeleton";
 import { Badge } from "./ui/badge";
+import { ManagedSecurityEntry } from "./managed-security-entry";
 
 export const roleNames: Record<Role, string> = {
   super_admin: "Super admin",
@@ -163,6 +164,9 @@ export function SessionGate({
         >
           Check account status
         </Button>
+        <div className="mt-6">
+          <ManagedSecurityEntry />
+        </div>
       </div>
     );
   return children;
@@ -179,6 +183,9 @@ export function ManagedSignIn({
     queryKey: ["capabilities"],
     queryFn: () => controller.client.capabilities(),
   });
+  const canSignIn =
+    !capability.isFetching && !capability.isError && capability.data?.authentication &&
+    (state.status === "signed_out" || state.status === "reauthentication_required");
   if (state.status === "authenticated")
     return (
       <div className="space-y-6">
@@ -197,6 +204,9 @@ export function ManagedSignIn({
           Continue to your account <ArrowUpRight />
         </Link>
         <SignOutButton />
+        {(safeReturnPath(returnTo) === "/account/security" || !state.me.account.email_verified) && (
+          <ManagedSecurityEntry />
+        )}
       </div>
     );
   return (
@@ -207,9 +217,9 @@ export function ManagedSignIn({
       />
       <p className="eyebrow">Your LawyerBano account</p>
       <h1 className="font-display text-4xl">
-        {capability.isPending
+        {capability.isFetching || state.status === "loading" || state.status === "signing_out"
           ? "Preparing account access..."
-          : capability.data?.authentication
+          : canSignIn
             ? "A place for your learning."
             : "Account access is not available yet."}
       </h1>
@@ -231,7 +241,7 @@ export function ManagedSignIn({
           sign-in page.
         </p>
       )}
-      {capability.data?.authentication ? (
+      {canSignIn ? (
         <>
           <p className="text-sm leading-7 text-muted-foreground">
             Continue to our managed sign-in page to access your account. New
@@ -265,6 +275,7 @@ export function ManagedSignIn({
           )}
         </>
       )}
+      <ManagedSecurityEntry />
       <div>
         <Link href="/courses" className="text-link">
           Explore courses
@@ -516,9 +527,11 @@ export function OperationReceipt({
 export function AccountOverview({ security = false }: { security?: boolean }) {
   const { state } = useSession();
   return (
-    <SessionGate allowIncomplete>
+    <div className="space-y-7">
+      {security && <ManagedSecurityEntry />}
+      <SessionGate allowIncomplete returnTo={security ? "/account/security" : "/account"}>
       {state.status === "authenticated" && (
-        <div className="grid gap-7 lg:grid-cols-[1.2fr_1fr]">
+        <div className={security ? "space-y-7" : "grid gap-7 lg:grid-cols-[1.2fr_1fr]"}>
           <section className="surface p-7 sm:p-9">
             <Badge variant="secondary">
               {roleNames[state.me.account.role]}
@@ -556,18 +569,11 @@ export function AccountOverview({ security = false }: { security?: boolean }) {
               <SignOutButton />
             </div>
           </section>
-          <section className="surface p-7 sm:p-9">
+          {!security && <section className="surface p-7 sm:p-9">
             <ShieldCheck className="size-8 text-[#7d602b]" />
             <h2 className="mt-5 font-display text-3xl">
-              {security ? "Account security" : "Continue from here"}
+              Continue from here
             </h2>
-            {security ? (
-              <p className="mt-5 text-sm leading-7 text-muted-foreground">
-                Password and identity security are managed by the sign-in
-                provider. Essential email and recovery setup is still being
-                prepared. No password-reset request is sent from this page.
-              </p>
-            ) : (
               <nav
                 aria-label="Your workspaces"
                 className="mt-6 flex flex-col gap-4"
@@ -589,8 +595,7 @@ export function AccountOverview({ security = false }: { security?: boolean }) {
                   Account security
                 </Link>
               </nav>
-            )}
-          </section>
+          </section>}
           <section className="surface p-7 lg:col-span-2">
             <h2 className="font-display text-2xl">
               Your current scoped permissions
@@ -622,6 +627,7 @@ export function AccountOverview({ security = false }: { security?: boolean }) {
           </section>
         </div>
       )}
-    </SessionGate>
+      </SessionGate>
+    </div>
   );
 }

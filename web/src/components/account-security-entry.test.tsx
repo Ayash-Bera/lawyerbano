@@ -24,7 +24,7 @@ for (const entry of ["security", "login"] as const) {
       const path = new URL(String(input)).pathname;
       if (path === "/v1/me") return jsonReply(me);
       if (path === "/v1/capabilities") return available
-        ? jsonReply({ authentication: true, checkout: false, callbacks: false })
+        ? jsonReply({ authentication: true, managed_security: true, checkout: false, callbacks: false })
         : jsonReply({ code: "unavailable", message: "Unavailable" }, 503);
       throw new Error("Unexpected request");
     });
@@ -54,7 +54,7 @@ it("withholds hosted security while the initial capability request is unresolved
   await waitFor(() => expect(controller.getSnapshot().status).toBe("authenticated"));
   expect(screen.getByText("Checking secure sign-in availability...")).toBeVisible();
   expect(screen.queryByRole("link", { name: "Continue to secure sign-in" })).not.toBeInTheDocument();
-  await act(async () => resolve(jsonReply({ authentication: true, checkout: false, callbacks: false })));
+  await act(async () => resolve(jsonReply({ authentication: true, managed_security: true, checkout: false, callbacks: false })));
   await screen.findByRole("link", { name: "Continue to secure sign-in" });
 });
 
@@ -65,7 +65,7 @@ it("removes hosted access throughout sign-out and an unconfirmed logout", async 
     const path = new URL(String(input)).pathname;
     if (path === "/auth/logout") return pending;
     if (path === "/v1/me") return jsonReply(sessionFixture());
-    if (path === "/v1/capabilities") return jsonReply({ authentication: true, checkout: false, callbacks: false });
+    if (path === "/v1/capabilities") return jsonReply({ authentication: true, managed_security: true, checkout: false, callbacks: false });
     throw new Error("Unexpected request");
   });
   const controller = createSessionController({ client: createApiClient("https://api.example") });
@@ -87,9 +87,21 @@ it("shows the restriction without a hosted action for a blocked account", async 
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
     new URL(String(input)).pathname === "/v1/me"
       ? jsonReply({ code: "forbidden", message: "Forbidden" }, 403)
-      : jsonReply({ authentication: true, checkout: false, callbacks: false }));
+      : jsonReply({ authentication: true, managed_security: true, checkout: false, callbacks: false }));
   const controller = createSessionController({ client: createApiClient("https://api.example") });
   render(<SessionProvider controller={controller}><AccountOverview security /></SessionProvider>);
   expect(await screen.findByText(/Password recovery does not remove an account restriction/)).toBeVisible();
   expect(screen.queryByRole("link", { name: "Continue to secure sign-in" })).not.toBeInTheDocument();
 });
+
+for (const flag of [undefined, false]) {
+  it(`withholds security when managed_security is ${String(flag)} despite authentication`, async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
+      new URL(String(input)).pathname === "/v1/me" ? jsonReply(sessionFixture())
+        : jsonReply({ authentication: true, managed_security: flag, checkout: false, callbacks: false }));
+    const controller = createSessionController({ client: createApiClient("https://api.example") });
+    render(<SessionProvider controller={controller}><AccountOverview security /></SessionProvider>);
+    await screen.findByText("Secure sign-in is temporarily unavailable. Try again later.");
+    expect(screen.queryByRole("link", { name: "Continue to secure sign-in" })).not.toBeInTheDocument();
+  });
+}

@@ -133,6 +133,7 @@ export type CallbackRequest = {
 };
 const capabilitiesSchema = z.object({
   authentication: z.boolean(),
+  managed_security: z.boolean().default(false),
   checkout: z.boolean(),
   callbacks: z.boolean(),
   staff: z.boolean().optional(),
@@ -1245,6 +1246,9 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       if (result.operation_id !== id)
         throw new ApiError("invalid_response", 200);
       return result;
+    },
+    managedSecurityUrl() {
+      return endpoint("/auth/security").toString();
     },
     loginUrl(returnTo?: string, signup = false) {
       const url = endpoint("/auth/login");

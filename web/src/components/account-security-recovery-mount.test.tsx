@@ -39,7 +39,7 @@ function mount(
         : jsonReply(me);
     }
     if (url.pathname === "/v1/capabilities") {
-      return jsonReply({ authentication: options.authentication ?? true, checkout: false, callbacks: true });
+      return jsonReply({ authentication: options.authentication ?? true, managed_security: true, checkout: false, callbacks: true });
     }
     throw new Error("Unexpected account recovery request");
   });

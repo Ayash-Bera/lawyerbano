@@ -206,6 +206,7 @@ describe("public API boundary", () => {
     };
     await expect(createApiClient(origin).capabilities()).resolves.toEqual({
       authentication: false,
+      managed_security: false,
       checkout: false,
       callbacks: true,
       refunds: false,
