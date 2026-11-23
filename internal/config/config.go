@@ -22,6 +22,7 @@ type Config struct {
 	AllowedOrigins       []string
 	RateLimitKey         []byte
 	Identity             Identity
+	PasswordChange       PasswordChange
 	Payments             Payments
 	Finance              Finance
 	Live                 Live
@@ -89,6 +90,10 @@ func Parse(get func(string) string) (Config, error) {
 		c.AllowedOrigins = append(c.AllowedOrigins, s)
 	}
 	c.Identity, err = parseIdentity(get, c.Environment, c.AllowedOrigins)
+	if err != nil {
+		return Config{}, err
+	}
+	c.PasswordChange, err = parsePasswordChange(get, c.Identity, c.RateLimitKey)
 	if err != nil {
 		return Config{}, err
 	}

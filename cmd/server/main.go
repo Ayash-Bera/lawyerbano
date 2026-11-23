@@ -51,6 +51,7 @@ func run() error {
 	defer pool.Close()
 	store := db.NewStore(pool, cfg.RateLimitKey)
 	var accounts *api.IdentityOptions
+	var passwordEvents http.Handler
 	var paymentAPI *api.PaymentOptions
 	var financeAPI *api.FinanceOptions
 	var reportAPI *api.FinanceReportOptions
@@ -73,6 +74,10 @@ func run() error {
 			return fmt.Errorf("initialize independent journal: %w", err)
 		}
 		repository := db.NewIdentityStore(pool, journal)
+		passwordEvents, err = newPasswordChangeReceiver(cfg, repository)
+		if err != nil {
+			return fmt.Errorf("initialize password-change receiver: %w", err)
+		}
 		provider, err := identity.NewAuth0(ctx, identity.ProviderConfig{Issuer: cfg.Identity.Issuer, ClientID: cfg.Identity.ClientID, ClientSecret: cfg.Identity.ClientSecret, Audience: cfg.Identity.Audience, RedirectURL: cfg.Identity.CallbackURL, ManagementClientID: cfg.Identity.ManagementClientID, ManagementClientSecret: cfg.Identity.ManagementClientSecret, ManagementAudience: cfg.Identity.ManagementAudience}, nil)
 		if err != nil {
 			return fmt.Errorf("initialize managed provider: %w", err)
@@ -182,7 +187,7 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil, "live_configured", liveAPI != nil)

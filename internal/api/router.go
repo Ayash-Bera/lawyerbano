@@ -28,6 +28,7 @@ type Options struct {
 	Origins        []string
 	Logger         *slog.Logger
 	Identity       *IdentityOptions
+	PasswordChange http.Handler
 	Payments       *PaymentOptions
 	Finance        *FinanceOptions
 	FinanceReports *FinanceReportOptions
@@ -99,7 +100,7 @@ func New(o Options) http.Handler {
 			repository, ok := o.Coursework.Repository.(coursework.AssignmentRepository)
 			assignmentsAvailable = ok && !nilLiveDependency(repository)
 		}
-		respond(w, r, 200, map[string]bool{"authentication": available, "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": productReady && o.Teaching != nil && !nilLiveDependency(o.Teaching.Repository), "checkout": checkoutReady, "callbacks": o.Leads != nil,
+		respond(w, r, 200, map[string]bool{"authentication": available, "managed_security": o.Identity.managedSecurityAvailable(), "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": productReady && o.Teaching != nil && !nilLiveDependency(o.Teaching.Repository), "checkout": checkoutReady, "callbacks": o.Leads != nil,
 			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
 			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
 			"documents":        available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
@@ -247,6 +248,7 @@ func New(o Options) http.Handler {
 			respond(w, r, 201, receipt)
 		}
 	})
+	mountPasswordChange(r, o.PasswordChange)
 	if o.Identity != nil {
 		o.Identity.mount(r)
 		o.Identity.mountInstructorCatalogue(r)
