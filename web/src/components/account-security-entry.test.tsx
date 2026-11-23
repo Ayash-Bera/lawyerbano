@@ -45,16 +45,21 @@ for (const entry of ["security", "login"] as const) {
 }
 
 it("withholds hosted security while the initial capability request is unresolved", async () => {
-  let resolve!: (value: Response) => void;
-  const pending = new Promise<Response>((done) => { resolve = done; });
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL) =>
-    new URL(String(input)).pathname === "/v1/me" ? jsonReply(sessionFixture()) : pending);
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => { resolve = done; });
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/v1/me") return jsonReply(sessionFixture());
+    if (path !== "/v1/capabilities") throw new Error("Unexpected request");
+    await pending;
+    return jsonReply({ authentication: true, managed_security: true, checkout: false, callbacks: false });
+  });
   const controller = createSessionController({ client: createApiClient("https://api.example") });
   render(<SessionProvider controller={controller}><AccountOverview security /></SessionProvider>);
   await waitFor(() => expect(controller.getSnapshot().status).toBe("authenticated"));
   expect(screen.getByText("Checking secure sign-in availability...")).toBeVisible();
   expect(screen.queryByRole("link", { name: "Continue to secure sign-in" })).not.toBeInTheDocument();
-  await act(async () => resolve(jsonReply({ authentication: true, managed_security: true, checkout: false, callbacks: false })));
+  await act(async () => resolve());
   await screen.findByRole("link", { name: "Continue to secure sign-in" });
 });
 
