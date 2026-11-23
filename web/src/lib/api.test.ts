@@ -223,6 +223,7 @@ describe("public API boundary", () => {
       coursework: false,
       assignments: false,
       instructor_roster: false,
+      attendance: false,
     });
   });
 });

@@ -28,6 +28,7 @@ const currentClass = { id: classId, course_id: course, batch_id: batch, title: "
 let me: ReturnType<typeof sessionFixture>;
 let capabilities: Record<string, boolean>;
 let capabilityStatus: number;
+let capabilityWait: Promise<Response> | undefined;
 let routes: Map<string, (url: URL) => Promise<Response>>;
 let requests: { path: string; init?: RequestInit }[];
 
@@ -35,6 +36,7 @@ beforeEach(() => {
   me = sessionFixture("instructor");
   capabilities = { authentication: true, callbacks: false, checkout: false, attendance: true, instructor_roster: true, live_classes: false };
   capabilityStatus = 200;
+  capabilityWait = undefined;
   requests = [];
   routes = new Map([
     ["/v1/me/attendance/batches", async () => jsonReply({ items: [{ batch_id: batch, course_title: "Evidence law", batch_title: "Historical purchase" }], next_cursor: null })],
@@ -46,7 +48,7 @@ beforeEach(() => {
     const url = new URL(String(input));
     requests.push({ path: url.pathname + url.search, init });
     if (url.pathname === "/v1/me") return jsonReply(me);
-    if (url.pathname === "/v1/capabilities") return jsonReply(capabilityStatus === 200 ? capabilities : { code: "unavailable", message: "Unavailable" }, capabilityStatus);
+    if (url.pathname === "/v1/capabilities") return capabilityWait ?? jsonReply(capabilityStatus === 200 ? capabilities : { code: "unavailable", message: "Unavailable" }, capabilityStatus);
     return routes.get(url.pathname)?.(url) ?? jsonReply({ code: "not_found", message: "Not found" }, 404);
   });
 });
@@ -86,6 +88,18 @@ it.each([false, undefined])("withholds attendance reads and navigation when avai
   await screen.findByRole("heading", { name: "Attendance is not available yet." });
   expect(screen.queryByRole("link", { name: "Attendance" })).toBeNull();
   expect(requests.some((r) => /attendance|teaching/.test(r.path))).toBe(false);
+});
+
+it("waits for current availability before starting private class discovery", async () => {
+  let release!: (response: Response) => void;
+  capabilityWait = new Promise((resolve) => { release = resolve; });
+  await mount();
+  await waitFor(() => expect(requests.map((r) => r.path)).toContain("/v1/capabilities"));
+  expect(screen.getByText("Checking attendance availability...")).toBeVisible();
+  expect(screen.queryByRole("link", { name: "Attendance" })).toBeNull();
+  expect(requests.some((r) => /attendance|teaching/.test(r.path))).toBe(false);
+  await act(async () => release(jsonReply(capabilities)));
+  await screen.findByRole("link", { name: "View class attendance" });
 });
 
 it.each(["instructor", "admin", "super_admin"] as const)("uses current teaching choices and an exact attendance route for %s", async role => {

@@ -20,6 +20,7 @@ import { NotificationNavigationLink } from "./notification-workspace";
 import { CourseworkOverview } from "./coursework-overview";
 import { TeachingOverview } from "./teaching/overview";
 import { TeachingRoster } from "./teaching/roster";
+import { AttendanceEntry, AttendanceNavigationLink } from "./attendance-workspace";
 import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
@@ -126,6 +127,7 @@ export function WorkspaceShell({
             className="workspace-nav"
           >
             <NotificationNavigationLink />
+            <AttendanceNavigationLink space={role} />
             {role === "staff" && state.status === "authenticated" && state.me.account.role !== "instructor" && <TeachingNavigationLink />}
             {role === "instructor" && (
               <>
@@ -164,6 +166,8 @@ export function WorkspaceShell({
               </div>
             ) : rosterRoute ? (
               <WorkspaceTeaching batchId={section[1]} classId={section.length === 5 ? section[3] : undefined} />
+            ) : section[0] === "attendance" && (section.length === 1 || (role !== "student" && section.length === 2)) ? (
+              <AttendanceEntry space={role} classId={section[1]} />
             ) : (section[0] === "questions" && section.length <= 3) ||
             (section[0] === "announcements" && section.length === 1) ? (
               <SessionGate
