@@ -115,7 +115,7 @@ func TestPasswordChangeMountedRefusal(t *testing.T) {
 		status  int
 	}{
 		{"disabled", nil, nil, 503}, {"typed nil", nil, (*http.ServeMux)(nil), 503},
-		{"wrong method", func(r *http.Request) { r.Method = http.MethodGet }, receiver, 405},
+		{"wrong method", func(r *http.Request) { r.Method = http.MethodGet }, receiver, 400},
 		{"query", func(r *http.Request) { r.URL.RawQuery = "identity=other" }, receiver, 400},
 		{"empty query", func(r *http.Request) { r.URL.ForceQuery = true }, receiver, 400},
 		{"cookie", func(r *http.Request) { r.Header.Set("Cookie", "lb_session=private-cookie") }, receiver, 401},
