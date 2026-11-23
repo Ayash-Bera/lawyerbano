@@ -231,11 +231,14 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     if (!origin) throw new ApiError("not_configured");
     let response: Response;
     try {
+      const timeoutSignal = AbortSignal.timeout(8000);
       response = await fetch(endpoint(path), {
         ...init,
         credentials: "include",
         cache: "no-store",
-        signal: AbortSignal.timeout(8000),
+        signal: init?.signal
+          ? AbortSignal.any([init.signal, timeoutSignal])
+          : timeoutSignal,
         headers: {
           Accept: "application/json",
           ...(init?.body ? { "Content-Type": "application/json" } : {}),
