@@ -294,3 +294,33 @@ renderer retains its independent 20-second work and bounded 5-second cleanup,
 and denied network. These ceilings do not establish that a workload fits.
 Operator/content approval, actual runtime and font evidence, private storage and
 file/public domain proofs remain external requirements.
+## Operational diagnostics
+
+`OPERATIONS_RECORDER_CAPACITY` is an integer from 1 to 256 (default 64).
+`OPERATIONS_RECORDER_TIMEOUT_MS` is an integer from 1 to 5000 (default 2000).
+`OPERATIONS_QUEUE_SAMPLE_INTERVAL_MS` is an integer from 1000 to 60000 (default
+5000). Central configuration reads each once at startup and rejects invalid
+values without printing them. No external sink, responder approval or rule
+configuration is supplied. Empty rules retain unknown/unconfigured conditions.
+
+The `operations` capability identifies the mounted read repository, valid rules
+and current observed identity readiness. It does not depend on finance readiness
+and does not establish worker health or alert delivery. Every private request
+still requires current super-admin authority and the final operational release
+guard. The repository is constructed from the server's existing identity store
+and runtime pool.
+
+The worker uses its existing identity graph when available. A missing graph
+starts no operational recorder or sampler. Only the main product worker reports
+a heartbeat after a successful settled cycle, including a successful empty poll.
+A blocked queue, handler or receipt call emits no progress heartbeat. A settled
+failure receipt can establish cycle progress without proving job success. The
+notification projection worker supplies no push heartbeat.
+
+A separate bounded sampler records metadata for the main queue only. A failed
+or cancelled sample neither emits zero nor refreshes old evidence. The recorder
+and sampler are cancelled and joined before the database pool closes. Telemetry
+saturation or sink failure does not change job outcomes. Dedicated-domain counts
+remain unavailable pending complete owner ports. See
+[operational signals](operational-signals.md) and
+[operational runbooks](operational-runbooks.md) for evidence limits.

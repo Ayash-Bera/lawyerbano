@@ -32,6 +32,7 @@ type Worker struct {
 	Handle       func(context.Context, Message) error
 	PollInterval time.Duration
 	Logger       *slog.Logger
+	ObserveCycle func(context.Context, time.Time)
 }
 
 func (w Worker) Run(ctx context.Context) error {
@@ -64,6 +65,9 @@ func (w Worker) Run(ctx context.Context) error {
 		}
 		if err != nil && w.Logger != nil {
 			w.Logger.WarnContext(ctx, "job attempt deferred", "error_class", "queue_or_handler")
+		}
+		if err == nil && w.ObserveCycle != nil {
+			w.ObserveCycle(ctx, time.Now())
 		}
 		timer := time.NewTimer(w.PollInterval)
 		select {

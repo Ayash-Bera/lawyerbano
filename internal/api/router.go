@@ -17,6 +17,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
 	"github.com/Ayash-Bera/lawyerbano/internal/leads"
 	livepkg "github.com/Ayash-Bera/lawyerbano/internal/live"
+	"github.com/Ayash-Bera/lawyerbano/internal/observability"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 )
@@ -43,6 +44,7 @@ type Options struct {
 	Notifications  *NotificationOptions
 	Followup       *FollowupOptions
 	Teaching       *TeachingOptions
+	Operations     *OperationalOptions
 	Certificates   *CertificateOptions
 }
 type requestKey struct{}
@@ -58,6 +60,11 @@ type apiError struct {
 }
 
 func New(o Options) http.Handler {
+	if o.Operations != nil {
+		operations := *o.Operations
+		operations.Rules = append([]observability.Rule(nil), o.Operations.Rules...)
+		o.Operations = &operations
+	}
 	scheduling, live, webhooks := SchedulingOptions{}, LiveOptions{}, LiveWebhookOptions{}
 	if o.Scheduling != nil {
 		scheduling = *o.Scheduling
@@ -102,6 +109,7 @@ func New(o Options) http.Handler {
 			assignmentsAvailable = ok && !nilLiveDependency(repository)
 		}
 		respond(w, r, 200, map[string]bool{"authentication": available, "managed_security": o.Identity.managedSecurityAvailable(), "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": productReady && o.Teaching != nil && !nilLiveDependency(o.Teaching.Repository), "checkout": checkoutReady, "callbacks": o.Leads != nil,
+			"operations":       available && liveIdentityReady(o.Identity) && o.Operations != nil && !nilLiveDependency(o.Operations.Repository) && observability.ValidateRules(o.Operations.Rules) == nil,
 			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
 			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
 			"documents":        available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
@@ -266,6 +274,7 @@ func New(o Options) http.Handler {
 	MountNotifications(r, o.Identity, o.Notifications)
 	MountFollowup(r, o.Identity, o.Followup)
 	MountTeaching(r, o.Identity, o.Teaching)
+	MountOperations(r, o.Identity, o.Operations)
 	MountCertificates(r, o.Identity, o.Certificates)
 	currentProduct := func(ctx context.Context) error {
 		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {

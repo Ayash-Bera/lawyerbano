@@ -115,6 +115,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	operations, err := newWorkerOperations(ctx, cfg.Operations, pool, accounts, log)
+	if err != nil {
+		return err
+	}
+	defer operations.stop()
+	var observeCycle func(context.Context, time.Time)
+	if operations != nil {
+		observeCycle = operations.observeCycle
+	}
 	handle := func(ctx context.Context, message jobs.Message) error {
 		if message.Kind == "finance_report" || message.Kind == "document_render" || message.Kind == "export_csv" {
 			return financeJobs.Handle(ctx, message)
@@ -218,7 +227,7 @@ func run() error {
 	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
 	queue := db.NewMediaDiscoveryQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, cfg.Media.DiscoveryPlanning)
 	queue = db.NewProductQueue(queue, coursework, attachmentService.Available())
-	workers := []jobs.Worker{{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log}}
+	workers := []jobs.Worker{{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log, ObserveCycle: observeCycle}}
 	if notifications != nil {
 		workers = append(workers, jobs.Worker{Queue: notifications, Handle: notifications.Project, PollInterval: time.Second, Logger: log})
 	}

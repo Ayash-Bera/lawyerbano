@@ -28,6 +28,7 @@ type Config struct {
 	Live                 Live
 	Media                Media
 	Attachments          Attachments
+	Operations           Operations
 	Certificates         Certificates
 }
 
@@ -119,6 +120,10 @@ func Parse(get func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Certificates, err = parseCertificates(get, c.Identity, c.Payments, c.Live, c.AllowedOrigins)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Operations, err = parseOperations(get)
 	if err != nil {
 		return Config{}, err
 	}
