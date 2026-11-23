@@ -21,8 +21,11 @@ import (
 var mediaEnvironment = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 type MediaOptions struct {
-	Environment, StreamAccountID string
-	DiscoveryPlanning            bool
+	Environment, StreamAccountID    string
+	DiscoveryPlanning               bool
+	SourceInventory, SourceTransfer bool
+	SourceBucket, SourceAccountID   string
+	SourceCapacity                  *media.SourceCapacityLimits
 }
 
 type MediaStore struct {
@@ -87,7 +90,7 @@ func (s *MediaStore) mediaInput(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !s.available() {
+	if !s.available() && !(s.sourceStageContext(ctx) && s.sourceAvailable()) {
 		return media.ErrUnavailable
 	}
 	return nil
@@ -500,6 +503,9 @@ func (s *MediaStore) mediaPlanAuthority(ctx context.Context, tx pgx.Tx, plan med
 		return live.Authority{}, err
 	}
 	if err = learningFinanceCurrent(ctx, tx, proof.Finance); err != nil {
+		return live.Authority{}, err
+	}
+	if err = s.sourceAuthorityAt(ctx, tx, discovery.TaskID, work); err != nil {
 		return live.Authority{}, err
 	}
 	work.CheckedAt, err = scheduleClock(ctx, tx)

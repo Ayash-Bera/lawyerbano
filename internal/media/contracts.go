@@ -560,6 +560,7 @@ type Result struct {
 	ReasonCode                                              string
 	ObservedAt                                              time.Time
 	Discovery                                               *live.RecordingPage
+	SourceInventory                                         *SourceInventoryEvidence `json:",omitempty"`
 	Transfer                                                *TransferCheckpoint
 	Verification                                            *VerificationResult
 	Asset                                                   *StreamAsset

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en-IN">
+<head>
+  <meta charset="utf-8">
+  <title>Certificate {{ d.serial }}</title>
+  <meta name="dcterms.created" content="{{ metadata_time }}">
+  <meta name="dcterms.modified" content="{{ metadata_time }}">
+</head>
+<body>
+<h1>Certificate</h1>
+{% for label, key in [('Serial', 'serial'), ('Name', 'name'), ('Course', 'course'), ('Batch', 'batch'), ('Completion date', 'completion_date'), ('Attendance basis', 'attendance_basis'), ('Operator', 'operator'), ('Signatory', 'signatory')] %}
+<section>
+  <p class="label">{{ label }}</p>
+  <div class="plain" dir="{{ d[key]|direction }}">{{ d[key] }}</div>
+</section>
+{% endfor %}
+<section><p class="label">Issued at</p><p>{{ d.issued_at|display_time }}</p></section>
+</body>
+</html>

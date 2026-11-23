@@ -1,0 +1,50 @@
+package db
+
+import (
+	"testing"
+)
+
+func TestDisposableAttendanceSchema(t *testing.T) {
+	f := newLiveTestFixture(t)
+	var tables, forced int
+	if err := f.owner.QueryRow(f.ctx, `SELECT count(*),count(*) FILTER(WHERE relrowsecurity AND relforcerowsecurity)
+ FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relname LIKE 'attendance_%' AND c.relkind='r'`).Scan(&tables, &forced); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 15 || forced != tables {
+		t.Fatalf("attendance RLS tables=%d forced=%d", tables, forced)
+	}
+	for _, sql := range []string{
+		"DELETE FROM app.attendance_evaluations",
+		"UPDATE app.attendance_evaluations SET body=body",
+		"UPDATE app.attendance_heads SET student_id=student_id",
+		"UPDATE app.attendance_class_heads SET batch_id=batch_id",
+		"UPDATE app.attendance_page_candidates SET raw_ciphertext=raw_ciphertext",
+		"UPDATE app.attendance_task_state SET read_count=read_count",
+		"SELECT * FROM pgmq.q_attendance_reports",
+	} {
+		if _, err := f.store.pool.Exec(f.ctx, sql); err == nil {
+			t.Fatalf("runtime permitted forbidden statement: %s", sql)
+		}
+	}
+	if _, err := f.store.pool.Exec(f.ctx, "SELECT * FROM app.read_attendance_job()"); err != nil {
+		t.Fatal("empty dedicated queue", err)
+	}
+	tx, err := f.owner.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(f.ctx)
+	for _, path := range []string{"migrations/000036_attendance.down.sql", "migrations/000036_attendance.up.sql"} {
+		raw, err := migrations.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(f.ctx, string(raw)); err != nil {
+			t.Fatal(path, err)
+		}
+	}
+	if err = tx.Commit(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -577,9 +577,16 @@ func (s *MediaStore) mediaInsertSource(ctx context.Context, tx pgx.Tx, r mediaRe
 	if sequence == 0 {
 		return media.ErrRecovery
 	}
+	originalRecording := r.Plan.PredecessorResultID
+	if result.SourceInventory != nil {
+		sequence, originalRecording, err = sourceMemberProvenanceAt(ctx, tx, previous, *result, t.File)
+		if err != nil {
+			return err
+		}
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.media_recordings(id,class_id,class_revision,batch_id,environment,provider_account_id,owner_id,meeting_id,occurrence_id,source_operation_id,change_operation_id)
  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) ON CONFLICT DO NOTHING`,
-		t.RecordingID, r.Work.ClassID, r.Work.ClassRevision, r.Work.BatchID, t.Object.Environment, t.File.Source.AccountID, t.File.Source.OwnerID, t.File.Source.MeetingID, t.File.Source.OccurrenceID, r.Plan.PredecessorResultID)
+		t.RecordingID, r.Work.ClassID, r.Work.ClassRevision, r.Work.BatchID, t.Object.Environment, t.File.Source.AccountID, t.File.Source.OwnerID, t.File.Source.MeetingID, t.File.Source.OccurrenceID, originalRecording)
 	if err != nil {
 		return err
 	}
@@ -622,7 +629,7 @@ func mediaSourceProjectionAt(ctx context.Context, tx pgx.Tx, r mediaRequest) err
 	expected := scheduleJSON(mediaSourceBody{t.Object, t.File, r.Plan.PredecessorID})
 	if err != nil || class != r.Work.ClassID || revision != r.Work.ClassRevision || batch != r.Work.BatchID || environment != t.Object.Environment ||
 		account != t.File.Source.AccountID || owner != t.File.Source.OwnerID || meeting != t.File.Source.MeetingID || occurrence != t.File.Source.OccurrenceID ||
-		sourceOp != r.Plan.PredecessorResultID || discovery != r.Plan.PredecessorResultID || sourceID != mediaKey("source", t.Object.SourceKey, t.Object.Generation) ||
+		discovery != r.Plan.PredecessorResultID || sourceID != mediaKey("source", t.Object.SourceKey, t.Object.Generation) ||
 		generation != t.Object.Generation || size != t.Object.Size || !bytes.Equal(body, expected) || !bytes.Equal(hash, hashBytes(body)) ||
 		partRecording != t.RecordingID || partSource != sourceID || partGeneration != generation || change != r.Work.OperationID {
 		return media.ErrRecovery
@@ -635,9 +642,16 @@ func mediaSourceProjectionAt(ctx context.Context, tx pgx.Tx, r mediaRequest) err
 	if err != nil || result == nil || result.Discovery == nil || previous.Work.Discovery == nil {
 		return media.ErrRecovery
 	}
-	files, err := media.SelectParts(result.Discovery.Files, previous.Work.Discovery.LayoutPolicy)
-	if err != nil || sequence < 1 || sequence > len(files) || !reflect.DeepEqual(files[sequence-1], t.File) {
-		return media.ErrRecovery
+	if result.SourceInventory != nil {
+		wantSequence, wantOriginal, err := sourceMemberProvenanceAt(ctx, tx, previous, *result, t.File)
+		if err != nil || sequence != wantSequence || sourceOp != wantOriginal {
+			return media.ErrRecovery
+		}
+	} else {
+		files, err := media.SelectParts(result.Discovery.Files, previous.Work.Discovery.LayoutPolicy)
+		if err != nil || sourceOp != r.Plan.PredecessorResultID || sequence < 1 || sequence > len(files) || !reflect.DeepEqual(files[sequence-1], t.File) {
+			return media.ErrRecovery
+		}
 	}
 	var anchorID, anchorSource, state, anchorChange string
 	var anchorGeneration, hold, obligation, batchHold, batchObligation uint64

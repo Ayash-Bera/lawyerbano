@@ -87,13 +87,21 @@ func (s *S3SourceStore) validate(ctx context.Context, object ObjectSpec) error {
 }
 
 func (s *S3SourceStore) Begin(ctx context.Context, object ObjectSpec) (UploadCheckpoint, error) {
+	return s.beginSource(ctx, object, nil)
+}
+
+func (s *S3SourceStore) beginSource(ctx context.Context, object ObjectSpec, intent *UploadIntent) (UploadCheckpoint, error) {
 	if err := s.validate(ctx, object); err != nil {
 		return UploadCheckpoint{}, err
 	}
 	call, cancel := context.WithTimeout(ctx, sourceCallTimeout)
 	defer cancel()
 	binding, _ := digest(object)
-	out, err := s.client.CreateMultipartUpload(call, &s3.CreateMultipartUploadInput{Bucket: aws.String(s.bucket), Key: aws.String(object.Key), ContentType: aws.String("video/mp4"), Metadata: map[string]string{"source-binding": binding}})
+	metadata := map[string]string{"source-binding": binding}
+	if intent != nil {
+		metadata["ingest-version"], metadata["ingest-write-id"] = "1", intent.DispatchID
+	}
+	out, err := s.client.CreateMultipartUpload(call, &s3.CreateMultipartUploadInput{Bucket: aws.String(s.bucket), Key: aws.String(object.Key), ContentType: aws.String("video/mp4"), Metadata: metadata})
 	if err != nil {
 		return UploadCheckpoint{}, sourceStoreError(err, true)
 	}
@@ -273,6 +281,10 @@ func (s *S3SourceStore) Complete(ctx context.Context, upload UploadCheckpoint, r
 }
 
 func (s *S3SourceStore) Inspect(ctx context.Context, object ObjectSpec) (ObjectInspection, error) {
+	return s.inspectSource(ctx, object, nil)
+}
+
+func (s *S3SourceStore) inspectSource(ctx context.Context, object ObjectSpec, intent *UploadIntent) (ObjectInspection, error) {
 	if err := s.validate(ctx, object); err != nil {
 		return ObjectInspection{}, err
 	}
@@ -294,6 +306,9 @@ func (s *S3SourceStore) Inspect(ctx context.Context, object ObjectSpec) (ObjectI
 	if out == nil || out.ContentLength == nil || *out.ContentLength != object.Size || !sourceETag(aws.ToString(out.ETag)) || out.Metadata["source-binding"] != binding || (out.VersionId != nil && !sourceHeader(*out.VersionId, 1024)) || aws.ToBool(out.DeleteMarker) {
 		return ObjectInspection{}, ErrConflict
 	}
+	if intent != nil && (out.Metadata["ingest-version"] != "1" || out.Metadata["ingest-write-id"] != intent.DispatchID) {
+		return ObjectInspection{}, ErrConflict
+	}
 	now := s.now().UTC()
 	receipt := ObjectReceipt{Object: object, Version: aws.ToString(out.VersionId), ETag: *out.ETag, Size: *out.ContentLength, ObservedAt: now}
 	if !validReceipt(receipt, now) {
@@ -304,6 +319,10 @@ func (s *S3SourceStore) Inspect(ctx context.Context, object ObjectSpec) (ObjectI
 }
 
 func (s *S3SourceStore) ReadRange(ctx context.Context, receipt ObjectReceipt, offset, length int64) (io.ReadCloser, error) {
+	return s.readSourceRange(ctx, receipt, offset, length, nil)
+}
+
+func (s *S3SourceStore) readSourceRange(ctx context.Context, receipt ObjectReceipt, offset, length int64, intent *UploadIntent) (io.ReadCloser, error) {
 	if err := s.validate(ctx, receipt.Object); err != nil {
 		return nil, err
 	}
@@ -322,7 +341,7 @@ func (s *S3SourceStore) ReadRange(ctx context.Context, receipt ObjectReceipt, of
 	}
 	binding, _ := digest(receipt.Object)
 	expectedRange := fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, receipt.Size)
-	if out == nil || out.Body == nil || out.ContentLength == nil || *out.ContentLength != length || aws.ToString(out.ContentRange) != expectedRange || aws.ToString(out.ETag) != receipt.ETag || aws.ToString(out.VersionId) != receipt.Version || out.Metadata["source-binding"] != binding || aws.ToBool(out.DeleteMarker) || (out.ContentEncoding != nil && *out.ContentEncoding != "identity") {
+	if out == nil || out.Body == nil || out.ContentLength == nil || *out.ContentLength != length || aws.ToString(out.ContentRange) != expectedRange || aws.ToString(out.ETag) != receipt.ETag || aws.ToString(out.VersionId) != receipt.Version || out.Metadata["source-binding"] != binding || aws.ToBool(out.DeleteMarker) || (out.ContentEncoding != nil && *out.ContentEncoding != "identity") || intent != nil && (out.Metadata["ingest-version"] != "1" || out.Metadata["ingest-write-id"] != intent.DispatchID) {
 		if out != nil && out.Body != nil {
 			_ = out.Body.Close()
 		}

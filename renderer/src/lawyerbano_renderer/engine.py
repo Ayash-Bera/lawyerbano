@@ -138,11 +138,13 @@ def render(snapshot):
     _check_glyphs(snapshot, info)
     environment = Environment(autoescape=True, undefined=StrictUndefined)
     environment.filters.update(money=money, display_time=display_time, direction=_direction)
-    template = environment.from_string((PACKAGE / "assets/finance.html").read_text())
+    certificate = snapshot["kind"] == "certificate"
+    asset = "certificate" if certificate else "finance"
+    template = environment.from_string((PACKAGE / f"assets/{asset}.html").read_text())
     # UTC avoids the engine losing a negative zero hour in sub-hour offsets.
     metadata_time = parse_time(snapshot["issued_at"]).astimezone(timezone.utc)
     html = template.render(
-        d=snapshot, title="Invoice" if snapshot["kind"] == "invoice" else "Credit note",
+        d=snapshot, title="Certificate" if certificate else "Invoice" if snapshot["kind"] == "invoice" else "Credit note",
         metadata_time=metadata_time.isoformat(timespec="seconds").replace("+00:00", "Z"),
     )
     fetcher = TrustedFetcher()
@@ -151,7 +153,7 @@ def render(snapshot):
     handler = _RenderLog()
     logger.addHandler(handler)
     try:
-        css = CSS(string=(PACKAGE / "assets/finance.css").read_text(),
+        css = CSS(string=(PACKAGE / f"assets/{asset}.css").read_text(),
                   url_fetcher=fetcher, font_config=font_config)
         document = HTML(string=html, url_fetcher=fetcher).render(
             stylesheets=[css], font_config=font_config, presentational_hints=False,

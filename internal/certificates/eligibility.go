@@ -1,4 +1,3 @@
-// Package certificates determines eligibility only; it does not issue documents.
 package certificates
 
 type ClassState string

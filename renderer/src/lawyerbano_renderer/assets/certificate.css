@@ -1,0 +1,17 @@
+@font-face { font-family: Certificate; src: url("renderer:font/NotoSans-Regular.ttf"); }
+@font-face { font-family: CertificateDevanagari; src: url("renderer:font/NotoSansDevanagari-Regular.ttf"); }
+@font-face { font-family: CertificateBengali; src: url("renderer:font/NotoSansBengali-Regular.ttf"); }
+@font-face { font-family: CertificateArabic; src: url("renderer:font/NotoSansArabic-Regular.ttf"); }
+@font-face { font-family: CertificateHebrew; src: url("renderer:font/NotoSansHebrew-Regular.ttf"); }
+@page {
+  size: A4;
+  margin: 20mm;
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; }
+}
+html { font: 11pt/1.5 Certificate, CertificateDevanagari, CertificateBengali, CertificateArabic, CertificateHebrew; color: #171717; }
+body { margin: 0; border-top: 1mm solid #c5a059; padding-top: 6mm; }
+h1 { font-size: 28pt; font-weight: normal; margin: 0 0 6mm; }
+section { break-inside: avoid; margin: 0 0 4mm; }
+.label { font-size: 8pt; color: #555; margin: 0; }
+.plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+p { margin: 0; }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
+	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
@@ -68,6 +69,7 @@ func run() error {
 	var notificationAPI *api.NotificationOptions
 	var followupAPI *api.FollowupOptions
 	var teachingAPI *api.TeachingOptions
+	var certificateRuntime *certificateruntime.Runtime
 	if cfg.Identity.Enabled {
 		journal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -148,6 +150,13 @@ func run() error {
 				liveAPI.Credentials = runtime.credentials
 			}
 		}
+		certificateRuntime, err = certificateruntime.New(cfg.Certificates, certificateruntime.Dependencies{Pool: pool, Accounts: repository, Payments: financial, Live: liveStore, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
+		if err != nil {
+			return fmt.Errorf("initialize certificate server: %w", err)
+		}
+		if certificateRuntime != nil && certificateRuntime.ActivationError() != nil {
+			log.Warn("certificate registration held", "error_class", "certificate_coverage_unavailable")
+		}
 		receiptCtx, cancelReceipts := context.WithCancel(ctx)
 		var receipts sync.WaitGroup
 		receipts.Add(1)
@@ -187,7 +196,8 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI, Certificates: certificateRuntime.API()}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server.Handler = certificateRuntime.FilesHost(server.Handler)
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil, "live_configured", liveAPI != nil)

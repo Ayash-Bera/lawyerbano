@@ -254,3 +254,43 @@ the existing five-attempt cap. Exhausted jobs require operator reconciliation;
 the scheduler does not silently replace their request or allocate a new document
 number. An explicit authorized document retry creates a new request generation
 while keeping the original document identity.
+
+## Certificate backend configuration
+
+Leave all `CERTIFICATE_` settings empty to keep certificate routes unavailable
+and omit the certificate worker. Supplying any setting requires the complete
+group below, configured managed identity, purchase history and live evidence.
+Values have no defaults. Partial or invalid settings fail startup without
+including the supplied values in the error.
+
+| Variables | Required input |
+| --- | --- |
+| `CERTIFICATE_R2_ACCOUNT_ID`, `CERTIFICATE_R2_ACCESS_KEY_ID`, `CERTIFICATE_R2_SECRET_ACCESS_KEY`, `CERTIFICATE_R2_BUCKET` | Private certificate PDF storage and its approved access policy |
+| `CERTIFICATE_JOURNAL_ACCOUNT_ID`, `CERTIFICATE_JOURNAL_ACCESS_KEY_ID`, `CERTIFICATE_JOURNAL_SECRET_ACCESS_KEY`, `CERTIFICATE_JOURNAL_BUCKET`, `CERTIFICATE_JOURNAL_KEY_ID`, `CERTIFICATE_JOURNAL_ENCRYPTION_KEY` | Independent receipt storage, retained key identifier and 32-byte hex encryption key |
+| `CERTIFICATE_RENDER_RUNTIME`, `CERTIFICATE_RENDER_SOCKET`, `CERTIFICATE_RENDER_IMAGE`, `CERTIFICATE_RENDER_MANIFEST_SHA256`, `CERTIFICATE_RENDER_SESSION_ID` | Absolute executable/socket paths, immutable image and manifest digests, and cleanup label |
+| `CERTIFICATE_CONTENT_VERSION`, `CERTIFICATE_OPERATOR`, `CERTIFICATE_SIGNATORY`, `CERTIFICATE_ATTENDANCE_BASIS`, `CERTIFICATE_COMPLETION_CONVENTION` | Explicit approved content; the supported date convention is `approved_calendar_date` |
+| `CERTIFICATE_RETENTION_POLICY`, `CERTIFICATE_RECORD_UNTIL`, `CERTIFICATE_DOCUMENT_UNTIL`, `CERTIFICATE_PUBLIC_UNTIL` | Approved policy identifier and future UTC RFC3339 deadlines with at most microsecond precision; document/public deadlines cannot exceed record retention |
+| `CERTIFICATE_FILES_ORIGIN`, `CERTIFICATE_PUBLIC_ORIGIN` | Exact HTTPS origins without paths or queries; the file hostname must differ from the public and application hostnames |
+
+The concrete backend shares the existing account, payment and live repositories
+and builds the real attendance repository, certificate repository, bounded
+document renderer and immutable object adapter. It creates no second identity
+or payment provider. PDF objects use `certificates/v1/`; encrypted receipts use
+the disjoint `certificate-receipts/v1/` namespace. Storage construction does not
+verify credentials, retention policy or vendor behavior.
+
+Configuration does not release certificate effects. `CERTIFICATE_RELEASE_APPROVED`
+cannot enable them and is rejected unless absent or `false`. The typed counted
+certificate ledger, complete recovery coverage and exclusion from competing queue
+readers remain required integration gates. Until those joins are implemented and
+verified, the concrete runtime exposes no API repository, polling worker or
+reconciliation effect. The file hostname stays on its cookie-free handler and
+does not fall through to application routes.
+
+Certificate tasks retain their original 30-minute admission horizon, at most five
+deliveries, 150-second attempt deadline and 180-second visibility lease. The
+renderer retains its independent 20-second work and bounded 5-second cleanup,
+256KiB input, 10MiB/20-page output, one CPU, 512MiB memory, 32 tasks, 64MiB scratch
+and denied network. These ceilings do not establish that a workload fits.
+Operator/content approval, actual runtime and font evidence, private storage and
+file/public domain proofs remain external requirements.

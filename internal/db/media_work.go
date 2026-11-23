@@ -260,6 +260,11 @@ func (s *MediaStore) RecordResult(ctx context.Context, work media.Work, result m
 		if err = mediaValidateResult(state.Request, state.Claim, result, now); err != nil {
 			return err
 		}
+		if work.Stage == media.StageDiscovery {
+			if err = sourceCheckInventoryAt(ctx, tx, state.Request, result); err != nil {
+				return err
+			}
+		}
 		if result.Verification != nil && (state.Readback == nil || !state.Readback.Confirmed || !bytes.Equal(scheduleJSON(result.Verification.Checkpoint), state.Readback.Raw)) {
 			return media.ErrRecovery
 		}
@@ -290,6 +295,11 @@ func (s *MediaStore) RecordResult(ctx context.Context, work media.Work, result m
 		}
 		if state.Request.Plan != request.Plan || !bytes.Equal(state.Request.ResultBody, body) || mediaBoundEvidence(state.Request, state.Claim, "", body) != evidence {
 			return live.Authority{}, media.ErrRecovery
+		}
+		if work.Stage == media.StageDiscovery {
+			if err = sourceCheckInventoryAt(ctx, tx, state.Request, result); err != nil {
+				return live.Authority{}, err
+			}
 		}
 		if result.Verification != nil && (state.Readback == nil || !state.Readback.Confirmed || !bytes.Equal(state.Readback.Raw, scheduleJSON(result.Verification.Checkpoint))) {
 			return live.Authority{}, media.ErrRecovery
@@ -334,6 +344,9 @@ func (s *MediaStore) RecordResult(ctx context.Context, work media.Work, result m
 func mediaApplyResult(ctx context.Context, tx pgx.Tx, r mediaRequest, result media.Result) error {
 	if result.Outcome != media.OutcomeObserved {
 		return nil
+	}
+	if result.Stage == media.StageDiscovery {
+		return sourceApplyInventory(ctx, tx, r, result)
 	}
 	if result.Asset != nil || result.Reconcile != nil && result.Reconcile.Asset != nil {
 		return mediaApplyAsset(ctx, tx, r, result)

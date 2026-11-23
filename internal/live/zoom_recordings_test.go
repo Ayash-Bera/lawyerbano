@@ -20,6 +20,29 @@ import (
 
 const recordingOccurrence = "/source//occurrence+one=="
 
+func TestZoomSourceInventoryRetainsExcludedFacts(t *testing.T) {
+	object := recordingObject(1024)
+	object["recording_count"] = 3
+	object["recording_files"] = append(object["recording_files"].([]any), map[string]any{"id": "caption-1", "file_type": "CC", "download_url": "https://private.invalid/secret"})
+	object["participant_audio_files"] = []any{map[string]any{"id": "audio-1", "file_type": "M4A"}}
+	z := recordingFixture(t, func(w http.ResponseWriter, r *http.Request) { writeRecordingJSON(t, w, object) })
+	got, err := z.ReadInventory(context.Background(), recordingOccurrence)
+	if err != nil || got.RawCount != 3 || got.RecordingCount != 2 || got.ParticipantAudioCount != 1 || got.ReportedCount == nil || *got.ReportedCount != 3 || !got.Terminal || len(got.Facts) != 3 {
+		t.Fatalf("raw occurrence completeness lost: %+v %v", got, err)
+	}
+	if got.Source.FileID != "" || got.Source.OccurrenceID != recordingOccurrence || got.Facts[1].Exclusion != "captions" || got.Facts[2].Exclusion != "participant_audio" {
+		t.Fatal("incorrect original identity or exclusion facts", got)
+	}
+	body, err := json.Marshal(got)
+	if err != nil || bytes.Contains(body, []byte("private-download-token")) || bytes.Contains(body, []byte("https://")) || bytes.Contains(body, []byte("download_url")) {
+		t.Fatal("inventory leaked provider authorization")
+	}
+	object["next_page_token"] = "pending-page"
+	if _, err := z.ReadInventory(context.Background(), recordingOccurrence); err == nil {
+		t.Fatal("nonterminal occurrence accepted")
+	}
+}
+
 func recordingObject(size int64) map[string]any {
 	return map[string]any{
 		"account_id": "account-1", "host_id": "owner-1", "id": int64(98765432101), "uuid": recordingOccurrence,

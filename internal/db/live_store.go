@@ -40,15 +40,16 @@ type liveOperation struct {
 	Hash, Intent, Result                               []byte
 }
 type liveIntent struct {
-	Epoch        int64           `json:"epoch"`
-	OperationID  string          `json:"operation_id"`
-	Kind         string          `json:"kind"`
-	ActorID      string          `json:"actor_id"`
-	ResourceKind string          `json:"resource_kind"`
-	ResourceID   string          `json:"resource_id"`
-	RequestHash  string          `json:"request_sha256"`
-	Authority    live.Authority  `json:"authority"`
-	Request      json.RawMessage `json:"request"`
+	Epoch               int64           `json:"epoch"`
+	OperationID         string          `json:"operation_id"`
+	Kind                string          `json:"kind"`
+	ActorID             string          `json:"actor_id"`
+	ResourceKind        string          `json:"resource_kind"`
+	ResourceID          string          `json:"resource_id"`
+	RequestHash         string          `json:"request_sha256"`
+	Authority           live.Authority  `json:"authority"`
+	Request             json.RawMessage `json:"request"`
+	CapacityReservation string          `json:"capacity_reservation,omitempty"`
 }
 type liveResult struct {
 	Error string          `json:"error,omitempty"`
@@ -119,6 +120,9 @@ func livePending(ctx context.Context) error {
 
 func (s *LiveStore) lock(ctx context.Context, tx pgx.Tx) (int64, int64, error) {
 	if err := s.accounts.lockGuard(ctx, tx); err != nil {
+		return 0, 0, err
+	}
+	if err := liveAuthorityAnchors(ctx, tx); err != nil {
 		return 0, 0, err
 	}
 	var epoch, revision int64
@@ -205,12 +209,21 @@ func (s *LiveStore) critical(ctx context.Context, c liveCommand, auth liveAuthor
 		if len(proof.History.Operations) >= 500 {
 			return old, live.ErrRecovery
 		}
-		intent, err := json.Marshal(liveIntent{Epoch: proof.History.Epoch, OperationID: c.ID, Kind: c.Kind, ActorID: c.ActorID, ResourceKind: c.ResourceKind, ResourceID: c.ResourceID, RequestHash: hex.EncodeToString(digest), Authority: authority, Request: body})
+		reservation, err := liveCapacityAdmissionAt(ctx, tx, c, proof.History)
+		if err != nil {
+			return old, err
+		}
+		intent, err := json.Marshal(liveIntent{Epoch: proof.History.Epoch, OperationID: c.ID, Kind: c.Kind, ActorID: c.ActorID, ResourceKind: c.ResourceKind, ResourceID: c.ResourceID, RequestHash: hex.EncodeToString(digest), Authority: authority, Request: body, CapacityReservation: reservation})
 		if err != nil || len(intent) > 128<<10 {
 			return old, live.ErrValidation
 		}
 		if _, err = tx.Exec(ctx, "INSERT INTO app.live_operations(id,kind,actor_id,resource_kind,resource_id,epoch,request_hash,intent_body) VALUES($1,$2,$3,$4,$5,$6,$7,$8)", c.ID, c.Kind, c.ActorID, c.ResourceKind, c.ResourceID, proof.History.Epoch, digest, intent); err != nil {
 			return old, err
+		}
+		if reservation != "" {
+			if _, err = tx.Exec(ctx, "INSERT INTO app.live_capacity_charges(operation_id,reservation_id) VALUES($1,$2)", c.ID, reservation); err != nil {
+				return old, err
+			}
 		}
 		if reserve != nil {
 			if err = reserve(ctx, tx); err != nil {

@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from importlib.resources import files
 from zoneinfo import ZoneInfo
 
@@ -26,6 +26,8 @@ _validator_type = validators.extend(
 )
 _schema = json.loads(files(__package__).joinpath("schema.json").read_text())
 _validator = _validator_type(_schema)
+_certificate_schema = json.loads(files(__package__).joinpath("certificate-schema.json").read_text())
+_certificate_validator = _validator_type(_certificate_schema)
 with files("tzdata.zoneinfo.Asia").joinpath("Kolkata").open("rb") as _tz:
     _kolkata = ZoneInfo.from_file(_tz, key="Asia/Kolkata")
 
@@ -65,10 +67,19 @@ def decode(raw):
             raw.decode("utf-8"), object_pairs_hook=_unique_object,
             parse_constant=_constant,
         )
-        if next(_validator.iter_errors(data), None) is not None:
+        certificate = isinstance(data, dict) and data.get("kind") == "certificate"
+        validator = _certificate_validator if certificate else _validator
+        if next(validator.iter_errors(data), None) is not None:
             raise RenderError("E_SCHEMA")
-        parse_time(data["issued_at"])
-        if data["original_document"] is not None:
+        issued = parse_time(data["issued_at"])
+        if certificate:
+            try:
+                completed = date.fromisoformat(data["completion_date"])
+            except ValueError:
+                raise RenderError("E_SCHEMA") from None
+            if completed > issued.date():
+                raise RenderError("E_SCHEMA")
+        elif data["original_document"] is not None:
             parse_time(data["original_document"]["issued_at"])
         return data
     except (UnicodeError, ValueError, RecursionError):

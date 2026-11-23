@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
+	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
@@ -100,6 +101,10 @@ func run() error {
 	if err := liveRuntime.configureDiscovery(cfg.Media); err != nil {
 		return fmt.Errorf("initialize recording discovery planning: %w", err)
 	}
+	certificateRuntime, err := certificateruntime.New(cfg.Certificates, certificateruntime.Dependencies{Pool: pool, Accounts: accounts, Payments: financial, Live: liveRuntime.store, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
+	if err != nil {
+		return fmt.Errorf("initialize certificate worker: %w", err)
+	}
 	var coursework *db.CourseworkStore
 	var notifications *db.NotificationStore
 	if accounts != nil && financial != nil {
@@ -161,6 +166,11 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if certificateRuntime != nil && certificateRuntime.ActivationError() == nil {
+					if err := certificateRuntime.Reconcile(ctx); err != nil && ctx.Err() == nil {
+						log.Warn("certificate receipts remain pending", "error_class", "certificate_recovery_unavailable")
+					}
+				}
 				if notifications != nil {
 					if err := cycleNotifications(ctx, notifications.Sync); err != nil && ctx.Err() == nil {
 						log.Warn("notification synchronization deferred")
@@ -211,6 +221,14 @@ func run() error {
 	workers := []jobs.Worker{{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log}}
 	if notifications != nil {
 		workers = append(workers, jobs.Worker{Queue: notifications, Handle: notifications.Project, PollInterval: time.Second, Logger: log})
+	}
+	if certificateRuntime != nil {
+		worker, err := certificateRuntime.Worker(log)
+		if err != nil {
+			log.Warn("certificate worker held", "error_class", "certificate_coverage_unavailable")
+		} else {
+			workers = append(workers, worker)
+		}
 	}
 	return runProductWorkers(ctx, workers...)
 }

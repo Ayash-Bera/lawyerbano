@@ -114,7 +114,7 @@ func Decode(id int64, raw []byte) (Message, error) {
 	switch msg.Kind {
 	case "payment_reconcile", "payment_event", "finance_report", "document_render", "export_csv",
 		"live_webhook", "live_host", "live_schedule", "live_registration", "live_permit_registration", "live_recording", "live_media_prepare",
-		"attachment_finalize", "attachment_scan", "notification_project", "live_media_ingest":
+		"attachment_finalize", "attachment_scan", "notification_project", "live_media_ingest", "certificate_evaluate", "certificate_render":
 		id, err := uuid.Parse(msg.OperationKey)
 		if err != nil || id == uuid.Nil || id.String() != msg.OperationKey {
 			return msg, ErrInvalidContract

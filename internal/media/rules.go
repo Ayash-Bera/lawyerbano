@@ -533,7 +533,7 @@ func ValidateTransferBatchObservation(work Work, result Result, now time.Time) e
 	if !resultBound(work, result, now) || work.Transfer == nil || work.Transfer.Step != TransferParts || !work.Dispatched || (result.Outcome != OutcomeUnknown && result.Outcome != OutcomeHeld) || !identifier(result.ReasonCode, 64) || result.ReasonCode == "capacity_blocked" {
 		return ErrValidation
 	}
-	if result.Discovery != nil || result.Transfer != nil || result.Verification != nil || result.Asset != nil || result.Reconcile != nil || result.Probe != nil || result.Retention != nil || result.Capacity != nil {
+	if result.Discovery != nil || result.SourceInventory != nil || result.Transfer != nil || result.Verification != nil || result.Asset != nil || result.Reconcile != nil || result.Probe != nil || result.Retention != nil || result.Capacity != nil {
 		return ErrValidation
 	}
 	return nil
@@ -795,6 +795,9 @@ func resultBound(work Work, result Result, now time.Time) bool {
 
 func ValidateResult(work Work, result Result, now time.Time) error {
 	if !resultBound(work, result, now) {
+		return ErrValidation
+	}
+	if result.SourceInventory != nil && (work.Stage != StageDiscovery || result.Outcome != OutcomeObserved || ValidateSourceInventoryResult(work, result) != nil) {
 		return ErrValidation
 	}
 	count := 0

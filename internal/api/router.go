@@ -43,6 +43,7 @@ type Options struct {
 	Notifications  *NotificationOptions
 	Followup       *FollowupOptions
 	Teaching       *TeachingOptions
+	Certificates   *CertificateOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -114,7 +115,8 @@ func New(o Options) http.Handler {
 			"followup":         productReady && o.Followup != nil && !nilLiveDependency(o.Followup.Repository),
 			"coursework":       productReady && o.Coursework.Available(),
 			"assignments":      productReady && assignmentsAvailable,
-			"attachments":      productReady && o.Attachments.Available()})
+			"attachments":      productReady && o.Attachments.Available(),
+			"certificates":     productReady && o.Certificates != nil && !nilLiveDependency(o.Certificates.Repository)})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -264,6 +266,7 @@ func New(o Options) http.Handler {
 	MountNotifications(r, o.Identity, o.Notifications)
 	MountFollowup(r, o.Identity, o.Followup)
 	MountTeaching(r, o.Identity, o.Teaching)
+	MountCertificates(r, o.Identity, o.Certificates)
 	currentProduct := func(ctx context.Context) error {
 		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery
@@ -311,7 +314,7 @@ func New(o Options) http.Handler {
 			})
 		}
 	}
-	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/coursework", "/v1/materials", "/v1/assignments", "/v1/submissions", "/v1/notifications", "/v1/certificates"} {
+	for _, prefix := range []string{"/auth", "/v1/me", "/v1/staff", "/v1/operations", "/v1/checkout-quotes", "/v1/checkouts", "/v1/orders", "/v1/classes", "/v1/recordings", "/v1/uploads", "/v1/files", "/v1/batches", "/v1/coursework", "/v1/materials", "/v1/assignments", "/v1/submissions", "/v1/notifications"} {
 		if prefix == "/v1/classes" && scheduleConfigured {
 			continue
 		}

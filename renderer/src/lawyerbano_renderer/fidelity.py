@@ -16,6 +16,17 @@ def _tax_text(taxes):
 
 
 def expected_text(snapshot):
+    if snapshot["kind"] == "certificate":
+        yield "Certificate"
+        for label, key in (("Serial", "serial"), ("Name", "name"), ("Course", "course"),
+                           ("Batch", "batch"), ("Completion date", "completion_date"),
+                           ("Attendance basis", "attendance_basis"), ("Operator", "operator"),
+                           ("Signatory", "signatory")):
+            yield label
+            yield snapshot[key]
+        yield "Issued at"
+        yield display_time(snapshot["issued_at"])
+        return
     yield "Invoice" if snapshot["kind"] == "invoice" else "Credit note"
     yield snapshot["number"]
     for label, key in (("Document ID", "document_id"), ("Financial period", "financial_period")):

@@ -233,11 +233,19 @@
     "assets/fonts/NotoSansHebrew-Regular.ttf": "cdefaf8efd47045f6820928eba84db5bed7557539328952b5f828315485e02ee",
     "assets/licenses/FONT-NOTICES.txt": "34ff7987a4a03cffac64ea3c43681efa96096240d80823a07468d7868ad0d94b",
     "assets/licenses/OFL-1.1.txt": "0dab92d0544f7b233403f14b84a663bdbfa746982eda629e7f4f9ffe1b036feb",
-    "engine.py": "266a88bde43b866a379d737ac7827b26cd154eef171fea2fe2545d2907e7df9a",
-    "fidelity.py": "7652b31d3f14756ff80c8dd8e68e3e5632a7a7111cae34c1dfc22e3b7f3868d0",
+    "engine.py": "e513b95a4dcb61ec8cf9b942220242ea109df361f2ede55b9a8065e2cc643751",
+    "fidelity.py": "27fac92c227404f6b5c9eec5522f74d05cdcb999ccc220e6a27e7730d7ba65de",
     "fonts.conf": "187b9eca83e3a9dd065802fe91a7c33858b4ea1c5fbe25f7ab87790747a57b4f",
-    "protocol.py": "10741b83027007c5bcb5dc0c9ade6152ea7f22f1a420e1d449d5ebcf1647662e",
-    "schema.json": "ceea63e3b9bdb2fc8134808e17559efcaa46ec518fcf117236cf66412ac20e54"
+    "protocol.py": "bcc266e7716fffdaee4b4f224fdb176f8882f911ee496aabd1d615e43eaf575d",
+    "schema.json": "ceea63e3b9bdb2fc8134808e17559efcaa46ec518fcf117236cf66412ac20e54",
+    "certificate-schema.json": "1c252d7f5eda8ea84d5ec8ac472986b77b77467ea2f52a729ba522a20776a857",
+    "assets/certificate.html": "0ddc9065a256239c10ae0aab3044fee660b1335e74235323f76038efb0727b72",
+    "assets/certificate.css": "d5960b4171c15383c9bff24680f1741778b0838b2719208a1b364b97797c9e9c"
   },
-  "python_version": "3.13.5"
+  "python_version": "3.13.5",
+  "certificate_template": {
+    "id": "lawyerbano-certificate-v1",
+    "version": 1,
+    "schema": "certificate-schema.json"
+  }
 }

@@ -19,6 +19,23 @@ const (
 	zoomRecordingTimeout = 2 * time.Minute
 )
 
+type RecordingInventoryFact struct {
+	Category  string
+	File      RecordingFile
+	Exclusion string
+}
+
+type OccurrenceInventory struct {
+	Version                                         int
+	Source                                          RecordingIdentity
+	CountUnit                                       string
+	RawCount, RecordingCount, ParticipantAudioCount int
+	ReportedCount                                   *int
+	Terminal                                        bool
+	Facts                                           []RecordingInventoryFact
+	ObservedAt                                      time.Time
+}
+
 func (z *Zoom) ListOwnerRecordings(ctx context.Context, owner string, window RecordingWindow, cursor string) (RecordingPage, error) {
 	if !zoomID(owner) || !zoomRecordingWindow(window) || !zoomOpaque(cursor, 2048, true) {
 		return RecordingPage{}, ErrValidation
@@ -65,6 +82,14 @@ func (z *Zoom) ReadOccurrence(ctx context.Context, occurrence string) (Recording
 	return page, err
 }
 
+func (z *Zoom) ReadInventory(ctx context.Context, occurrence string) (OccurrenceInventory, error) {
+	page, fields, err := z.readRecordingOccurrence(ctx, occurrence, false)
+	if err != nil {
+		return OccurrenceInventory{}, err
+	}
+	return zoomRecordingInventoryFrom(fields, z.config.AccountID, "", occurrence, page.ObservedAt)
+}
+
 func (z *Zoom) readRecordingOccurrence(ctx context.Context, occurrence string, authorization bool) (RecordingPage, map[string]any, error) {
 	if !zoomOccurrence(occurrence) {
 		return RecordingPage{}, nil, ErrValidation
@@ -108,67 +133,92 @@ func zoomRecordingWindow(w RecordingWindow) bool {
 }
 
 func zoomRecordingFilesFrom(fields map[string]any, account, owner, occurrence string, at time.Time) ([]RecordingFile, *int, error) {
+	inventory, err := zoomRecordingInventoryFrom(fields, account, owner, occurrence, at)
+	if err != nil {
+		return nil, nil, err
+	}
+	files := make([]RecordingFile, 0, len(inventory.Facts))
+	for _, fact := range inventory.Facts {
+		if fact.Exclusion == "" {
+			files = append(files, fact.File)
+		}
+	}
+	return files, inventory.ReportedCount, nil
+}
+
+func zoomRecordingInventoryFrom(fields map[string]any, account, owner, occurrence string, at time.Time) (OccurrenceInventory, error) {
 	f := zoomFields{values: fields}
 	identity := RecordingIdentity{AccountID: f.text("account_id", 128, true), OwnerID: f.text("host_id", 128, true), MeetingID: f.decimalID("id"), OccurrenceID: f.text("uuid", 128, true)}
 	count := f.integer("recording_count", false, 0, zoomRecordingFiles)
 	if f.err != nil || identity.AccountID != account || !zoomID(identity.OwnerID) || !zoomOccurrence(identity.OccurrenceID) || (owner != "" && identity.OwnerID != owner) || (occurrence != "" && identity.OccurrenceID != occurrence) {
-		return nil, nil, ErrValidation
+		return OccurrenceInventory{}, ErrValidation
 	}
 	items, ok := fields["recording_files"].([]any)
 	if !ok {
-		return nil, nil, ErrValidation
+		return OccurrenceInventory{}, ErrValidation
 	}
 	participant := []any{}
 	if value, exists := fields["participant_audio_files"]; exists {
 		participant, ok = value.([]any)
 		if !ok {
-			return nil, nil, ErrValidation
+			return OccurrenceInventory{}, ErrValidation
 		}
 	}
 	if len(items)+len(participant) > zoomRecordingFiles || (count != nil && *count != len(items)+len(participant)) {
-		return nil, nil, ErrValidation
+		return OccurrenceInventory{}, ErrValidation
 	}
-	result := make([]RecordingFile, 0, len(items))
+	result := OccurrenceInventory{Version: 1, Source: identity, CountUnit: "recording_files_and_participant_audio_files", RawCount: len(items) + len(participant), RecordingCount: len(items), ParticipantAudioCount: len(participant), ReportedCount: count, Terminal: true, ObservedAt: at, Facts: make([]RecordingInventoryFact, 0, len(items)+len(participant))}
 	seen := make(map[string]bool)
-	for _, value := range append(items, participant...) {
+	all := append(append([]any{}, items...), participant...)
+	for index, value := range all {
 		item, ok := value.(map[string]any)
 		if !ok {
-			return nil, nil, ErrValidation
+			return OccurrenceInventory{}, ErrValidation
 		}
 		child := zoomFields{values: item}
 		file := RecordingFile{Source: identity, Type: child.text("file_type", 32, true), Layout: child.text("recording_type", 100, false), Status: child.text("status", 32, false), ObservedAt: at}
 		file.Source.FileID = child.text("id", 256, false)
 		if bound, exists := item["meeting_id"]; exists && bound != identity.OccurrenceID && bound != identity.MeetingID {
-			return nil, nil, ErrValidation
+			return OccurrenceInventory{}, ErrValidation
 		}
 		if file.Source.FileID != "" {
 			if !zoomOpaque(file.Source.FileID, 256, false) || seen[file.Source.FileID] {
-				return nil, nil, ErrValidation
+				return OccurrenceInventory{}, ErrValidation
 			}
 			seen[file.Source.FileID] = true
 		}
 		if child.err != nil || !zoomOpaque(file.Type, 32, false) {
-			return nil, nil, ErrValidation
+			return OccurrenceInventory{}, ErrValidation
 		}
-		// These documented auxiliary shapes do not provide a transferable layout identity.
-		if file.Type == "CC" || file.Type == "TIMELINE" || (file.Type == "M4A" && file.Layout == "") {
-			continue
+		fact := RecordingInventoryFact{Category: "recording_files"}
+		if index >= len(items) {
+			fact.Category = "participant_audio_files"
 		}
-		if file.Source.FileID == "" || !zoomOpaque(file.Layout, 100, false) || !zoomOpaque(file.Status, 32, false) {
-			return nil, nil, ErrValidation
+		switch {
+		case file.Type == "CC":
+			fact.Exclusion = "captions"
+		case file.Type == "TIMELINE":
+			fact.Exclusion = "timeline"
+		case file.Type == "M4A" && file.Layout == "":
+			fact.Exclusion = "participant_audio"
 		}
-		size := child.integer("file_size", file.Status == "completed", 0, 1<<63-1)
+		if fact.Exclusion == "" && (file.Source.FileID == "" || !zoomOpaque(file.Layout, 100, false) || !zoomOpaque(file.Status, 32, false)) {
+			return OccurrenceInventory{}, ErrValidation
+		}
+		required := fact.Exclusion == "" && file.Status == "completed"
+		size := child.integer("file_size", required, 0, 1<<63-1)
 		if size != nil {
 			file.Size = int64(*size)
 		}
-		file.StartsAt = zoomRecordingTime(&child, "recording_start", file.Status == "completed")
-		file.EndsAt = zoomRecordingTime(&child, "recording_end", file.Status == "completed")
-		if child.err != nil || (file.Status == "completed" && (file.Size <= 0 || !file.EndsAt.After(file.StartsAt))) || (!file.StartsAt.IsZero() && !file.EndsAt.IsZero() && file.EndsAt.Before(file.StartsAt)) {
-			return nil, nil, ErrValidation
+		file.StartsAt = zoomRecordingTime(&child, "recording_start", required)
+		file.EndsAt = zoomRecordingTime(&child, "recording_end", required)
+		if child.err != nil || (required && (file.Size <= 0 || !file.EndsAt.After(file.StartsAt))) || (!file.StartsAt.IsZero() && !file.EndsAt.IsZero() && file.EndsAt.Before(file.StartsAt)) {
+			return OccurrenceInventory{}, ErrValidation
 		}
-		result = append(result, file)
+		fact.File = file
+		result.Facts = append(result.Facts, fact)
 	}
-	return result, count, nil
+	return result, nil
 }
 
 func zoomRecordingTime(f *zoomFields, key string, required bool) time.Time {
