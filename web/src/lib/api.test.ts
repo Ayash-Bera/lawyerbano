@@ -224,6 +224,7 @@ describe("public API boundary", () => {
       assignments: false,
       instructor_roster: false,
       attendance: false,
+      operations: false,
     });
   });
 });
