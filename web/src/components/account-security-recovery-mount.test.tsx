@@ -58,6 +58,14 @@ async function secureLink() {
   return link;
 }
 
+async function prerequisiteLink() {
+  const link = await screen.findByRole("link", { name: "Sign in for account security" });
+  expect(link).toHaveAttribute("href", `${origin}/auth/login?return_to=%2Faccount%2Fsecurity`);
+  expect(screen.queryByRole("link", { name: "Continue to secure sign-in" })).not.toBeInTheDocument();
+  expect(screen.getByText(/Sign in first to return to account security/)).toBeVisible();
+  return link;
+}
+
 it("mounts the direct security entry for an authenticated account", async () => {
   const { requests } = mount(<AccountOverview security />);
   await secureLink();
@@ -79,9 +87,9 @@ it("keeps recovery available while profile and email completion remain required"
   expect(screen.getByText(/Profile completion is still required/)).toBeVisible();
 });
 
-it("offers the security entry when signed out without exposing account details", async () => {
+it("requires ordinary sign-in when signed out without exposing account details", async () => {
   mount(<AccountOverview security />, { status: 401 });
-  await secureLink();
+  await prerequisiteLink();
   expect(screen.queryByText("local@example.test")).not.toBeInTheDocument();
   expect(screen.queryByText("+919876543210")).not.toBeInTheDocument();
 });
@@ -93,7 +101,7 @@ it("keeps the security entry visible through the authenticated login shortcut", 
 
 it("explains hosted recovery from signed-out login", async () => {
   mount(<ManagedSignIn returnTo="//outside.example" />, { status: 401 });
-  await secureLink();
+  await prerequisiteLink();
   expect(screen.getByRole("link", { name: "Continue to sign in" })).toHaveAttribute(
     "href", `${origin}/auth/login?return_to=%2Faccount`,
   );
@@ -106,7 +114,7 @@ it("offers explicit reauthentication after an expired session on login", async (
   mount(<ManagedSignIn returnTo="/account/security" error="reauthentication_required" />, {
     status: 401, code: "session_expired",
   });
-  await secureLink();
+  await prerequisiteLink();
   expect(screen.getByRole("alert")).toHaveTextContent(/Your session needs a fresh sign-in/);
 });
 
