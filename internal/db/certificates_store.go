@@ -70,20 +70,23 @@ func scanCertificateOperation(row pgx.Row) (certificateOperation, error) {
 }
 
 type certificateIntent struct {
-	Epoch          int64           `json:"epoch"`
-	ID             string          `json:"operation_id"`
-	Kind           string          `json:"kind"`
-	ActorID        string          `json:"actor_id"`
-	BatchID        string          `json:"batch_id"`
-	TaskID         string          `json:"task_id,omitempty"`
-	RequestSHA256  string          `json:"request_sha256"`
-	Authority      live.Authority  `json:"authority"`
-	Request        json.RawMessage `json:"request"`
-	Candidate      json.RawMessage `json:"candidate"`
-	CreatedAt      time.Time       `json:"created_at"`
-	AdmittedAt     time.Time       `json:"admitted_at"`
-	AdmissionUntil time.Time       `json:"admission_until"`
-	PreparedUntil  time.Time       `json:"prepared_until"`
+	Epoch          int64                                 `json:"epoch"`
+	ID             string                                `json:"operation_id"`
+	Kind           string                                `json:"kind"`
+	ActorID        string                                `json:"actor_id"`
+	BatchID        string                                `json:"batch_id"`
+	TaskID         string                                `json:"task_id,omitempty"`
+	RequestSHA256  string                                `json:"request_sha256"`
+	Authority      live.Authority                        `json:"authority"`
+	Request        json.RawMessage                       `json:"request"`
+	Candidate      json.RawMessage                       `json:"candidate"`
+	CreatedAt      time.Time                             `json:"created_at"`
+	AdmittedAt     time.Time                             `json:"admitted_at"`
+	AdmissionUntil time.Time                             `json:"admission_until"`
+	PreparedUntil  time.Time                             `json:"prepared_until"`
+	Command        *recovery.CertificateCommandRequestV2 `json:"command,omitempty"`
+	CapacityGraph  *certificateCapacityGraph             `json:"capacity_graph,omitempty"`
+	CapacityV2     *certificateCommandCapacityReference  `json:"capacity_v2,omitempty"`
 }
 type certificateResult struct {
 	Error   string               `json:"error,omitempty"`
@@ -170,6 +173,9 @@ func (s *CertificateStore) proof(ctx context.Context, own, minimum string) (cert
 	}
 	if p.History.Epoch != p.Security.Epoch {
 		return p, certificates.ErrRecovery
+	}
+	if err = certificateLegacyHistory(p.History); err != nil {
+		return p, err
 	}
 	records := []recovery.Evidence{}
 	var pending *certificateOperation

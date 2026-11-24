@@ -34,8 +34,18 @@ func (s *MediaStore) WithVerifiedSourceRead(parent context.Context, ref media.So
 		return fmt.Errorf("verify source original history: %w", err)
 	}
 	err = withTxErr(ctx, s.live.pool, func(ctx context.Context, tx pgx.Tx) error {
+		ctx, anchors, err := s.mediaSourcePrepareAnchors(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
 		load := func(ctx context.Context) (media.VerifiedSourceProof, error) {
+			if err := s.mediaSourceCheckAnchors(ctx, tx, ref, anchors); err != nil {
+				return media.VerifiedSourceProof{}, err
+			}
 			if err := s.live.checkProof(ctx, tx, proof); err != nil {
+				return media.VerifiedSourceProof{}, err
+			}
+			if err := s.mediaSourceCheckAnchors(ctx, tx, ref, anchors); err != nil {
 				return media.VerifiedSourceProof{}, err
 			}
 			state, err := s.mediaStateAt(ctx, tx, ref.TaskID, "", learning)
@@ -53,6 +63,9 @@ func (s *MediaStore) WithVerifiedSourceRead(parent context.Context, ref media.So
 				return media.VerifiedSourceProof{}, err
 			}
 			if err = checkLiveDelivery(ctx, tx); err != nil {
+				return media.VerifiedSourceProof{}, err
+			}
+			if err = s.mediaSourceCheckAnchors(ctx, tx, ref, anchors); err != nil {
 				return media.VerifiedSourceProof{}, err
 			}
 			return out, ctx.Err()

@@ -103,6 +103,9 @@ func (s *PaymentStore) lock(ctx context.Context, tx pgx.Tx) (int64, int64, error
 	if err := s.accounts.lockGuard(ctx, tx); err != nil {
 		return 0, 0, err
 	}
+	if err := lockDefaultQuoteOffer(ctx, tx, s); err != nil {
+		return 0, 0, err
+	}
 	var epoch, revision int64
 	if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
 		return 0, 0, err

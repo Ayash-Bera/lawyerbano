@@ -95,6 +95,10 @@ func validTax(t checkout.TaxBreakdown, total int64) bool {
 	return sum == t.TotalTaxPaise
 }
 func (s *PaymentStore) CreateQuote(ctx context.Context, session identity.Session, id string, in checkout.QuoteRequest) (checkout.Quote, error) {
+	return s.createQuote(ctx, session, id, in, nil)
+}
+
+func (s *PaymentStore) createQuote(ctx context.Context, session identity.Session, id string, in checkout.QuoteRequest, prepare func(context.Context, checkout.QuoteSnapshot) (*defaultQuoteOffer, error)) (checkout.Quote, error) {
 	if !canonicalID(id) || !canonicalID(in.BatchID) || !canonicalID(in.PriceVersionID) || !canonicalID(in.PolicyVersionID) {
 		return checkout.Quote{}, checkout.ErrValidation
 	}
@@ -111,10 +115,13 @@ func (s *PaymentStore) CreateQuote(ctx context.Context, session identity.Session
 	if !errors.Is(err, checkout.ErrNotFound) {
 		return checkout.Quote{}, err
 	}
+	if prepare == nil {
+		return checkout.Quote{}, checkout.ErrUnavailable
+	}
 	if err := s.CheckHistory(ctx); err != nil {
 		return checkout.Quote{}, err
 	}
-	_, err = withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (checkout.QuoteSnapshot, error) {
+	original, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (checkout.QuoteSnapshot, error) {
 		if err := lockAnchors(ctx, tx, false, session.Account.ID); err != nil {
 			return checkout.QuoteSnapshot{}, err
 		}
@@ -123,20 +130,41 @@ func (s *PaymentStore) CreateQuote(ctx context.Context, session identity.Session
 	if err != nil {
 		return checkout.Quote{}, err
 	}
-	data, err := s.critical(ctx, id, "quote", session.Account.ID, "", in, nil, func(ctx context.Context, tx pgx.Tx) (any, error) {
+	offer, err := prepare(ctx, original)
+	if err != nil || offer == nil || offer.payments != s {
+		return checkout.Quote{}, errors.Join(checkout.ErrUnavailable, err)
+	}
+	ctx = offer.context(ctx)
+	reserve := func(ctx context.Context, tx pgx.Tx) error {
+		if err := offer.current(ctx, tx); err != nil {
+			return err
+		}
+		current, err := s.quoteSnapshot(ctx, tx, session, id, in)
+		if err != nil {
+			return err
+		}
+		_, err = offer.use(ctx, tx, current, func(context.Context, pgx.Tx, checkout.QuoteSnapshot) error { return nil })
+		return err
+	}
+	data, err := s.critical(ctx, id, "quote", session.Account.ID, "", in, reserve, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		if err := offer.current(ctx, tx); err != nil {
+			return nil, err
+		}
 		snap, err := s.quoteSnapshot(ctx, tx, session, id, in)
 		if err != nil {
 			return nil, err
 		}
-		body, err := json.Marshal(snap)
-		if err != nil {
-			return nil, err
-		}
-		hash := sha256.Sum256(body)
-		request, _ := json.Marshal(in)
-		requestHash := sha256.Sum256(request)
-		_, err = tx.Exec(ctx, `INSERT INTO app.payment_quotes(id,student_id,course_id,batch_id,price_version_id,policy_version_id,tax_profile_version_id,merchant_context,snapshot,snapshot_hash,request_hash,issued_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, id, session.Account.ID, snap.Quote.CourseID, in.BatchID, in.PriceVersionID, in.PolicyVersionID, snap.Quote.TaxProfileVersionID, snap.MerchantContext, body, hash[:], requestHash[:], snap.Quote.IssuedAt, snap.Quote.ExpiresAt)
-		return snap, err
+		return offer.use(ctx, tx, snap, func(ctx context.Context, tx pgx.Tx, snap checkout.QuoteSnapshot) error {
+			body, err := json.Marshal(snap)
+			if err != nil {
+				return err
+			}
+			hash := sha256.Sum256(body)
+			request, _ := json.Marshal(in)
+			requestHash := sha256.Sum256(request)
+			_, err = tx.Exec(ctx, `INSERT INTO app.payment_quotes(id,student_id,course_id,batch_id,price_version_id,policy_version_id,tax_profile_version_id,merchant_context,snapshot,snapshot_hash,request_hash,issued_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, id, session.Account.ID, snap.Quote.CourseID, in.BatchID, in.PriceVersionID, in.PolicyVersionID, snap.Quote.TaxProfileVersionID, snap.MerchantContext, body, hash[:], requestHash[:], snap.Quote.IssuedAt, snap.Quote.ExpiresAt)
+			return err
+		})
 	})
 	if err != nil {
 		return checkout.Quote{}, err
