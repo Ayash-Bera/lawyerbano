@@ -36,7 +36,8 @@ export function RecordingPlayer(props: Props) {
   if (!account) return <p role="status">Sign in again to play this recording.</p>;
   if (!props.networkEnabled || !origin)
     return <p role="status">Recording playback is not available yet.</p>;
-  if (!props.recording.visible || !props.part.allowed_actions.play || !props.recording.expires_at ||
+  if (!props.recording.visible || !props.recording.allowed_actions.play || !props.part.allowed_actions.play || !props.recording.expires_at ||
+    Date.parse(props.recording.expires_at) <= Date.parse(props.recording.server_now) ||
     !props.recording.parts.some((part) => part.id === props.part.id && part.generation === props.part.generation && part.allowed_actions.play))
     return <p role="status">This recording part is not available to play.</p>;
   return <PlayerPosition key={`${identity}:${props.recording.id}:${props.part.id}`} {...props} origin={origin} identity={identity} />;
@@ -44,7 +45,7 @@ export function RecordingPlayer(props: Props) {
 
 function PlayerPosition(props: Props & { origin: string; identity: string }) {
   const [position] = useState<Position>(() => ({ seconds: 0, paused: false }));
-  const key = `${props.recording.revision}:${props.part.generation}:${props.origin}:${!!props.networkEnabled}:${props.part.allowed_actions.play}:${props.recording.visible}`;
+  const key = `${props.recording.revision}:${props.part.generation}:${props.origin}:${!!props.networkEnabled}:${props.part.allowed_actions.play}:${props.recording.visible}:${props.recording.expires_at}`;
   return <PlaybackSession key={key} {...props} position={position} />;
 }
 

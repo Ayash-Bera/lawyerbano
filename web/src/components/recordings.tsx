@@ -51,7 +51,8 @@ export function Recordings(props: Props) {
   const identity = account ? `${account.id}:${account.role}:${account.revision}` : "";
   const roles = props.scope === "staff" ? ["super_admin", "admin"] as const
     : props.scope === "teach" ? ["instructor"] as const : undefined;
-  return <SessionGate roles={roles ? [...roles] : undefined} returnTo={`/${props.scope}/recordings${props.recordingId ? `/${props.recordingId}` : ""}`}>
+  const listPath = `/${props.scope}/recordings${props.scope === "learn" && props.batchId ? `/batches/${props.batchId}` : ""}`;
+  return <SessionGate roles={roles ? [...roles] : undefined} returnTo={props.recordingId ? `/${props.scope}/recordings/${props.recordingId}` : listPath}>
     <div key={`${identity}:${props.scope}:${props.recordingId ?? ""}:${props.batchId ?? ""}`}>
       {props.recordingId ? <RecordingDetail {...props} recordingId={props.recordingId} /> : <RecordingList {...props} />}
     </div>
@@ -122,7 +123,7 @@ function RecordingDetail({ scope, recordingId, playerOrigin = null, networkEnabl
   const part = row.parts.find((value) => value.id === selectedPart) ?? row.parts.find((value) => value.allowed_actions.play) ?? row.parts[0];
   return <div className="space-y-6">
     <section className="surface space-y-4 p-6 sm:p-8">
-      <a className="text-sm underline" href={`/${scope}/recordings`}>Back to recordings</a>
+      <a className="text-sm underline" href={scope === "learn" ? `/learn/recordings/batches/${row.batch_id}` : `/${scope}/recordings`}>Back to recordings</a>
       <h2 className="font-display text-3xl">{row.title}</h2>
       <div className="flex flex-wrap gap-2"><Badge variant="secondary">{states[row.state]}</Badge>{!row.visible && <Badge variant="outline">Hidden</Badge>}</div>
       {row.duration_seconds !== null && <p className="text-sm">Duration: {Math.ceil(row.duration_seconds / 60)} minutes</p>}
