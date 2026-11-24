@@ -99,6 +99,14 @@ type mountedSecurityProvider struct {
 	exchanges   int
 }
 
+func (p *mountedSecurityProvider) ValidateAccess(ctx context.Context, raw string) (identity.AccessClaims, error) {
+	if raw == "replacement-token" {
+		p.validated = append(p.validated, raw)
+		return p.claims, nil
+	}
+	return p.securityEntryProvider.ValidateAccess(ctx, raw)
+}
+
 func (p *mountedSecurityProvider) Exchange(_ context.Context, code, verifier, nonce string) (identity.Tokens, error) {
 	p.exchanges++
 	if code != "local-code" || verifier != p.authorization.Verifier || nonce != p.authorization.Nonce {
@@ -137,6 +145,7 @@ func (s *mountedSecurityRepository) CreateSession(_ context.Context, in identity
 	s.created++
 	saved := in.Session
 	saved.Account = s.session.Account
+	s.session = saved
 	return saved, nil
 }
 

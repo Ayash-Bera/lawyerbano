@@ -24,6 +24,7 @@ type notificationLoginFixture struct {
 	exchanges     int
 	sessions      int
 	key           identity.Key
+	session       identity.Session
 }
 
 func (f *notificationLoginFixture) AuthorizationURL(a identity.Authorization) (string, error) {
@@ -81,7 +82,24 @@ func (f *notificationLoginFixture) CreateSession(_ context.Context, input identi
 	}
 	session := input.Session
 	session.Account = identity.Account{ID: "00000000-0000-4000-8000-000000000001", EmailVerified: true, ProfileComplete: true}
+	f.session = session
 	return session, nil
+}
+
+func (f *notificationLoginFixture) CheckHistory(context.Context) error { return nil }
+
+func (f *notificationLoginFixture) SessionByToken(_ context.Context, hash identity.Digest) (identity.Session, error) {
+	if hash != f.session.AccessHash {
+		return identity.Session{}, identity.ErrSessionStale
+	}
+	return f.session, nil
+}
+
+func (f *notificationLoginFixture) ValidateAccess(_ context.Context, raw string) (identity.AccessClaims, error) {
+	if sha256.Sum256([]byte(raw)) != f.session.AccessHash {
+		return identity.AccessClaims{}, identity.ErrInvalidToken
+	}
+	return identity.AccessClaims{Key: f.key, IssuedAt: time.Now().Add(-time.Second), ExpiresAt: f.session.AccessExpiresAt}, nil
 }
 
 func newNotificationLoginFixture(t *testing.T) (*notificationLoginFixture, http.Handler) {

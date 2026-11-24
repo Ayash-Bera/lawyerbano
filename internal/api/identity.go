@@ -24,8 +24,6 @@ import (
 )
 
 type AuthService interface {
-	Begin(context.Context, string) (identity.LoginStart, error)
-	Complete(context.Context, string, string, string, string) (identity.LoginResult, error)
 	Authenticate(context.Context, string) (identity.Authentication, error)
 	Refresh(context.Context, string, identity.Proof) (identity.LoginResult, error)
 	Activity(context.Context, string, identity.Proof) (identity.Authentication, error)
@@ -210,11 +208,12 @@ func parseStaffQuery(w http.ResponseWriter, r *http.Request) (models.StaffQuery,
 func (o *IdentityOptions) mount(router chi.Router) {
 	router.Get("/auth/security", o.securityEntry)
 	router.Get("/auth/login", func(w http.ResponseWriter, r *http.Request) {
-		if err := o.checkHistory(r.Context()); err != nil {
-			identityError(w, r, err)
+		service, ok := o.Service.(loginService)
+		if !ok || nilLiveDependency(service) {
+			identityError(w, r, identity.ErrRecoveryUnavailable)
 			return
 		}
-		start, err := o.Service.Begin(r.Context(), r.URL.Query().Get("return_to"))
+		start, err := service.BeginLogin(r.Context(), r.URL.Query().Get("return_to"))
 		if err != nil {
 			identityError(w, r, err)
 			return
@@ -233,43 +232,7 @@ func (o *IdentityOptions) mount(router chi.Router) {
 		http.SetCookie(w, o.Cookies.Transaction(start))
 		http.Redirect(w, r, start.URL, http.StatusSeeOther)
 	})
-	router.Get("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
-		http.SetCookie(w, o.Cookies.ClearTransaction())
-		browser := ""
-		count := 0
-		for _, c := range r.Cookies() {
-			if c.Name == "lb_login" {
-				browser = c.Value
-				count++
-			}
-		}
-		if count != 1 {
-			browser = ""
-		}
-		result, err := o.Service.Complete(r.Context(), r.URL.Query().Get("state"), browser, r.URL.Query().Get("code"), r.URL.Query().Get("error"))
-		if err == nil {
-			err = o.checkHistory(r.Context())
-		}
-		if err != nil {
-			code := "reauthentication_required"
-			if errors.Is(err, identity.ErrEmailConflict) {
-				code = "account_conflict"
-			}
-			http.Redirect(w, r, o.FrontendOrigin+"/login?error="+code, http.StatusSeeOther)
-			return
-		}
-		cookie, err := o.Cookies.Session(result.AccessToken, result.Session, time.Now())
-		if err != nil {
-			identityError(w, r, err)
-			return
-		}
-		http.SetCookie(w, cookie)
-		target := result.ReturnPath
-		if !result.Session.Account.ProfileComplete {
-			target = identity.ProfileContinuation(target)
-		}
-		http.Redirect(w, r, o.FrontendOrigin+target, http.StatusSeeOther)
-	})
+	router.Method(http.MethodGet, "/auth/callback", o.loginCallback())
 	router.Post("/auth/logout", func(w http.ResponseWriter, r *http.Request) {
 		raw, _, err := identity.Credentials(r)
 		if err == nil {

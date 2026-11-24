@@ -48,6 +48,8 @@ type securityEntryRepository struct {
 	afterPut        func()
 }
 
+func (s *securityEntryRepository) CheckHistory(context.Context) error { return nil }
+
 func (s *securityEntryRepository) SessionByToken(_ context.Context, hash identity.Digest) (identity.Session, error) {
 	if s.loadErr != nil {
 		return identity.Session{}, s.loadErr

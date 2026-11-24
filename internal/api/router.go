@@ -345,7 +345,7 @@ func New(o Options) http.Handler {
 	r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 		failure(w, r, 405, "method_not_allowed", "Method not allowed.", nil)
 	})
-	return r
+	return loginRequestBudget(r)
 }
 
 func identityUnavailable(next http.Handler) http.Handler {

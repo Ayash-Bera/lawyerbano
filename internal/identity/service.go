@@ -73,60 +73,167 @@ func (s *Service) begin(ctx context.Context, returnPath string, binding *Reauthe
 }
 
 func (s *Service) Complete(ctx context.Context, state, browserToken, code, providerError string) (LoginResult, error) {
+	result, _, err := s.complete(ctx, state, browserToken, code, providerError, false)
+	return result, err
+}
+
+func (s *Service) complete(ctx context.Context, state, browserToken, code, providerError string, specialized bool) (LoginResult, *LoginIssuance, error) {
 	now := s.now()
 	stateHash, browserHash := sha256.Sum256([]byte(state)), sha256.Sum256([]byte(browserToken))
 	tx, err := s.repository.TakeTransaction(ctx, stateHash, browserHash, now)
 	if err != nil {
-		return LoginResult{}, fmt.Errorf("consume login transaction: %w", err)
+		return LoginResult{}, nil, fmt.Errorf("consume login transaction: %w", err)
 	}
 	if state == "" || browserToken == "" || code == "" || providerError != "" || tx.StateHash != stateHash || tx.BrowserHash != browserHash || !now.Before(tx.ExpiresAt) || !allowedReturnPath(tx.ReturnPath) {
-		return LoginResult{}, ErrTransaction
+		return LoginResult{}, nil, ErrTransaction
+	}
+	if specialized {
+		deadline := tx.ExpiresAt
+		if current, ok := ctx.Deadline(); ok && current.Before(deadline) {
+			deadline = current
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return LoginResult{}, nil, err
+		}
 	}
 	tokens, err := s.provider.Exchange(ctx, code, tx.Verifier, tx.Nonce)
 	if err != nil {
-		return LoginResult{}, fmt.Errorf("complete managed login: %w", err)
+		return LoginResult{}, nil, fmt.Errorf("complete managed login: %w", err)
 	}
 	if err = s.checkClaims(tokens.Claims); err != nil {
-		return LoginResult{}, err
+		return LoginResult{}, nil, err
 	}
 	if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.Profile.Key != tokens.Claims.Key {
-		return LoginResult{}, ErrInvalidToken
+		return LoginResult{}, nil, ErrInvalidToken
 	}
 	if tx.Reauthentication != nil && tokens.Claims.Key != tx.Reauthentication.Key {
-		return LoginResult{}, ErrTransaction
+		return LoginResult{}, nil, ErrTransaction
 	}
 	tokens.Profile.Email = strings.ToLower(strings.TrimSpace(tokens.Profile.Email))
 	email, emailErr := mail.ParseAddress(tokens.Profile.Email)
 	if emailErr != nil || email.Address != tokens.Profile.Email {
-		return LoginResult{}, ErrInvalidToken
+		return LoginResult{}, nil, ErrInvalidToken
 	}
-	security, err := s.security(ctx, tokens.Claims.Key)
+	var attempt PushLoginAttempt
+	var host PushLoginHost
+	var verified VerifiedLogin
+	if specialized {
+		if err := ctx.Err(); err != nil {
+			return LoginResult{}, nil, err
+		}
+		if repository, ok := s.repository.(PushLoginRepository); ok {
+			deadline, _ := ctx.Deadline()
+			verified = VerifiedLogin{owner: s, data: VerifiedLoginData{
+				Key: tokens.Claims.Key, Profile: tokens.Profile, Claims: tokens.Claims,
+				StateHash: tx.StateHash, BrowserHash: tx.BrowserHash,
+				TransactionExpiresAt: tx.ExpiresAt, Deadline: deadline,
+				Reauthentication: copyReauthentication(tx.Reauthentication),
+			}}
+			attempt, err = repository.PreparePushLogin(ctx, verified)
+			if err != nil {
+				return LoginResult{}, nil, fmt.Errorf("prepare pending login: %w", err)
+			}
+			if attempt != nil {
+				host = attempt.Host()
+				if !validPushLoginHost(host, tokens.Claims.Key) {
+					return LoginResult{}, nil, ErrRecoveryUnavailable
+				}
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return LoginResult{}, nil, err
+		}
+		if deadline, ok := ctx.Deadline(); !ok || !time.Now().Before(deadline) {
+			return LoginResult{}, nil, context.DeadlineExceeded
+		}
+		if !s.now().Before(tx.ExpiresAt) {
+			return LoginResult{}, nil, ErrTransaction
+		}
+		if err := s.checkClaims(tokens.Claims); err != nil {
+			return LoginResult{}, nil, err
+		}
+	}
+	var security SecuritySnapshot
+	if attempt == nil {
+		security, err = s.security(ctx, tokens.Claims.Key)
+	} else {
+		security, err = attempt.EnsureSecurity(ctx, s.now(), SecurityFreshness, func(ctx context.Context) (SecurityState, error) {
+			return s.provider.Security(ctx, tokens.Claims.Key)
+		})
+	}
 	if err != nil {
-		return LoginResult{}, err
+		return LoginResult{}, nil, err
 	}
 	if !security.Exists || security.Blocked {
-		return LoginResult{}, ErrUnauthenticated
+		return LoginResult{}, nil, ErrUnauthenticated
+	}
+	securityOperationID := ""
+	if attempt != nil {
+		securityOperationID = attempt.SecurityOperationID()
+		if attempt.Host() != host || (securityOperationID != "" && !loginOperationID(securityOperationID)) {
+			return LoginResult{}, nil, ErrRecoveryUnavailable
+		}
+		if err := s.checkClaims(tokens.Claims); err != nil {
+			return LoginResult{}, nil, err
+		}
+		if err := s.checkSecurityAge(security); err != nil {
+			return LoginResult{}, nil, err
+		}
+	}
+	if specialized {
+		if err := ctx.Err(); err != nil {
+			return LoginResult{}, nil, err
+		}
 	}
 	now = s.now()
 	session := Session{ID: uuid.NewString(), Key: tokens.Claims.Key, Generation: 1, AccessHash: sha256.Sum256([]byte(tokens.AccessToken)), CSRFToken: oauth2.GenerateVerifier(), AccessExpiresAt: tokens.Claims.ExpiresAt, AbsoluteExpiresAt: now.Add(AbsoluteLifetime), IdleExpiresAt: now.Add(IdleLifetime), PasswordResetBaseline: security.PasswordReset}
 	session.RefreshCiphertext, err = s.cipher.Seal(tokens.RefreshToken, credentialBinding(session))
 	if err != nil {
-		return LoginResult{}, fmt.Errorf("protect login credential: %w", err)
+		return LoginResult{}, nil, fmt.Errorf("protect login credential: %w", err)
 	}
-	saved, err := s.repository.CreateSession(ctx, LoginSession{Profile: tokens.Profile, Session: session, SecurityRevision: security.Revision, AccessIssuedAt: tokens.Claims.IssuedAt, Reauthentication: tx.Reauthentication})
+	input := LoginSession{Profile: tokens.Profile, Session: session, SecurityRevision: security.Revision, AccessIssuedAt: tokens.Claims.IssuedAt, Reauthentication: copyReauthentication(tx.Reauthentication)}
+	var saved Session
+	if attempt == nil {
+		saved, err = s.repository.CreateSession(ctx, input)
+	} else {
+		saved, err = attempt.CreateSession(ctx, input)
+	}
 	if err != nil {
-		return LoginResult{}, fmt.Errorf("activate login session: %w", err)
+		return LoginResult{}, nil, fmt.Errorf("activate login session: %w", err)
 	}
 	if saved.ID != session.ID || saved.Generation != session.Generation {
-		return LoginResult{}, ErrSessionStale
+		return LoginResult{}, nil, ErrSessionStale
 	}
 	if err = s.checkSession(saved, tokens.Claims, session.AccessHash); err != nil {
-		return LoginResult{}, err
+		return LoginResult{}, nil, err
 	}
 	if err = s.checkSecurityAge(security); err != nil {
-		return LoginResult{}, err
+		return LoginResult{}, nil, err
 	}
-	return LoginResult{AccessToken: tokens.AccessToken, Session: saved, ReturnPath: tx.ReturnPath}, nil
+	result := LoginResult{AccessToken: tokens.AccessToken, Session: saved, ReturnPath: tx.ReturnPath}
+	if specialized {
+		if err := ctx.Err(); err != nil {
+			return LoginResult{}, nil, err
+		}
+	}
+	if attempt == nil {
+		return result, nil, nil
+	}
+	if saved.Account.ID != host.AccountID || saved.Key != host.Key || attempt.Host() != host ||
+		attempt.SecurityOperationID() != securityOperationID {
+		return LoginResult{}, nil, ErrSessionStale
+	}
+	issuance := &LoginIssuance{owner: s, attempt: attempt, data: LoginIssuanceData{
+		Verified: verified.data, Host: host, Session: loginSessionBinding(saved), Security: security,
+		SecurityOperationID: securityOperationID, SessionOperationID: session.ID, ReturnPath: tx.ReturnPath,
+	}}
+	if _, err := issuance.Data(); err != nil {
+		return LoginResult{}, nil, err
+	}
+	return result, issuance, nil
 }
 
 func (s *Service) Authenticate(ctx context.Context, rawJWT string) (Authentication, error) {
