@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useContext, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError } from "@/lib/api";
 import { defineCommandChannel, type CommandBinding } from "@/lib/account-commands";
@@ -16,7 +16,7 @@ import {
   type ReplyInput,
   type ModerationInput,
 } from "@/lib/discussions-contract";
-import { useAccountCommand } from "./account-commands";
+import { AccountCommandsContext, useAccountCommand } from "./account-commands";
 import Link from "./document-policy-link";
 import { SessionGate, RequestError } from "./account";
 import { Button } from "./ui/button";
@@ -165,16 +165,28 @@ function DiscussionContent(props: Props) {
 function resource(batchId: string, questionId?: string) {
   return `batch:${batchId}${questionId ? `:question:${questionId}` : ""}`;
 }
-function useDiscussionAuthority(
-  error: unknown, batchId: string, questionId: string | undefined,
-  command: DiscussionCommand,
-) {
-  const { binding, clearAuthority } = command;
-  useEffect(() => {
-    if (error instanceof ApiError && [403, 404].includes(error.status) &&
-      binding?.batchId === batchId && (!questionId || binding.questionId === questionId))
-      clearAuthority(binding.resourceIdentity);
-  }, [error, batchId, questionId, binding, clearAuthority]);
+function useDiscussionRead() {
+  const { controller } = useProductIdentity();
+  const context = useContext(AccountCommandsContext);
+  if (!context) throw new Error("SessionProvider is required");
+  const registry = context;
+  return async function read<T>(work: () => Promise<T>, batchId: string, questionId?: string) {
+    const owner = registry.getOwner();
+    const original = registry.getSnapshot(channel);
+    try {
+      return await controller.request(work);
+    } catch (error) {
+      if (error instanceof ApiError && [403, 404].includes(error.status)
+        && ["forbidden", "not_found"].includes(error.code)
+        && original.binding?.batchId === batchId
+        && (!questionId || original.binding.questionId === questionId)
+        && registry.getOwner() === owner
+        && registry.getSnapshot(channel).key === original.key) {
+        registry.clearAuthority(channel, owner, original.binding.resourceIdentity);
+      }
+      throw error;
+    }
+  };
 }
 function BatchList({ client, space }: Props) {
   const { controller, identity } = useProductIdentity();
@@ -187,6 +199,9 @@ function BatchList({ client, space }: Props) {
     <section className="space-y-5">
       <h2 className="text-2xl font-semibold">Batch questions</h2>
       <p>Choose a current purchased or assigned batch.</p>
+      <Button variant="outline" disabled={q.isFetching} onClick={() => void q.refetch()}>
+        Refresh batches
+      </Button>
       {q.isFetching ? (
         <p role="status">Loading batches...</p>
       ) : q.isError ? (
@@ -221,15 +236,15 @@ function QuestionList({
   batchId,
   command,
 }: Props & { batchId: string; command: DiscussionCommand }) {
-  const { controller, identity, account } = useProductIdentity();
+  const { identity, account } = useProductIdentity();
+  const read = useDiscussionRead();
   const [cursor, setCursor] = useState<string>(),
     [hidden, setHidden] = useState(false);
   const q = useQuery({
     queryKey: ["discussions", identity, batchId, cursor, hidden],
     queryFn: () =>
-      controller.request(() => client.questions(batchId, { cursor, hidden })),
+      read(() => client.questions(batchId, { cursor, hidden }), batchId),
   });
-  useDiscussionAuthority(q.error, batchId, undefined, command);
   return (
     <section className="space-y-6">
       <Link className="underline" href={base(space)}>
@@ -312,23 +327,23 @@ function QuestionDetail({
   questionId,
   command,
 }: Props & { batchId: string; questionId: string; command: DiscussionCommand }) {
-  const { controller, identity, account } = useProductIdentity();
+  const { identity, account } = useProductIdentity();
+  const read = useDiscussionRead();
   const [cursor, setCursor] = useState<string>(),
     [history, setHistory] = useState(false);
   const superadmin = account?.role === "super_admin";
   const q = useQuery({
     queryKey: ["discussions", identity, batchId, questionId, cursor],
     queryFn: () =>
-      controller.request(async () => ({
+      read(async () => ({
         question: await client.question(batchId, questionId),
         replies: await client.replies(batchId, questionId, {
           cursor,
           hidden: superadmin,
         }),
-      })),
+      }), batchId, questionId),
   });
   const item = q.data?.question;
-  useDiscussionAuthority(q.error, batchId, questionId, command);
   return (
     <section className="space-y-6">
       <Link className="underline" href={`${base(space)}/${batchId}`}>
