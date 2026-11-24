@@ -18,6 +18,7 @@ import { AnnouncementWorkspace } from "./announcements";
 import { FollowupWorkspace } from "./followup";
 import { NotificationNavigationLink } from "./notification-workspace";
 import { CourseworkOverview } from "./coursework-overview";
+import { CourseworkRoute } from "./coursework-route";
 import { TeachingOverview } from "./teaching/overview";
 import { TeachingRoster } from "./teaching/roster";
 import { AttendanceEntry, AttendanceNavigationLink } from "./attendance-workspace";
@@ -62,6 +63,8 @@ const spaces = {
       ["Contacts", "/leads"],
       ["Events", "/events"],
       ["Courses", "/courses"],
+      ["Materials", "/materials"],
+      ["Assignments", "/assignments"],
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
       ["Questions", "/questions"],
@@ -168,6 +171,8 @@ export function WorkspaceShell({
                 {(role === "student" || (state.status === "authenticated" && state.me.account.role === "instructor")) && <WorkspaceCoursework role={role} />}
                 {role === "instructor" && <WorkspaceTeaching />}
               </div>
+            ) : section[0] === "materials" || section[0] === "assignments" ? (
+              <CourseworkRoute space={role} section={section} />
             ) : rosterRoute ? (
               <WorkspaceTeaching batchId={section[1]} classId={section.length === 5 ? section[3] : undefined} />
             ) : section[0] === "attendance" && (section.length === 1 || (role !== "student" && section.length === 2)) ? (
