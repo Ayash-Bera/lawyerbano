@@ -46,6 +46,7 @@ type Options struct {
 	Teaching       *TeachingOptions
 	Operations     *OperationalOptions
 	Certificates   *CertificateOptions
+	Media          *MediaOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -276,6 +277,7 @@ func New(o Options) http.Handler {
 	MountTeaching(r, o.Identity, o.Teaching)
 	MountOperations(r, o.Identity, o.Operations)
 	MountCertificates(r, o.Identity, o.Certificates)
+	MountMedia(r, o.Identity, o.Media)
 	currentProduct := func(ctx context.Context) error {
 		if !liveIdentityReady(o.Identity) || !o.Identity.ready.Load() || o.Payments == nil || nilLiveDependency(o.Payments.Repository) || !o.Payments.ready.Load() {
 			return livepkg.ErrRecovery

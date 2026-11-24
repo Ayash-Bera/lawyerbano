@@ -403,6 +403,7 @@ type DeletionPlan struct {
 
 type PlaybackWork struct {
 	RecordingID, PartID, SessionID, UID      string
+	AuthorizationSHA256                      string
 	Revision, Generation, VisibilityRevision uint64
 	Authority                                live.Authority
 	CheckedAt, AccessExpiresAt               time.Time
