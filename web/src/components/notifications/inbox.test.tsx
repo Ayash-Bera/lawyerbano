@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createSessionController } from "@/lib/session";
 import { createApiClient, ApiError } from "@/lib/api";
-import { createNotificationsClient } from "@/lib/notifications-client";
+import { createNotificationsClient, type NotificationItem } from "@/lib/notifications-client";
 import { SessionProvider } from "../session-provider";
 import { NotificationInbox, NotificationPreferences } from "./inbox";
 import { jsonReply, sessionFixture } from "../../../tests/session-fixture";
@@ -12,7 +12,7 @@ import { z } from "zod";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 const id="11111111-1111-4111-8111-111111111111";
-const item={id,category:"operational",title:"Purchase confirmed",resource:{kind:"order",id},created_at:"2026-01-01T00:00:00Z",read_at:null};
+const item: NotificationItem={id,category:"operational",title:"Purchase confirmed",resource:{kind:"order",id},created_at:"2026-01-01T00:00:00Z",read_at:null};
 async function setup(handle:(path:string,init?:RequestInit)=>Promise<unknown>){
   vi.stubGlobal("fetch",async()=>jsonReply(sessionFixture("student")));
   const controller=createSessionController({client:createApiClient("http://127.0.0.1:8080")});await controller.bootstrap();
@@ -20,6 +20,163 @@ async function setup(handle:(path:string,init?:RequestInit)=>Promise<unknown>){
   return {controller,client};
 }
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.useRealTimers()});
+
+it("keeps a preview closed after an automatic list refresh succeeds", async () => {
+  let queries!: QueryClient;
+  function Probe() { queries = useQueryClient(); return null; }
+  const h = await setup(async (path) => path === `/v1/notifications/${id}` ? item : { items: [item], next_cursor: null });
+  render(<SessionProvider controller={h.controller}><Probe /><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  await screen.findByRole("link", { name: "View purchase" });
+  await act(async () => { await queries.refetchQueries({ queryKey: ["notifications"] }); });
+  expect(screen.queryByRole("region", { name: "Notification details" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  expect(await screen.findByRole("link", { name: "View purchase" })).toBeVisible();
+});
+
+it("ignores a detail response that began before an automatic list refresh", async () => {
+  let queries!: QueryClient;
+  let finish!: (value: unknown) => void;
+  function Probe() { queries = useQueryClient(); return null; }
+  const h = await setup(async (path) => path === `/v1/notifications/${id}`
+    ? new Promise((resolve) => { finish = resolve; }) : { items: [item], next_cursor: null });
+  render(<SessionProvider controller={h.controller}><Probe /><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await act(async () => { await queries.refetchQueries({ queryKey: ["notifications"] }); });
+  await act(async () => { finish(item); });
+  expect(screen.queryByRole("region", { name: "Notification details" })).toBeNull();
+  expect(screen.queryByText("Checking current access...")).toBeNull();
+});
+
+it("serializes mark-read requests and refreshes unread state even if a detail opens during the write", async () => {
+  let finish!: (value: unknown) => void;
+  let read = false;
+  let writes = 0;
+  const h = await setup(async (path) => {
+    if (path.endsWith("/read")) { writes++; return new Promise((resolve) => { finish = resolve; }); }
+    if (path === `/v1/notifications/${id}`) return item;
+    return { items: [{ ...item, read_at: read ? "2026-01-02T00:00:00Z" : null }], next_cursor: null };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  const button = await screen.findByRole("button", { name: "Mark read" });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(writes).toBe(1));
+  expect(screen.getByRole("button", { name: "Marking read..." })).toBeDisabled();
+  expect(screen.queryByText(/Marked read/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open notification" }));
+  await screen.findByRole("link", { name: "View purchase" });
+  read = true;
+  await act(async () => { finish({ ...item, read_at: "2026-01-02T00:00:00Z" }); });
+  expect(await screen.findByText(/Marked read/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Mark read" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Notification details" })).toBeNull();
+});
+
+it("does not mark an unread item as read when its write is unconfirmed", async () => {
+  const h = await setup(async (path) => {
+    if (path.endsWith("/read")) throw new ApiError("resource_unavailable", 503);
+    return { items: [item], next_cursor: null };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Mark read" }));
+  await screen.findByRole("alert");
+  expect(screen.getByText(/Unread/)).toBeVisible();
+  expect(screen.queryByText(/Marked read/)).toBeNull();
+});
+
+it("refreshes current audience membership after mark-read is denied", async () => {
+  let denied = false;
+  const h = await setup(async (path) => {
+    if (path.endsWith("/read")) { denied = true; throw new ApiError("resource_forbidden", 403); }
+    return { items: denied ? [] : [item], next_cursor: null };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Mark read" }));
+  await screen.findByText("No notifications yet.");
+  expect(screen.getByRole("alert")).toHaveTextContent("no longer available");
+  expect(screen.queryByText("Purchase confirmed")).toBeNull();
+  expect(screen.queryByText(/Marked read/)).toBeNull();
+});
+
+it.each(["category", "resource"])("rejects an inbox detail whose immutable %s differs from its listed item", async (field) => {
+  const event = "22222222-2222-4222-8222-222222222222";
+  const listed: NotificationItem = { ...item, title: "New announcement", resource: { kind: "announcement", id: event } };
+  let notices = 0;
+  const h = await setup(async (path) => {
+    if (path === `/v1/notifications/${id}`) return field === "category"
+      ? { ...listed, category: "promotional" } : { ...listed, resource: { kind: "announcement", id } };
+    if (path.startsWith("/v1/announcements/")) { notices++; throw new Error("Changed resource must not be fetched"); }
+    return { items: [listed], next_cursor: null };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  await screen.findByRole("alert");
+  expect(notices).toBe(0);
+  expect(screen.queryByRole("region", { name: "Notification details" })).toBeNull();
+});
+
+it.each(["promotional", "held_unclassified"] as const)("does not show a %s notice as an operational inbox item", async (category) => {
+  const listed: NotificationItem = { ...item, title: "New announcement", resource: { kind: "announcement", id } };
+  const h = await setup(async (path) => {
+    if (path === `/v1/notifications/${id}`) return listed;
+    if (path === `/v1/announcements/${id}`) return { category, event_id: id, announcement_id: id, revision: 1,
+      scope: { kind: "batch", id }, title: "Private notice", body: "Must stay hidden", created_at: item.created_at };
+    return { items: [listed], next_cursor: null };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Must stay hidden")).toBeNull();
+});
+
+it.each(["operational", "promotional"] as const)("shows a current %s notice with its original category", async (category) => {
+  const listed: NotificationItem = { ...item, category, title: "New announcement", resource: { kind: "announcement", id } };
+  const h = await setup(async (path) => {
+    if (path === `/v1/notifications/${id}`) return listed;
+    if (path === `/v1/announcements/${id}`) return { category, event_id: id, announcement_id: id, revision: 1,
+      scope: { kind: "batch", id }, title: "Private notice", body: "Current notice body", created_at: item.created_at };
+    return { items: [listed], next_cursor: null };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationInbox client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Open notification" }));
+  expect(await screen.findByText("Current notice body")).toBeVisible();
+  expect(screen.getByText(category === "operational" ? "Operational" : "Promotional")).toBeVisible();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("refreshes preferences on focus and saves against the current revision", async () => {
+  let revision = 1;
+  const writes: unknown[] = [];
+  const h = await setup(async (_path, init) => {
+    if (init?.method === "PUT") writes.push(JSON.parse(String(init.body)));
+    return { revision, promotions_in_app: false, push_available: false };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationPreferences client={h.client} /></SessionProvider>);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  revision = 7;
+  fireEvent.focus(window);
+  await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
+  await waitFor(() => expect(writes).toEqual([{ promotions_in_app: true, expected_revision: 7 }]));
+});
+
+it.each([403, 404])("removes preference controls after a current %s focus denial", async (status) => {
+  let denied = false;
+  const h = await setup(async () => {
+    if (denied) throw new ApiError("resource_forbidden", status);
+    return { revision: 1, promotions_in_app: false, push_available: false };
+  });
+  render(<SessionProvider controller={h.controller}><NotificationPreferences client={h.client} /></SessionProvider>);
+  await screen.findByRole("checkbox");
+  denied = true;
+  fireEvent.focus(window);
+  expect(await screen.findByRole("alert")).toHaveTextContent("no longer available");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Save preferences" })).toBeNull();
+});
 
 async function pendingRemountPreferences() {
   const reads: { resolve: (value: unknown) => void; reject: (error: unknown) => void }[] = [];
@@ -242,6 +399,7 @@ it("fresh-reads a preference conflict before allowing a new command with the cur
   fireEvent.click(await screen.findByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
   await waitFor(() => expect(screen.getByRole("checkbox")).not.toBeChecked());
+  expect(screen.getByRole("alert")).toHaveTextContent("Your preferences changed elsewhere");
   fireEvent.click(screen.getByRole("checkbox"));
   fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
   await waitFor(() => expect(writes).toHaveLength(2));

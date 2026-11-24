@@ -35,15 +35,21 @@ function Inbox({ client }: { client: NotificationClient }) {
   const [preview, setPreview] = useState<{ item: NotificationItem; announcement?: Notice }>();
   const [error, setError] = useState<unknown>();
   const [opening, setOpening] = useState(false);
+  const [reading, setReading] = useState<string>();
+  const readLock = useRef(false);
   const serial = useRef(0);
-  const invalidateDetail = useCallback(() => {
+  const invalidateDetail = useCallback((clearError = true) => {
     serial.current++;
-    setPreview(undefined); setError(undefined); setOpening(false);
+    setPreview(undefined); setOpening(false);
+    if (clearError) setError(undefined);
     return serial.current;
   }, []);
   const q = useQuery({
     queryKey: ["notifications", identity, cursor],
-    queryFn: () => controller.request(() => client.list({ cursor }), current),
+    queryFn: () => {
+      invalidateDetail(false);
+      return controller.request(() => client.list({ cursor }), current);
+    },
     refetchInterval: () => document.visibilityState === "visible" ? 20_000 : false,
     refetchIntervalInBackground: false,
   });
@@ -59,21 +65,41 @@ function Inbox({ client }: { client: NotificationClient }) {
     document.addEventListener("visibilitychange", foreground);
     return () => { window.removeEventListener("focus", foreground); document.removeEventListener("visibilitychange", foreground); };
   }, [refresh, invalidateDetail]);
-  async function open(id: string) {
+  async function open(listed: NotificationItem) {
     const version = invalidateDetail();
     setOpening(true);
     try {
-      const item = await controller.request(() => client.get(id), current);
+      const item = await controller.request(() => client.get(listed.id), current);
+      if (!current() || version !== serial.current) return;
+      if (item.id !== listed.id || item.category !== listed.category || item.title !== listed.title ||
+        item.created_at !== listed.created_at || item.resource.kind !== listed.resource.kind || item.resource.id !== listed.resource.id)
+        throw new ApiError("resource_unavailable", 503);
       const announcement = item.resource.kind === "announcement"
         ? await controller.request(() => client.announcement(item.resource.id), current) : undefined;
+      if (announcement && (announcement.category !== item.category || announcement.event_id !== item.resource.id))
+        throw new ApiError("resource_unavailable", 503);
       if (current() && version === serial.current) setPreview({ item, announcement });
     } catch (e) { if (current() && version === serial.current) { setError(e); void q.refetch(); } }
     finally { if (current() && version === serial.current) setOpening(false); }
   }
   async function markRead(id: string) {
-    const version = invalidateDetail();
-    try { await controller.request((csrf) => client.markRead(id, csrf, crypto.randomUUID()), current); if (current() && version === serial.current) await q.refetch(); }
-    catch (e) { if (current() && version === serial.current) setError(e); }
+    if (readLock.current || !current()) return;
+    readLock.current = true;
+    setReading(id);
+    invalidateDetail();
+    try {
+      const key = crypto.randomUUID();
+      await controller.request((csrf) => client.markRead(id, csrf, key), current);
+      if (current()) { invalidateDetail(); await q.refetch(); }
+    } catch (e) {
+      if (current()) {
+        invalidateDetail(); setError(e);
+        if (e instanceof ApiError && [401, 403, 404].includes(e.status)) void q.refetch();
+      }
+    } finally {
+      readLock.current = false;
+      if (current()) setReading(undefined);
+    }
   }
   return <section className="space-y-6" aria-label="Your notifications">
     <div className="flex flex-wrap items-center gap-4">
@@ -83,9 +109,10 @@ function Inbox({ client }: { client: NotificationClient }) {
     {q.isFetching ? <p role="status">Loading notifications...</p> : q.isError ? <NotificationError error={q.error} /> : q.data && <>
       {q.data.items.length === 0 ? <p>No notifications yet.</p> : <ul className="space-y-3">{q.data.items.map((item) => <li key={item.id} className="space-y-3 rounded-lg border p-5">
         <p className="font-semibold">{item.title}</p>
+        <p className="text-sm">{item.category === "operational" ? "Operational" : "Promotional"}</p>
         <p className="text-sm text-muted-foreground">{item.read_at ? "Marked read" : "Unread"} · <time dateTime={item.created_at}>{new Date(item.created_at).toLocaleString()}</time></p>
-        <div className="flex gap-3"><Button variant="outline" onClick={() => void open(item.id)}>Open notification</Button>
-          {!item.read_at && <Button variant="ghost" onClick={() => void markRead(item.id)}>Mark read</Button>}</div>
+        <div className="flex gap-3"><Button variant="outline" onClick={() => void open(item)}>Open notification</Button>
+          {!item.read_at && <Button variant="ghost" disabled={reading !== undefined} onClick={() => void markRead(item.id)}>{reading === item.id ? "Marking read..." : "Mark read"}</Button>}</div>
       </li>)}</ul>}
       <div className="flex gap-3">{cursor && <Button variant="outline" onClick={() => { invalidateDetail(); setCursor(undefined); }}>Newest notifications</Button>}
         {q.data.next_cursor && <Button variant="outline" onClick={() => { invalidateDetail(); setCursor(q.data.next_cursor ?? undefined); }}>Older notifications</Button>}</div>
@@ -126,6 +153,15 @@ function Preferences({ client }: { client: NotificationClient }) {
     queryKey: ["notification-preferences", identity, read.key, read.settled],
     queryFn: () => controller.request(() => client.preferences(), current),
   });
+  const refresh = q.refetch;
+  useEffect(() => {
+    const foreground = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    window.addEventListener("focus", foreground);
+    document.addEventListener("visibilitychange", foreground);
+    return () => { window.removeEventListener("focus", foreground); document.removeEventListener("visibilitychange", foreground); };
+  }, [refresh]);
   const { clearAuthority } = command;
   useEffect(() => {
     if (q.error instanceof ApiError && [401, 403, 404].includes(q.error.status)) clearAuthority(preferenceResource);
@@ -149,7 +185,9 @@ function PreferenceForm({ value, client, command }: { value: NotificationPrefere
   return <form className="space-y-5" onSubmit={(e) => { e.preventDefault(); void save(); }}>
     <div className="flex items-center gap-3"><Input id="notification-promotions" type="checkbox" className="h-4 w-4" checked={command.busy ? command.binding?.promotionsInApp ?? promotions : promotions} disabled={command.busy} onChange={(e) => setPromotions(e.target.checked)} />
       <Label htmlFor="notification-promotions">Promotional notifications</Label></div>
-    {command.error !== undefined && <NotificationError error={command.error} />}
+    {command.error instanceof ApiError && command.error.status === 409
+      ? <p role="alert">Your preferences changed elsewhere. Review the current choice before saving again.</p>
+      : command.error !== undefined && <NotificationError error={command.error} />}
     <Button type="submit" disabled={command.working}>{command.working ? "Saving preferences..." : command.held ? "Retry save" : "Save preferences"}</Button>
   </form>;
 }
