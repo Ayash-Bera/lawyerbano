@@ -21,9 +21,12 @@ type DownloadGrant struct {
 	URL       string    `json:"url"`
 }
 type DownloadSource struct {
-	Receipt    Receipt
-	Filename   string
-	Redemption DownloadRedemption `json:"-"`
+	Receipt            Receipt
+	Filename           string
+	Redemption         DownloadRedemption `json:"-"`
+	SubmissionID       string             `json:"-"`
+	SubmissionRevision uint64             `json:"-"`
+	AuthorityUntil     time.Time          `json:"-"`
 }
 
 type DownloadRedemption struct {
@@ -135,6 +138,17 @@ func (s *Service) RedeemDownload(ctx context.Context, token string) (Download, e
 		cancel()
 		release()
 		return Download{}, ErrIntegrity
+	}
+	if source.Receipt.Binding.Purpose == Submission {
+		if !validID(source.SubmissionID) || source.SubmissionRevision == 0 || source.AuthorityUntil.IsZero() || !time.Now().Before(source.AuthorityUntil) {
+			cancel()
+			release()
+			return Download{}, ErrIntegrity
+		}
+		originalCancel := cancel
+		var authorityCancel context.CancelFunc
+		ctx, authorityCancel = context.WithDeadline(ctx, source.AuthorityUntil)
+		cancel = func() { authorityCancel(); originalCancel() }
 	}
 	object := source.Receipt.Object
 	body, err := s.objects.Read(ctx, ObjectRef{Key: object.Key, ETag: object.ETag, Version: object.Version, Bytes: object.Bytes})
