@@ -19,6 +19,7 @@ import { FollowupWorkspace } from "./followup";
 import { NotificationNavigationLink } from "./notification-workspace";
 import { CourseworkOverview } from "./coursework-overview";
 import { CourseworkRoute } from "./coursework-route";
+import { RecordingsEntry } from "./recordings-entry";
 import { TeachingOverview } from "./teaching/overview";
 import { TeachingRoster } from "./teaching/roster";
 import { AttendanceEntry, AttendanceNavigationLink } from "./attendance-workspace";
@@ -33,6 +34,7 @@ const spaces = {
     links: [
       ["My courses", ""],
       ["Schedule", "/schedule"],
+      ["Recordings", "/recordings"],
       ["Materials", "/materials"],
       ["Assignments", "/assignments"],
       ["Questions", "/questions"],
@@ -47,6 +49,7 @@ const spaces = {
       ["Overview", ""],
       ["My batches", "/batches"],
       ["Schedule", "/schedule"],
+      ["Recordings", "/recordings"],
       ["Assignments", "/assignments"],
       ["Materials", "/materials"],
       ["Questions", "/questions"],
@@ -67,6 +70,7 @@ const spaces = {
       ["Assignments", "/assignments"],
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
+      ["Recordings", "/recordings"],
       ["Questions", "/questions"],
       ["Announcements", "/announcements"],
       ["Permissions", "/permissions"],
@@ -173,6 +177,8 @@ export function WorkspaceShell({
               </div>
             ) : section[0] === "materials" || section[0] === "assignments" ? (
               <CourseworkRoute space={role} section={section} />
+            ) : section[0] === "recordings" ? (
+              <RecordingsEntry scope={role === "student" ? "learn" : role === "instructor" ? "teach" : "staff"} section={section} />
             ) : rosterRoute ? (
               <WorkspaceTeaching batchId={section[1]} classId={section.length === 5 ? section[3] : undefined} />
             ) : section[0] === "attendance" && (section.length === 1 || (role !== "student" && section.length === 2)) ? (
