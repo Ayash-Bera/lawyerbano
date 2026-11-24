@@ -45,8 +45,9 @@ async function mount(options: { id?: string; purchases?: boolean; capabilityStat
 
 it("mounts parsed owned evidence and frozen disclosures with no capture or payment invention", async () => {
   const h = await mount();
-  const evidence = await screen.findByRole("region", { name: "Order evidence" });
-  expect(await within(evidence).findByText(h.order.quote.course_title)).toBeVisible();
+  await screen.findByRole("region", { name: "Purchase disclosures" });
+  const evidence = screen.getByRole("region", { name: "Order evidence" });
+  expect(within(evidence).getByText(h.order.quote.course_title)).toBeVisible();
   expect(within(evidence).getByText(/Capture records are not supplied by this view/)).toBeVisible();
   expect(within(evidence).queryByText("No capture records are reported.")).toBeNull();
   expect(screen.getByRole("region", { name: "Purchase disclosures" })).toBeVisible();
