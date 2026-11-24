@@ -22,6 +22,7 @@ type notificationWork struct {
 	ConsentEpoch               int64
 	PreferenceRevision         uint64
 	OptedIn                    bool
+	PublicationEventID         *string
 }
 
 func notificationWorkAt(ctx context.Context, tx pgx.Tx, id string, lock bool) (notificationWork, error) {
@@ -30,11 +31,17 @@ func notificationWorkAt(ctx context.Context, tx pgx.Tx, id string, lock bool) (n
 	if lock {
 		suffix = " FOR UPDATE OF w"
 	}
-	err := tx.QueryRow(ctx, `SELECT w.id,w.account_id,w.state,w.reason,w.generation,w.failures,w.holds,w.created_at,w.consent_epoch,w.preference_revision,w.opted_in,
+	err := tx.QueryRow(ctx, `SELECT w.id,w.account_id,w.state,w.reason,w.generation,w.failures,w.holds,w.created_at,w.consent_epoch,w.preference_revision,w.opted_in,w.publication_event_id,
  s.id,s.kind,s.event_id,coalesce(s.operation_id::text,''),s.resource_id,s.category,s.revision,s.binding_hash,s.source_at
- FROM app.notification_work w JOIN app.notification_sources s ON s.id=w.source_id WHERE w.id=$1`+suffix, id).Scan(&w.ID, &w.Account, &w.State, &w.Reason, &w.Generation, &w.Failures, &w.Holds, &w.CreatedAt, &w.ConsentEpoch, &w.PreferenceRevision, &w.OptedIn, &w.Source.ID, &w.Source.Kind, &w.Source.EventID, &w.Source.OperationID, &w.Source.ResourceID, &w.Source.Category, &w.Source.Revision, &w.Source.Hash, &w.Source.At)
+ FROM app.notification_work w JOIN app.notification_sources s ON s.id=w.source_id WHERE w.id=$1`+suffix, id).Scan(&w.ID, &w.Account, &w.State, &w.Reason, &w.Generation, &w.Failures, &w.Holds, &w.CreatedAt, &w.ConsentEpoch, &w.PreferenceRevision, &w.OptedIn, &w.PublicationEventID, &w.Source.ID, &w.Source.Kind, &w.Source.EventID, &w.Source.OperationID, &w.Source.ResourceID, &w.Source.Category, &w.Source.Revision, &w.Source.Hash, &w.Source.At)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = notifications.ErrNotFound
+	}
+	if err == nil {
+		err = notificationWorkBinding(w, id)
+	}
+	if err != nil {
+		return notificationWork{}, err
 	}
 	return w, err
 }
