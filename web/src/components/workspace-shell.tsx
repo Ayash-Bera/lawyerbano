@@ -25,6 +25,7 @@ import { TeachingRoster } from "./teaching/roster";
 import { AttendanceEntry, AttendanceNavigationLink } from "./attendance-workspace";
 import { OperationsMonitoring } from "./operations-monitoring";
 import { OperationsHeldEntry } from "./operations-held-entry";
+import { CertificatesRoute } from "./certificates-route";
 import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
@@ -178,6 +179,8 @@ export function WorkspaceShell({
               </div>
             ) : section[0] === "materials" || section[0] === "assignments" ? (
               <CourseworkRoute space={role} section={section} />
+            ) : role === "student" && current === "/certificates" ? (
+              <CertificatesRoute />
             ) : section[0] === "recordings" ? (
               <RecordingsEntry scope={role === "student" ? "learn" : role === "instructor" ? "teach" : "staff"} section={section} />
             ) : rosterRoute ? (
