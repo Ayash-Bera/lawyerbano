@@ -5,6 +5,8 @@ import { createFollowupClient } from "./followup-api";
 import { createNotificationsClient } from "./notifications-client";
 import { createCourseworkClient } from "./coursework-api";
 import { createTeachingClient } from "./teaching-client";
+import { createAttendanceClient } from "./attendance";
+import { createOperationsClient } from "./operations-client";
 import {
   accountSummarySchema,
   grantsSchema,
@@ -133,11 +135,14 @@ export type CallbackRequest = {
 };
 const capabilitiesSchema = z.object({
   authentication: z.boolean(),
+  managed_security: z.boolean().default(false),
   checkout: z.boolean(),
   callbacks: z.boolean(),
   staff: z.boolean().optional(),
   purchases: z.boolean().optional(),
   instructor_roster: z.boolean().default(false),
+  attendance: z.boolean().default(false),
+  operations: z.boolean().default(false),
   staff_catalogue: z.boolean().optional(),
   instructor_catalogue: z.boolean().optional(),
   refunds: z.boolean().default(false),
@@ -226,11 +231,14 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
     if (!origin) throw new ApiError("not_configured");
     let response: Response;
     try {
+      const timeoutSignal = AbortSignal.timeout(8000);
       response = await fetch(endpoint(path), {
         ...init,
         credentials: "include",
         cache: "no-store",
-        signal: AbortSignal.timeout(8000),
+        signal: init?.signal
+          ? AbortSignal.any([init.signal, timeoutSignal])
+          : timeoutSignal,
         headers: {
           Accept: "application/json",
           ...(init?.body ? { "Content-Type": "application/json" } : {}),
@@ -439,6 +447,8 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       { uploadOrigins: [], transferTimeoutMs: 10000 },
     ),
     teaching: createTeachingClient({ request }),
+    attendance: createAttendanceClient({ request, mutation }),
+    operations: createOperationsClient({ request, mutation }),
     async recordings(batchID: string, filters: RecordingFilters = {}) {
       const result = await liveRead(
         `/v1/batches/${liveId(batchID)}/recordings?${mediaQuery(filters, false)}`,
@@ -1245,6 +1255,9 @@ export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
       if (result.operation_id !== id)
         throw new ApiError("invalid_response", 200);
       return result;
+    },
+    managedSecurityUrl() {
+      return endpoint("/auth/security").toString();
     },
     loginUrl(returnTo?: string, signup = false) {
       const url = endpoint("/auth/login");

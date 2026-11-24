@@ -168,6 +168,7 @@ async function setup(
     status: "issued",
     error: 0,
   },
+  access: { classError?: 403 | 410 | 503; liveEnabled?: boolean } = {},
 ) {
   const recoveryExpiry =
     recovery.expires_at ?? new Date(Date.now() + 60000).toISOString();
@@ -186,8 +187,12 @@ async function setup(
         callbacks: true,
         checkout: false,
         scheduling: true,
-        live_classes: true,
+        live_classes: access.liveEnabled ?? true,
       };
+    else if (url.pathname === `/v1/classes/${id}` && access.classError)
+      return new Response(JSON.stringify({ request_id: id, error: {
+        code: access.classError === 503 ? "provider_unavailable" : "forbidden", message: "Unavailable",
+      } }), { status: access.classError });
     else if (url.pathname.endsWith("/permits")) {
       if (failPermit)
         return new Response(
@@ -665,6 +670,7 @@ it("does not request a permit when frame assets cannot initialize", async () => 
   fireEvent.click(
     screen.getByRole("button", { name: "Prepare student entry" }),
   );
+  await waitFor(() => expect(createLiveFrame).toHaveBeenCalledTimes(1));
   await act(async () => reject(new Error("Unavailable local assets")));
   expect(requests.some((r) => r.path.endsWith("/permits"))).toBe(false);
   expect(
@@ -693,6 +699,82 @@ it("rejects a changed class revision before requesting a permit", async () => {
   current.revision = 3;
   await act(async () => release());
   expect(requests.some((r) => r.path.endsWith("/permits"))).toBe(false);
+});
+
+it.each([403, 410, 503] as const)("checks current access before creating a frame when class read returns %s", async (status) => {
+  const { requests } = await setup(false, undefined, { classError: status });
+  fireEvent.click(screen.getByRole("button", { name: "Prepare student entry" }));
+  await screen.findByRole("alert");
+  expect(createLiveFrame).not.toHaveBeenCalled();
+  expect(requests.some((request) => /permits|redeem/.test(request.path))).toBe(false);
+});
+
+it("checks changed provider readiness before loading a frame", async () => {
+  const access = { liveEnabled: true };
+  const { requests } = await setup(false, undefined, access);
+  access.liveEnabled = false;
+  fireEvent.click(screen.getByRole("button", { name: "Prepare student entry" }));
+  await screen.findByRole("alert");
+  expect(createLiveFrame).not.toHaveBeenCalled();
+  expect(requests.some((request) => /permits|redeem/.test(request.path))).toBe(false);
+});
+
+it("checks revoked class permission before loading a frame", async () => {
+  const { current, requests } = await setup();
+  current.allowed_actions.join = false;
+  fireEvent.click(screen.getByRole("button", { name: "Prepare student entry" }));
+  await screen.findByRole("alert");
+  expect(createLiveFrame).not.toHaveBeenCalled();
+  expect(requests.some((request) => /permits|redeem/.test(request.path))).toBe(false);
+});
+
+it("removes the connected status and local frame when join permission is revoked", async () => {
+  const h = await setup();
+  fireEvent.click(screen.getByRole("button", { name: "Prepare student entry" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Enter this class" }));
+  await screen.findByText("Connected in this browser");
+  const denied: LiveClass = { ...h.current, allowed_actions: { ...h.current.allowed_actions, join: false } };
+  h.view.rerender(<SessionProvider controller={h.controller}><LiveConnection row={denied} staff={false} onFrame={() => {}} /></SessionProvider>);
+  await screen.findByText("Class entry is not available with your current access.");
+  expect(screen.queryByText("Connected in this browser")).toBeNull();
+  expect(mocks.dispose).toHaveBeenCalled();
+  expect(h.requests.filter((request) => request.path.endsWith("/redeem"))).toHaveLength(1);
+  h.view.rerender(<SessionProvider controller={h.controller}><LiveConnection row={h.current} staff={false} onFrame={() => {}} /></SessionProvider>);
+  expect(screen.queryByText("Connected in this browser")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Enter this class" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Request a new permit explicitly" })).toBeTruthy();
+});
+
+it("preserves the original uncertain permit on reconnect without retrying entry", async () => {
+  const h = await setup(true);
+  fireEvent.click(screen.getByRole("button", { name: "Prepare student entry" }));
+  await screen.findByRole("button", { name: "Check original permit" });
+  const reference = screen.getByText(/Permit reference:/).textContent;
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(screen.getByText(/Permit reference:/).textContent).toBe(reference);
+  expect(h.requests.filter((request) => request.path.endsWith("/permits"))).toHaveLength(1);
+  expect(h.requests.some((request) => request.path.endsWith("/redeem"))).toBe(false);
+});
+
+it("keeps instructor replacement discovery in teaching routes while entry is unavailable", async () => {
+  const replacement = "22222222-2222-4222-8222-222222222222";
+  const current: LiveClass = { ...row(), replacement_id: replacement };
+  vi.stubGlobal("fetch", async (url: URL) => {
+    const data = url.pathname === "/v1/me" ? sessionFixture("instructor")
+      : url.pathname === "/v1/capabilities" ? {
+        authentication: true, callbacks: true, checkout: false,
+        scheduling: true, schedule_changes: false, live_classes: false,
+      } : url.pathname === `/v1/classes/${id}` ? current : undefined;
+    return new Response(JSON.stringify({ request_id: id, ...(data ? { data } : {
+      error: { code: "provider_unavailable", message: "Unavailable" },
+    }) }), { status: data ? 200 : 503 });
+  });
+  const controller = createSessionController({ client: createApiClient("http://127.0.0.1:8080") });
+  await controller.bootstrap();
+  render(<SessionProvider controller={controller}><LiveClassPage id={id} space="instructor" /></SessionProvider>);
+  expect((await screen.findByRole("link", { name: "View replacement class" })).getAttribute("href")).toBe(`/teach/schedule/${replacement}`);
+  expect(screen.queryByRole("button", { name: "Prepare host entry" })).toBeNull();
+  expect(createLiveFrame).not.toHaveBeenCalled();
 });
 it("holds a restored unresolved participant removal without offering a new request", async () => {
   const me = sessionFixture("instructor");

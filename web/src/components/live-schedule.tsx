@@ -52,6 +52,7 @@ export function LiveSchedule({ space }: { space: LiveSpace }) {
 function ScheduleList({ space }: { space: LiveSpace }) {
   const { controller, key, canWrite } = useLiveIdentity();
   const caps = useLiveCapabilities();
+  const filterErrorId = useId();
   const [filters, setFilters] = useState<ClassFilters>({}),
     [error, setError] = useState<string>();
   const query = useQuery({
@@ -76,6 +77,7 @@ function ScheduleList({ space }: { space: LiveSpace }) {
         </p>
         <form
           aria-label="Filter schedule"
+          aria-describedby={error ? filterErrorId : undefined}
           className="grid gap-4 sm:grid-cols-3"
           onSubmit={(event) => {
             event.preventDefault();
@@ -119,7 +121,7 @@ function ScheduleList({ space }: { space: LiveSpace }) {
           </div>
         </form>
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p id={filterErrorId} role="alert" className="text-sm text-destructive">
             {error}
           </p>
         )}

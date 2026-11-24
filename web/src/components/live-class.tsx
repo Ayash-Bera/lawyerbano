@@ -42,7 +42,7 @@ export function LiveClassPage({ id, space }: { id: string; space: LiveSpace }) {
       path={`${liveBase(space)}/schedule/${id}`}
     >
       {canonicalIdSchema.safeParse(id).success ? (
-        <ClassDetail id={id} space={space} />
+        <ClassDetail key={`${space}:${id}`} id={id} space={space} />
       ) : (
         <LiveEmpty>Class reference not found.</LiveEmpty>
       )}
@@ -99,7 +99,7 @@ function ClassDetail({ id, space }: { id: string; space: LiveSpace }) {
           <ClassRecord
             key={`${query.data.id}:${query.data.revision}`}
             row={query.data}
-            staff={space === "staff"}
+            space={space}
             reload={reload}
           />
           {space === "staff" && (
@@ -119,14 +119,15 @@ function ClassDetail({ id, space }: { id: string; space: LiveSpace }) {
 }
 function ClassRecord({
   row,
-  staff,
+  space,
   reload,
 }: {
   row: LiveClass;
-  staff: boolean;
+  space: LiveSpace;
   reload: () => Promise<void>;
 }) {
   const [frame, setFrame] = useState<LiveFrame | null>(null);
+  const staff = space === "staff";
   return (
     <div className="space-y-6">
       <section className="surface space-y-5 p-6 sm:p-8">
@@ -168,7 +169,7 @@ function ClassRecord({
         {row.replacement_id && (
           <Link
             className="underline"
-            href={`${staff ? "/staff" : "/learn"}/schedule/${row.replacement_id}`}
+            href={`${liveBase(space)}/schedule/${row.replacement_id}`}
           >
             View replacement class
           </Link>
@@ -254,11 +255,20 @@ export function LiveConnection({
   const roleCanHost =
     account?.role === "super_admin" || account?.role === "instructor";
   const mayJoin =
-    caps.data?.live_classes &&
+    !caps.isError && caps.data?.live_classes &&
     row.allowed_actions.join &&
     account?.role !== "admin";
   const mayStart =
-    caps.data?.live_classes && row.allowed_actions.start && roleCanHost;
+    !caps.isError && caps.data?.live_classes && row.allowed_actions.start && roleCanHost;
+  const entryAllowed = !!(source ? source.purpose === "start" ? mayStart : mayJoin : mayJoin || mayStart);
+  const [entryAccess, setEntryAccess] = useState(entryAllowed);
+  if (entryAccess !== entryAllowed) {
+    setEntryAccess(entryAllowed);
+    if (!entryAllowed && ["issued", "redeeming", "joined"].includes(phase))
+      setPhase("spent");
+    if (!entryAllowed && phase === "preparing")
+      setPhase(source ? "uncertain" : "idle");
+  }
   useEffect(
     () => () => {
       generation.current++;
@@ -271,9 +281,7 @@ export function LiveConnection({
   );
   useEffect(() => {
     if (
-      caps.data &&
-      (!caps.data.live_classes ||
-        (!row.allowed_actions.join && !row.allowed_actions.start))
+      caps.isError || (caps.data && (source ? !entryAllowed : !mayJoin && !mayStart))
     ) {
       generation.current++;
       stopWorkflow();
@@ -281,7 +289,7 @@ export function LiveConnection({
       frame.current = null;
       notifyFrame.current(null);
     }
-  }, [caps.data, row.allowed_actions.join, row.allowed_actions.start]);
+  }, [caps.data, caps.isError, mayJoin, mayStart, source, entryAllowed]);
   function valid(version: number) {
     assertCurrent();
     if (version !== generation.current)
@@ -357,9 +365,9 @@ export function LiveConnection({
     setPhase("preparing");
     const version = generation.current;
     try {
+      await fresh(purpose, version);
+      valid(version);
       if (replace) {
-        await fresh(purpose, version);
-        valid(version);
         stopWorkflow();
         frame.current?.dispose();
         frame.current = null;
@@ -405,6 +413,7 @@ export function LiveConnection({
     setError(undefined);
     const version = generation.current;
     try {
+      await fresh(source.purpose, version);
       await initialize(version);
       valid(version);
       const clock = await fresh(source.purpose, version);
@@ -515,8 +524,11 @@ export function LiveConnection({
         backgrounding the page can interrupt media. There is no native-app
         fallback.
       </p>
-      {!caps.data?.live_classes && (
+      {(caps.isError || !caps.data?.live_classes) && (
         <p role="status">Embedded class entry is unavailable.</p>
+      )}
+      {caps.data?.live_classes && !caps.isError && !mayJoin && !mayStart && (
+        <p role="status">Class entry is not available with your current access.</p>
       )}
       {phase === "idle" && (mayJoin || mayStart) && (
         <div className="rounded-lg border p-4 text-sm leading-7">
@@ -613,7 +625,7 @@ export function LiveConnection({
           </Button>
         </div>
       )}
-      {phase === "issued" && (
+      {phase === "issued" && entryAllowed && (
         <div className="space-y-3">
           <p className="text-sm">
             Entry is ready for this class revision. The permit expires{" "}
@@ -625,7 +637,7 @@ export function LiveConnection({
       {phase === "redeeming" && (
         <p role="status">Opening the current class...</p>
       )}
-      {phase === "joined" && <p role="status">Connected in this browser</p>}
+      {phase === "joined" && entryAllowed && <p role="status">Connected in this browser</p>}
       {(phase === "spent" || phase === "denied") && (
         <div className="space-y-3">
           {phase === "denied" && (

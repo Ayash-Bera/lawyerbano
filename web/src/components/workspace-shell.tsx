@@ -18,8 +18,14 @@ import { AnnouncementWorkspace } from "./announcements";
 import { FollowupWorkspace } from "./followup";
 import { NotificationNavigationLink } from "./notification-workspace";
 import { CourseworkOverview } from "./coursework-overview";
+import { CourseworkRoute } from "./coursework-route";
+import { RecordingsEntry } from "./recordings-entry";
 import { TeachingOverview } from "./teaching/overview";
 import { TeachingRoster } from "./teaching/roster";
+import { AttendanceEntry, AttendanceNavigationLink } from "./attendance-workspace";
+import { OperationsMonitoring } from "./operations-monitoring";
+import { OperationsHeldEntry } from "./operations-held-entry";
+import { CertificatesRoute } from "./certificates-route";
 import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
@@ -30,6 +36,7 @@ const spaces = {
     links: [
       ["My courses", ""],
       ["Schedule", "/schedule"],
+      ["Recordings", "/recordings"],
       ["Materials", "/materials"],
       ["Assignments", "/assignments"],
       ["Questions", "/questions"],
@@ -44,6 +51,7 @@ const spaces = {
       ["Overview", ""],
       ["My batches", "/batches"],
       ["Schedule", "/schedule"],
+      ["Recordings", "/recordings"],
       ["Assignments", "/assignments"],
       ["Materials", "/materials"],
       ["Questions", "/questions"],
@@ -60,8 +68,11 @@ const spaces = {
       ["Contacts", "/leads"],
       ["Events", "/events"],
       ["Courses", "/courses"],
+      ["Materials", "/materials"],
+      ["Assignments", "/assignments"],
       ["Schedule", "/schedule"],
       ["Meeting hosts", "/live-hosts"],
+      ["Recordings", "/recordings"],
       ["Questions", "/questions"],
       ["Announcements", "/announcements"],
       ["Permissions", "/permissions"],
@@ -102,9 +113,11 @@ export function WorkspaceShell({
         returnTo={space.base + current}
         roles={
           role === "staff"
-            ? current === "/leads"
-              ? ["super_admin", "admin", "instructor"]
-              : ["super_admin", "admin"]
+            ? current === "/operations"
+              ? ["super_admin"]
+              : current === "/leads"
+                ? ["super_admin", "admin", "instructor"]
+                : ["super_admin", "admin"]
             : role === "instructor"
               ? section.length === 0 || rosterRoute
                 ? ["super_admin", "admin", "instructor"]
@@ -126,6 +139,8 @@ export function WorkspaceShell({
             className="workspace-nav"
           >
             <NotificationNavigationLink />
+            <AttendanceNavigationLink space={role} />
+            {role === "staff" && state.status === "authenticated" && state.me.account.role === "super_admin" && <OperationsNavigationLink current={current === "/operations"} />}
             {role === "staff" && state.status === "authenticated" && state.me.account.role !== "instructor" && <TeachingNavigationLink />}
             {role === "instructor" && (
               <>
@@ -162,8 +177,18 @@ export function WorkspaceShell({
                 {(role === "student" || (state.status === "authenticated" && state.me.account.role === "instructor")) && <WorkspaceCoursework role={role} />}
                 {role === "instructor" && <WorkspaceTeaching />}
               </div>
+            ) : section[0] === "materials" || section[0] === "assignments" ? (
+              <CourseworkRoute space={role} section={section} />
+            ) : role === "student" && current === "/certificates" ? (
+              <CertificatesRoute />
+            ) : section[0] === "recordings" ? (
+              <RecordingsEntry scope={role === "student" ? "learn" : role === "instructor" ? "teach" : "staff"} section={section} />
             ) : rosterRoute ? (
               <WorkspaceTeaching batchId={section[1]} classId={section.length === 5 ? section[3] : undefined} />
+            ) : section[0] === "attendance" && (section.length === 1 || (role !== "student" && section.length === 2)) ? (
+              <AttendanceEntry space={role} classId={section[1]} />
+            ) : role === "staff" && current === "/operations" ? (
+              <WorkspaceOperations />
             ) : (section[0] === "questions" && section.length <= 3) ||
             (section[0] === "announcements" && section.length === 1) ? (
               <SessionGate
@@ -281,6 +306,26 @@ function WorkspaceCoursework({ role }: { role: "student" | "instructor" }) {
   if (!capabilities.data.coursework)
     return <UnavailableFeature title="Coursework is not available yet." description="Your batches will appear when their protected service is ready." />;
   return <CourseworkOverview space={role} client={controller.client.coursework} resources={{ questions: capabilities.data.discussions }} />;
+}
+
+function WorkspaceOperations() {
+  const { controller, capabilities } = useWorkspaceCapabilities();
+  if (capabilities.isPending || capabilities.isFetching)
+    return <p role="status">Checking operational monitoring availability...</p>;
+  if (capabilities.isError)
+    return <RequestError error={capabilities.error} retry={() => void capabilities.refetch()} />;
+  if (!capabilities.data.operations)
+    return <UnavailableFeature title="Operational monitoring is unavailable." description="Current operational evidence will appear when this protected service is available." />;
+  return <div className="space-y-8">
+    <OperationsMonitoring client={controller.client.operations} />
+    <OperationsHeldEntry />
+  </div>;
+}
+
+function OperationsNavigationLink({ current }: { current: boolean }) {
+  const { capabilities } = useWorkspaceCapabilities();
+  if (capabilities.isPending || capabilities.isFetching || capabilities.isError || !capabilities.data?.operations) return null;
+  return <Link href="/staff/operations" aria-current={current ? "page" : undefined}>Operations</Link>;
 }
 
 function WorkspaceTeaching({ batchId, classId }: { batchId?: string; classId?: string }) {

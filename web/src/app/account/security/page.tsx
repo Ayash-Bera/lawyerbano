@@ -1,4 +1,5 @@
 import { AccountOverview } from "@/components/account";
+import { CurrentSessionEntry } from "@/components/current-session-entry";
 import { PageHeading } from "@/components/page-heading";
 export const metadata = {
   title: "Account security",
@@ -13,6 +14,7 @@ export default function Page() {
         description="Review your identity details and manage your current session."
       />
       <AccountOverview security />
+      <div className="mt-7"><CurrentSessionEntry /></div>
     </main>
   );
 }

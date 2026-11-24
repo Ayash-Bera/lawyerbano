@@ -281,9 +281,13 @@ function PublishFiles({ client, material, uploads, available, onPublished, onDen
   const [error, setError] = useState(false);
   const intent = useRef<{ key: string; receipts: string[] } | undefined>(undefined);
   const eligible = new Map(material.files.filter(file => file.state === "released").map(file => [file.receipt_id, file.filename]));
-  uploads.filter(upload => upload.state === "released" && upload.receipt).forEach(upload => eligible.set(upload.receipt!.id, upload.filename));
+  for (const upload of uploads) {
+    if (!upload.receipt) continue;
+    if (upload.state === "released" && upload.binding.material_id === material.id && upload.binding.batch_id === material.batch_id) eligible.set(upload.receipt.id, upload.filename);
+    else eligible.delete(upload.receipt.id);
+  }
   const publish = async () => {
-    if (busy) return;
+    if (!available || busy || selected.length === 0 || selected.some(id => !eligible.has(id))) return;
     intent.current ??= { key: crypto.randomUUID(), receipts: [...selected] };
     const saved = intent.current;
     setBusy(true); setError(false);
@@ -294,7 +298,7 @@ function PublishFiles({ client, material, uploads, available, onPublished, onDen
   return <div className="surface space-y-3 p-5">
     <h2 className="text-lg font-semibold">Publish inspected files</h2>
     {!available && <p role="status">Publication is currently unavailable.</p>}
-    {[...eligible].map(([id, name]) => <label key={id} className="flex items-center gap-2"><input type="checkbox" checked={selected.includes(id)} disabled={busy || error} onChange={event => setSelected(value => event.target.checked ? [...value, id] : value.filter(item => item !== id))} />{name}</label>)}
+    {[...eligible].map(([id, name]) => <label key={id} className="flex items-center gap-2"><input type="checkbox" checked={selected.includes(id)} disabled={!available || busy || error} onChange={event => setSelected(value => event.target.checked ? [...value, id] : value.filter(item => item !== id))} />{name}</label>)}
     {eligible.size === 0 && <p>No inspected files are ready for publication.</p>}
     {error && <p role="alert">Publication could not be confirmed. Retry the original selection.</p>}
     <Button disabled={!available || busy || selected.length === 0 || selected.some(id => !eligible.has(id))} onClick={() => void publish()}>{error ? "Retry publication" : "Publish selected files"}</Button>

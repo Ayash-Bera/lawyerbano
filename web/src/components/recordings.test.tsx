@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { createApiClient } from "@/lib/api";
 import { createSessionController } from "@/lib/session";
 import type { Role } from "@/lib/identity-contract";
+import type { Recording, StaffRecording } from "@/lib/media-contract";
 import { sessionFixture } from "../../tests/session-fixture";
 import { SessionProvider } from "./session-provider";
 import { Recordings } from "./recordings";
@@ -12,7 +13,9 @@ const id = "11111111-1111-4111-8111-111111111111";
 const part = "22222222-2222-4222-8222-222222222222";
 const batch = "33333333-3333-4333-8333-333333333333";
 const requestId = "44444444-4444-4444-8444-444444444444";
-function row(staff = false) {
+function row(staff: true): StaffRecording;
+function row(staff?: false): Recording;
+function row(staff = false): Recording | StaffRecording {
   const now = new Date().toISOString();
   return {
     id, class_id: id, batch_id: batch, revision: 3, title: "Evidence workshop", state: "ready", visible: true,
@@ -278,4 +281,58 @@ it("removes private detail and staff controls on session reset", async () => {
   await act(async () => h.controller.forget());
   expect(screen.queryByText("Evidence workshop")).toBeNull();
   expect(screen.queryByLabelText("Reason")).toBeNull();
+});
+
+const accessFailures = [
+  { name: "provider unavailable", status: 503, code: "media_unavailable" },
+  { name: "expired entitlement", status: 410, code: "access_expired" },
+  { name: "revoked entitlement", status: 403, code: "forbidden" },
+  { name: "denied recording", status: 404, code: "not_found" },
+] as const satisfies readonly { name: string; status: number; code: string }[];
+
+it.each(accessFailures)("removes stale list metadata after $name without loading player resources", async ({ status, code }) => {
+  let blocked = false;
+  const h = await setup("student", async () => blocked
+    ? reply({ code, message: "Unavailable" }, status)
+    : reply({ recordings: [row()], next_cursor: null, server_now: new Date().toISOString() }));
+  render(<SessionProvider controller={h.controller}><Recordings scope="learn" batchId={batch} /></SessionProvider>);
+  await screen.findByRole("link", { name: "View recording: Evidence workshop" });
+  const reads = h.requests.filter((request) => request.path.endsWith("/recordings")).length;
+  blocked = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recordings" }));
+  await screen.findByRole("alert");
+  expect(screen.queryByText("Evidence workshop")).toBeNull();
+  expect(screen.queryByRole("link", { name: /View recording/ })).toBeNull();
+  expect(h.requests.filter((request) => request.path.endsWith("/recordings"))).toHaveLength(reads + 1);
+  expect(document.querySelector("iframe, script[src*='cloudflarestream'], link[rel='preconnect']")).toBeNull();
+});
+
+it("keeps source-unverified metadata separate from playback readiness", async () => {
+  const recording: Recording = {
+    ...row(), state: "transferring", available_at: null,
+    parts: [{ ...row().parts[0], state: "transferring", allowed_actions: { play: false } }],
+    allowed_actions: { ...row().allowed_actions, play: false },
+  };
+  const h = await setup("student", async () => reply(recording));
+  render(<SessionProvider controller={h.controller}><Recordings scope="learn" recordingId={id} /></SessionProvider>);
+  await screen.findByRole("heading", { name: "Evidence workshop" });
+  expect(screen.getByText("Saving recording")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe("Recording playback is not available yet.");
+  expect(screen.queryByRole("button", { name: "Play recording" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Back to recordings" }).getAttribute("href")).toBe(`/learn/recordings/batches/${batch}`);
+  expect(h.requests.some((request) => request.path.endsWith("playback-tokens"))).toBe(false);
+});
+
+it.each(["teach", "staff"] as const)("preserves %s metadata discovery without action rights", async (scope) => {
+  const recording: StaffRecording = {
+    ...row(true), state: "transferring", source_status: "unverified",
+    allowed_actions: { play: false, retry: false, recover: false, set_visibility: false, remove: false },
+  };
+  const h = await setup(scope === "teach" ? "instructor" : "admin", async () => reply({
+    recordings: [recording], next_cursor: null, server_now: new Date().toISOString(),
+  }));
+  render(<SessionProvider controller={h.controller}><Recordings scope={scope} /></SessionProvider>);
+  expect((await screen.findByRole("link", { name: "View recording: Evidence workshop" })).getAttribute("href")).toBe(`/${scope}/recordings/${id}`);
+  expect(h.requests.some((request) => request.path === "/v1/staff/recordings")).toBe(true);
+  expect(h.requests.some((request) => request.init?.method === "POST")).toBe(false);
 });

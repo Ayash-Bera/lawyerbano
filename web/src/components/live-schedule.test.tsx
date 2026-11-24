@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { LiveSchedule } from "./live-schedule";
 import { SessionProvider } from "./session-provider";
 import { createSessionController } from "@/lib/session";
@@ -71,4 +71,16 @@ it("shows unavailable without starting protected list reads", async () => {
   await waitFor(() =>
     expect(requested.some((path) => path.includes("/classes"))).toBe(false),
   );
+});
+
+it("connects filter validation to the accessible form without requesting invalid dates", async () => {
+  const requested = await setup("admin");
+  await screen.findByText("No classes match this view.");
+  const reads = requested.filter((path) => path.endsWith("/classes")).length;
+  fireEvent.change(screen.getByLabelText("From (Asia/Kolkata)"), { target: { value: "2027-01-01T10:00" } });
+  fireEvent.submit(screen.getByRole("form", { name: "Filter schedule" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("ordered date range");
+  expect(screen.getByRole("form", { name: "Filter schedule" }).getAttribute("aria-describedby")).toBe(alert.id);
+  expect(requested.filter((path) => path.endsWith("/classes"))).toHaveLength(reads);
 });

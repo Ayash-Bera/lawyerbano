@@ -282,3 +282,62 @@ it("signals workflow activity only for advancing current playback, and cleans li
   await act(async () => { first.emit("timeupdate"); await vi.advanceTimersByTimeAsync(60_000); });
   expect(h.paths.filter((path) => path.endsWith("playback-tokens"))).toHaveLength(1);
 });
+
+it.each(["recording", "part", "hidden", "expired"] as const)("holds %s access before a token request", async (denial) => {
+  const h = await harness();
+  const next = row();
+  if (denial === "recording") next.allowed_actions.play = false;
+  if (denial === "part") next.parts[0].allowed_actions.play = false;
+  if (denial === "hidden") next.visible = false;
+  if (denial === "expired") next.expires_at = next.server_now;
+  await h.replace(next);
+  expect(screen.getByText("This recording part is not available to play.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Play recording" })).toBeNull();
+  expect(h.paths.filter((path) => path.endsWith("playback-tokens"))).toHaveLength(0);
+  expect(document.querySelector("iframe, script[src*='cloudflarestream']")).toBeNull();
+});
+
+it("stops active playback when recording permission is revoked without a part change", async () => {
+  const h = await harness();
+  await h.start(); await h.load();
+  const next = row(); next.allowed_actions.play = false;
+  await h.replace(next);
+  expect(document.querySelector("iframe, script[src*='cloudflarestream']")).toBeNull();
+  expect(h.players[0].player.pause).toHaveBeenCalled();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(h.paths.filter((path) => path.endsWith("playback-tokens"))).toHaveLength(1);
+});
+
+it("discards an in-flight grant after the entitlement expiry changes", async () => {
+  const h = await harness();
+  let deliver!: (value: Response) => void;
+  h.setReply(() => new Promise((resolve) => { deliver = resolve; }));
+  await h.start();
+  const next = row(); next.expires_at = new Date(Date.now() + 5_000).toISOString();
+  await h.replace(next);
+  await act(async () => { deliver(reply(grant())); });
+  expect(document.querySelector("iframe, script[src*='cloudflarestream']")).toBeNull();
+  expect(h.factory).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Play recording" })).toBeTruthy();
+});
+
+it("requires fresh intent after entitlement expiry changes during playback", async () => {
+  const h = await harness();
+  await h.start(); await h.load();
+  const next = row(); next.expires_at = new Date(Date.now() + 5_000).toISOString();
+  await h.replace(next);
+  expect(document.querySelector("iframe, script[src*='cloudflarestream']")).toBeNull();
+  expect(screen.getByRole("button", { name: "Play recording" })).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(h.paths.filter((path) => path.endsWith("playback-tokens"))).toHaveLength(1);
+});
+
+it("does not restart stopped playback when the browser reconnects", async () => {
+  const h = await harness();
+  h.setReply(async () => reply({ code: "playback_unavailable", message: "Unavailable" }, 503));
+  await h.start();
+  expect(screen.getByRole("button", { name: "Try playback again" })).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new Event("online")); await vi.advanceTimersByTimeAsync(5_000); });
+  expect(h.paths.filter((path) => path.endsWith("playback-tokens"))).toHaveLength(1);
+  expect(document.querySelector("iframe, script[src*='cloudflarestream']")).toBeNull();
+});
