@@ -201,7 +201,10 @@ func run() error {
 		host = ""
 	}
 	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI, Operations: operationsAPI, Certificates: certificateRuntime.API()}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: serverWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
-	server.Handler = certificateRuntime.FilesHost(server.Handler)
+	server.Handler, err = api.IsolatedFilesHost(server.Handler, api.IsolatedFilesOptions{Attachments: attachmentAPI, Certificates: certificateRuntime.API(), CertificateOrigin: cfg.Certificates.FilesOrigin, AppOrigins: append(append([]string{}, cfg.AllowedOrigins...), cfg.Identity.FrontendOrigin, cfg.Identity.CallbackURL)})
+	if err != nil {
+		return fmt.Errorf("initialize isolated file delivery: %w", err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- server.ListenAndServe() }()
 	log.Info("public API starting", "port", cfg.Port, "identity_configured", accounts != nil, "payments_configured", paymentAPI != nil, "live_configured", liveAPI != nil)
