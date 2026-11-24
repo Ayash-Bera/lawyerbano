@@ -365,3 +365,25 @@ it("hides the editor when a retried detail read loses access", async () => {
   expect(client.material).toHaveBeenCalledTimes(2);
   expect(client.createUpload).not.toHaveBeenCalled();
 });
+
+it.each(["quarantined", "scanning", "blocked", "inspection_required", "scan_error"] as const)("does not reuse a cached released receipt when its current scan is %s", async state => {
+  const client = clientFixture();
+  client.material.mockResolvedValue({ ...draft, files: [{ receipt_id: receiptId, filename: "notes.txt", bytes: 3, sha256: "a".repeat(64), state: "released" }] });
+  client.uploads.mockResolvedValue({ uploads: [{ ...pending, state, receipt: { id: receiptId, upload_id: uploadId, binding: pending.binding, object: { sha256: "a".repeat(64), bytes: 3 }, received_at: "2026-01-01T00:00:00Z" } }], next_cursor: null });
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await screen.findByText("No inspected files are ready for publication.");
+  expect(screen.queryByRole("checkbox", { name: "notes.txt" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Publish selected files" })).toBeDisabled();
+  expect(client.publishMaterial).not.toHaveBeenCalled();
+});
+
+it("does not offer publication for a released upload without a receipt", async () => {
+  const client = clientFixture();
+  client.uploads.mockResolvedValue({ uploads: [{ ...pending, state: "released", receipt: null }], next_cursor: null });
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property notes" }));
+  await screen.findByText("No inspected files are ready for publication.");
+  expect(screen.getByRole("button", { name: "Publish selected files" })).toBeDisabled();
+  expect(client.publishMaterial).not.toHaveBeenCalled();
+});

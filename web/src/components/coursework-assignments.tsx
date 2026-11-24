@@ -19,6 +19,14 @@ const base = { student: "/learn", instructor: "/teach", staff: "/staff" };
 const windows = { draft: "Draft", scheduled: "Not yet open", open: "Open", closed: "Closed" };
 const denied = (error: unknown) => error instanceof ApiError && [401, 403, 404].includes(error.status);
 
+function windowRefresh(assignments: Assignment[]) {
+  const delays = assignments.filter(a => a.published && a.window_state !== "closed").map(a => {
+    const boundary = a.window_state === "scheduled" ? a.opens_at : a.due_at;
+    return Math.max(1000, Math.min(60_000, Date.parse(boundary) - Date.parse(a.evaluated_at)));
+  });
+  return delays.length ? Math.min(...delays) : false;
+}
+
 function useCurrentRequest(onDenied: () => void) {
   const { controller } = useSession();
   const active = useRef(true);
@@ -45,7 +53,7 @@ function AssignmentPage({ space, client, batchId, superAdmin }: Props & { superA
   const loseAccess = useCallback(() => setAccessLost(true), []);
   const request = useCurrentRequest(loseAccess);
   const cursor = pages.at(-1);
-  const query = useQuery({ queryKey: ["coursework-assignments", space, batchId, cursor], queryFn: () => request(() => client.assignments(batchId, cursor)) });
+  const query = useQuery({ queryKey: ["coursework-assignments", space, batchId, cursor], queryFn: () => request(() => client.assignments(batchId, cursor)), refetchInterval: query => query.state.status === "success" && query.state.data ? windowRefresh(query.state.data.assignments) : false });
   return <section className="space-y-6">
     <div className="flex flex-wrap justify-between gap-4"><div><DocumentPolicyLink className="text-link text-sm" href={`${base[space]}/assignments`}>Choose another batch</DocumentPolicyLink><h1 className="mt-3 text-2xl font-semibold">Assignments</h1></div><Button variant="outline" disabled={query.isFetching} onClick={async () => { const result = await query.refetch(); if (!result.isError) setAccessLost(false); }}>Refresh assignments</Button></div>
     {accessLost || query.isError ? <p role="alert">Current access to these assignments could not be verified.</p> : query.isPending ? <p role="status">Loading assignments...</p> : selected ? <>
@@ -72,7 +80,7 @@ function AssignmentDetails({ assignment: a }: { assignment: Assignment }) {
 
 function AssignmentEditor({ client, id, batchId, superAdmin, onDenied }: Context & { id: string; batchId: string; superAdmin: boolean }) {
   const request = useCurrentRequest(onDenied);
-  const query = useQuery({ queryKey: ["coursework-assignment", id], queryFn: () => request(() => client.assignment(id)) });
+  const query = useQuery({ queryKey: ["coursework-assignment", id], queryFn: () => request(() => client.assignment(id)), refetchInterval: query => query.state.status === "success" && query.state.data ? windowRefresh([query.state.data]) : false });
   const refresh = async () => { await query.refetch(); };
   if (query.isError) return <div className="space-y-3"><p role="alert">Assignment details are unavailable.</p><Button disabled={query.isFetching} onClick={() => void refresh()}>Retry assignment details</Button></div>;
   if (query.isPending) return <p role="status">Loading assignment details...</p>;

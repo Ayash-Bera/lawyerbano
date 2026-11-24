@@ -130,3 +130,32 @@ it("allows a fresh draft intent after a definitive creation conflict", async () 
   await screen.findByRole("button", { name: "Save assignment revision" });
   expect(client.createAssignment.mock.calls[1][2]).not.toBe(client.createAssignment.mock.calls[0][2]);
 });
+
+it("refreshes a naturally expired window and requires server reopening authority", async () => {
+  const client = clientFixture();
+  const open: Assignment = { ...assignment, published: true, window_state: "open", evaluated_at: "2027-01-01T23:59:59.999Z" };
+  const closed: Assignment = { ...open, window_state: "closed", reopen_required: true, evaluated_at: open.due_at };
+  client.assignments.mockResolvedValue({ assignments: [open], next_cursor: null });
+  client.assignment.mockResolvedValueOnce(open).mockResolvedValue(closed);
+  await setup("instructor", client);
+  await userEvent.click(await screen.findByRole("button", { name: "Open Property exercise" }));
+  await screen.findByRole("button", { name: "Save assignment revision" });
+  await screen.findByText("The window is closed. A super-admin can record a new submission window.", {}, { timeout: 2500 });
+  expect(screen.queryByRole("button", { name: "Save assignment revision" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reopen assignment" })).toBeNull();
+  expect(client.editAssignment).not.toHaveBeenCalled();
+  expect(client.reopenAssignment).not.toHaveBeenCalled();
+});
+
+it("refreshes a scheduled learner window using the server evaluation boundary", async () => {
+  const client = clientFixture();
+  const scheduled: Assignment = { ...assignment, published: true, window_state: "scheduled", evaluated_at: "2026-12-31T23:59:59.999Z" };
+  client.assignments.mockResolvedValue({ assignments: [scheduled], next_cursor: null });
+  await setup("student", client);
+  await screen.findByText("Window: Not yet open");
+  const reads = client.assignments.mock.calls.length;
+  client.assignments.mockResolvedValue({ assignments: [{ ...scheduled, window_state: "open", evaluated_at: scheduled.opens_at }], next_cursor: null });
+  await screen.findByText("Window: Open", {}, { timeout: 2500 });
+  expect(client.assignments).toHaveBeenCalledTimes(reads + 1);
+  expect(client.publishAssignment).not.toHaveBeenCalled();
+});
