@@ -24,6 +24,7 @@ import { TeachingOverview } from "./teaching/overview";
 import { TeachingRoster } from "./teaching/roster";
 import { AttendanceEntry, AttendanceNavigationLink } from "./attendance-workspace";
 import { OperationsMonitoring } from "./operations-monitoring";
+import { OperationsHeldEntry } from "./operations-held-entry";
 import { useWorkspaceCapabilities } from "./use-workspace-capabilities";
 import { Badge } from "./ui/badge";
 import { buttonVariants } from "./ui/button";
@@ -312,7 +313,10 @@ function WorkspaceOperations() {
     return <RequestError error={capabilities.error} retry={() => void capabilities.refetch()} />;
   if (!capabilities.data.operations)
     return <UnavailableFeature title="Operational monitoring is unavailable." description="Current operational evidence will appear when this protected service is available." />;
-  return <OperationsMonitoring client={controller.client.operations} />;
+  return <div className="space-y-8">
+    <OperationsMonitoring client={controller.client.operations} />
+    <OperationsHeldEntry />
+  </div>;
 }
 
 function OperationsNavigationLink({ current }: { current: boolean }) {
