@@ -12,11 +12,11 @@ func (s *AttachmentStore) workChange(ctx context.Context, work attachments.Work,
 	if s == nil || s.pool == nil || s.coursework == nil {
 		return attachments.ErrUnavailable
 	}
-	proof, err := s.coursework.securityProof(ctx)
+	proof, err := s.workProof(ctx, work.Message.OperationKey)
 	if err != nil {
 		return err
 	}
-	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return withAttachmentAuthorityErr(ctx, s.pool, &proof, true, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.workCurrentAt(ctx, tx, work, proof); err != nil {
 			return err
 		}
@@ -24,7 +24,15 @@ func (s *AttachmentStore) workChange(ctx context.Context, work attachments.Work,
 		if err != nil {
 			return err
 		}
-		return apply(ctx, tx, current)
+		if err := apply(ctx, tx, current); err != nil {
+			return err
+		}
+		// A fresh completion must retain the transfer window that authorized its start.
+		requireTransfer := current.Phase != "scan" && current.State != "complete"
+		if err := s.workAuthorityForTransferAt(ctx, tx, work.Message.OperationKey, proof, requireTransfer); err != nil {
+			return err
+		}
+		return checkAttachmentWorkDelivery(ctx, tx, work)
 	})
 }
 
@@ -85,22 +93,12 @@ func (s *AttachmentStore) FinishWork(ctx context.Context, w attachments.Work) er
 		return attachments.ErrUnavailable
 	}
 	if w.State == "held" && w.Completed {
-		proof, err := s.coursework.securityProof(ctx)
+		proof, err := s.workProof(ctx, w.Message.OperationKey)
 		if err != nil {
 			return err
 		}
-		return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := s.workAuthorityAt(ctx, tx, w.Message.OperationKey, proof); err != nil {
-				return err
-			}
-			var valid bool
-			if err := tx.QueryRow(ctx, "SELECT app.attachment_delivery_completed($1,$2,$3,$4)", w.Message.ID, w.Message.ReadCount, w.Message.Kind, w.Message.OperationKey).Scan(&valid); err != nil {
-				return err
-			}
-			if !valid {
-				return attachments.ErrLeaseLost
-			}
-			return nil
+		return withAttachmentAuthorityErr(ctx, s.pool, &proof, true, func(ctx context.Context, tx pgx.Tx) error {
+			return s.terminalWorkCurrentAt(ctx, tx, w, proof)
 		})
 	}
 	return s.workChange(ctx, w, func(ctx context.Context, tx pgx.Tx, current attachments.Work) error {

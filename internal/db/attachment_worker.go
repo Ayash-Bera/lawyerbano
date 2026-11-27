@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
-	"github.com/Ayash-Bera/lawyerbano/internal/authorization"
-	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/jobs"
 	"github.com/jackc/pgx/v5"
 )
@@ -23,12 +21,12 @@ func (s *AttachmentStore) ClaimWork(ctx context.Context, msg jobs.Message) (atta
 	if !ok || deadline.After(time.Now().Add(20*time.Second)) {
 		return attachments.Work{}, attachments.ErrLeaseLost
 	}
-	proof, err := s.coursework.securityProof(ctx)
+	proof, err := s.workProof(ctx, msg.OperationKey)
 	if err != nil {
 		return attachments.Work{}, err
 	}
-	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (attachments.Work, error) {
-		if err := s.workAuthorityAt(ctx, tx, msg.OperationKey, proof); err != nil {
+	return withAttachmentAuthority(ctx, s.pool, &proof, true, func(ctx context.Context, tx pgx.Tx) (attachments.Work, error) {
+		if err := s.workPurposeAuthorityAt(ctx, tx, msg.OperationKey, proof); err != nil {
 			return attachments.Work{}, err
 		}
 		work := attachments.Work{Message: msg}
@@ -37,7 +35,11 @@ func (s *AttachmentStore) ClaimWork(ctx context.Context, msg jobs.Message) (atta
 			return attachments.Work{}, err
 		}
 		if exhausted {
-			return readAttachmentWork(ctx, tx, work)
+			work, err := readAttachmentWork(ctx, tx, work)
+			if err != nil {
+				return attachments.Work{}, err
+			}
+			return work, s.terminalWorkCurrentAt(ctx, tx, work, proof)
 		}
 		err := tx.QueryRow(ctx, "SELECT lease_generation,lease_until FROM app.claim_attachment_delivery($1,$2,$3,$4)", msg.ID, msg.ReadCount, msg.Kind, msg.OperationKey).Scan(&work.LeaseGeneration, &work.LeaseUntil)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -46,7 +48,11 @@ func (s *AttachmentStore) ClaimWork(ctx context.Context, msg jobs.Message) (atta
 		if err != nil {
 			return attachments.Work{}, err
 		}
-		return readAttachmentWork(ctx, tx, work)
+		work, err = readAttachmentWork(ctx, tx, work)
+		if err != nil {
+			return attachments.Work{}, err
+		}
+		return work, s.workCurrentAt(ctx, tx, work, proof)
 	})
 }
 
@@ -54,20 +60,30 @@ func (s *AttachmentStore) CheckWork(ctx context.Context, work attachments.Work) 
 	if s == nil || s.pool == nil || s.coursework == nil {
 		return attachments.ErrUnavailable
 	}
-	proof, err := s.coursework.securityProof(ctx)
+	proof, err := s.workProof(ctx, work.Message.OperationKey)
 	if err != nil {
 		return err
 	}
-	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return s.workCurrentAt(ctx, tx, work, proof) })
+	return withAttachmentAuthorityErr(ctx, s.pool, &proof, false, func(ctx context.Context, tx pgx.Tx) error { return s.workCurrentAt(ctx, tx, work, proof) })
 }
 
-func (s *AttachmentStore) workCurrentAt(ctx context.Context, tx pgx.Tx, work attachments.Work, proof securityHistory) error {
+func (s *AttachmentStore) workCurrentAt(ctx context.Context, tx pgx.Tx, work attachments.Work, proof attachmentWorkProof) error {
 	if !canonicalID(work.Message.OperationKey) || work.LeaseGeneration <= 0 {
 		return attachments.ErrLeaseLost
 	}
-	if err := s.workAuthorityAt(ctx, tx, work.Message.OperationKey, proof); err != nil {
+	if err := s.workPurposeAuthorityAt(ctx, tx, work.Message.OperationKey, proof); err != nil {
 		return err
 	}
+	if err := checkAttachmentWorkDelivery(ctx, tx, work); err != nil {
+		return err
+	}
+	if err := s.workPurposeAuthorityAt(ctx, tx, work.Message.OperationKey, proof); err != nil {
+		return err
+	}
+	return checkAttachmentWorkDelivery(ctx, tx, work)
+}
+
+func checkAttachmentWorkDelivery(ctx context.Context, tx pgx.Tx, work attachments.Work) error {
 	var current bool
 	if err := tx.QueryRow(ctx, "SELECT app.check_attachment_delivery($1,$2,$3,$4)", work.Message.ID, work.Message.ReadCount, work.Message.OperationKey, work.LeaseGeneration).Scan(&current); err != nil {
 		return err
@@ -85,26 +101,20 @@ func (s *AttachmentStore) workCurrentAt(ctx context.Context, tx pgx.Tx, work att
 	return nil
 }
 
-func (s *AttachmentStore) workAuthorityAt(ctx context.Context, tx pgx.Tx, id string, proof securityHistory) error {
-	if err := s.coursework.securityAt(ctx, tx, proof); err != nil {
-		return err
+func (s *AttachmentStore) terminalWorkCurrentAt(ctx context.Context, tx pgx.Tx, work attachments.Work, proof attachmentWorkProof) error {
+	for range 2 {
+		if err := s.workPurposeAuthorityAt(ctx, tx, work.Message.OperationKey, proof); err != nil {
+			return err
+		}
+		var valid bool
+		if err := tx.QueryRow(ctx, "SELECT app.attachment_delivery_completed($1,$2,$3,$4)", work.Message.ID, work.Message.ReadCount, work.Message.Kind, work.Message.OperationKey).Scan(&valid); err != nil {
+			return err
+		}
+		if !valid {
+			return attachments.ErrLeaseLost
+		}
 	}
-	var owner, sessionID, batch, material, purpose string
-	if err := tx.QueryRow(ctx, `SELECT u.owner_id,u.session_id,u.batch_id,coalesce(u.material_id::text,''),u.purpose FROM app.attachment_work w JOIN app.attachment_uploads u ON u.id=w.upload_id WHERE w.id=$1`, id).Scan(&owner, &sessionID, &batch, &material, &purpose); err != nil {
-		return courseworkError(err)
-	}
-	if purpose != "material" {
-		return attachments.ErrUnavailable
-	}
-	session, pending, err := scanSession(tx.QueryRow(ctx, sessionSelect+" WHERE s.id=$1", sessionID))
-	if err != nil || pending || session.Account.ID != owner {
-		return identity.ErrSessionStale
-	}
-	if _, err = s.coursework.staffAt(ctx, tx, session, batch, authorization.UploadMaterial, proof); err != nil {
-		return err
-	}
-	_, err = readMaterial(ctx, tx, material, false)
-	return err
+	return nil
 }
 
 func readAttachmentWork(ctx context.Context, tx pgx.Tx, work attachments.Work) (attachments.Work, error) {

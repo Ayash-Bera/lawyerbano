@@ -40,7 +40,7 @@ func (s *AttachmentStore) IssueDownload(ctx context.Context, session identity.Se
 		var priorRevision uint64
 		var expires time.Time
 		var active bool
-		err = tx.QueryRow(ctx, `SELECT token_hash,session_id,receipt_id,material_revision,expires_at,consumed_at IS NULL AND expires_at>clock_timestamp() FROM app.attachment_download_grants WHERE account_id=$1 AND operation_id=$2 FOR UPDATE`, actor.ID, operation).Scan(&priorHash, &priorSession, &priorReceipt, &priorRevision, &expires, &active)
+		err = tx.QueryRow(ctx, `SELECT token_hash,session_id,receipt_id,coalesce(material_revision,0),expires_at,consumed_at IS NULL AND expires_at>clock_timestamp() FROM app.attachment_download_grants WHERE account_id=$1 AND operation_id=$2 FOR UPDATE`, actor.ID, operation).Scan(&priorHash, &priorSession, &priorReceipt, &priorRevision, &expires, &active)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return attachments.DownloadGrant{}, err
 		}
@@ -64,6 +64,13 @@ func (s *AttachmentStore) RedeemDownload(ctx context.Context, hash [32]byte) (at
 	}
 	if hash == [32]byte{} {
 		return attachments.DownloadSource{}, attachments.ErrNotFound
+	}
+	submission, err := s.isSubmissionDownload(ctx, hash)
+	if err != nil {
+		return attachments.DownloadSource{}, err
+	}
+	if submission {
+		return s.redeemSubmissionDownload(ctx, hash)
 	}
 	proof, err := s.coursework.securityProof(ctx)
 	if err != nil {
@@ -122,6 +129,9 @@ func (s *AttachmentStore) RevalidateDownload(ctx context.Context, original attac
 	}
 	if original.Redemption.Hash == [32]byte{} || original.Redemption.ConsumedAt.IsZero() || original.Receipt.ValidateFor(original.Receipt.Binding) != nil {
 		return attachments.ErrNotFound
+	}
+	if original.Receipt.Binding.Purpose == attachments.Submission {
+		return s.revalidateSubmissionDownload(ctx, original)
 	}
 	proof, err := s.coursework.securityProof(ctx)
 	if err != nil {

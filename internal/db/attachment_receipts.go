@@ -66,7 +66,10 @@ func (s *AttachmentStore) CommitReceipt(ctx context.Context, w attachments.Work,
 			return attachments.ErrConflict
 		}
 		u := current.Upload
-		if _, err = tx.Exec(ctx, `INSERT INTO app.attachment_receipts(id,upload_id,owner_id,batch_id,material_id,purpose,object_key,object_version,object_etag,sha256,byte_length) VALUES($1,$2,$3,$4,$5,'material',$6,$7,$8,$9,$10)`, current.Message.OperationKey, u.ID, u.Binding.OwnerID, u.Binding.BatchID, u.Binding.MaterialID, object.Key, object.Version, object.ETag, digest, object.Bytes); err != nil {
+		if err = u.Binding.Validate(); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO app.attachment_receipts(id,upload_id,owner_id,batch_id,material_id,assignment_id,assignment_revision,purpose,object_key,object_version,object_etag,sha256,byte_length) VALUES($1,$2,$3,$4,nullif($5,'')::uuid,nullif($6,'')::uuid,nullif($7::bigint,0),$8,$9,$10,$11,$12,$13)`, current.Message.OperationKey, u.ID, u.Binding.OwnerID, u.Binding.BatchID, u.Binding.MaterialID, u.Binding.AssignmentID, u.Binding.AssignmentRevision, u.Binding.Purpose, object.Key, object.Version, object.ETag, digest, object.Bytes); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE app.attachment_uploads SET state='quarantined',revision=revision+1 WHERE id=$1`, u.ID); err != nil {

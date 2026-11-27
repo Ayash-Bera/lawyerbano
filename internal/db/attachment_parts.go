@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
-	"github.com/Ayash-Bera/lawyerbano/internal/authorization"
 	"github.com/Ayash-Bera/lawyerbano/internal/coursework"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/jackc/pgx/v5"
@@ -86,12 +85,12 @@ func (s *AttachmentStore) uploadChange(ctx context.Context, session identity.Ses
 	if !canonicalID(id) || !canonicalID(key) {
 		return attachments.Upload{}, attachments.ErrValidation
 	}
-	proof, err := s.coursework.securityProof(ctx)
+	proof, err := s.uploadProof(ctx, id)
 	if err != nil {
 		return attachments.Upload{}, err
 	}
-	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (attachments.Upload, error) {
-		if err := s.coursework.securityAt(ctx, tx, proof); err != nil {
+	return withAttachmentAuthority(ctx, s.pool, &proof, true, func(ctx context.Context, tx pgx.Tx) (attachments.Upload, error) {
+		if err := s.coursework.securityAt(ctx, tx, proof.security); err != nil {
 			return attachments.Upload{}, err
 		}
 		u, err := readAttachmentUpload(ctx, tx, id, false)
@@ -101,10 +100,7 @@ func (s *AttachmentStore) uploadChange(ctx context.Context, session identity.Ses
 		if u.Binding.OwnerID != session.Account.ID {
 			return attachments.Upload{}, attachments.ErrNotFound
 		}
-		if _, err = s.coursework.staffAt(ctx, tx, session, u.Binding.BatchID, authorization.UploadMaterial, proof); err != nil {
-			return attachments.Upload{}, err
-		}
-		if _, err = readMaterial(ctx, tx, u.Binding.MaterialID, false); err != nil {
+		if err = s.uploadAuthorityAt(ctx, tx, session, u.Binding, proof, false); err != nil {
 			return attachments.Upload{}, err
 		}
 		u, err = readAttachmentUpload(ctx, tx, id, true)
@@ -119,7 +115,13 @@ func (s *AttachmentStore) uploadChange(ctx context.Context, session identity.Ses
 		if err != nil {
 			return attachments.Upload{}, err
 		}
+		if err = s.uploadAuthorityAt(ctx, tx, session, u.Binding, proof, !found || kind == "upload_parts"); err != nil {
+			return attachments.Upload{}, err
+		}
 		if err = apply(ctx, tx, u, hash, found); err != nil {
+			return attachments.Upload{}, err
+		}
+		if err = s.uploadAuthorityAt(ctx, tx, session, u.Binding, proof, !found || kind == "upload_parts"); err != nil {
 			return attachments.Upload{}, err
 		}
 		return readAttachmentUpload(ctx, tx, id, false)
@@ -136,5 +138,8 @@ func attachmentUploading(ctx context.Context, tx pgx.Tx, u attachments.Upload, r
 	return nil
 }
 func recordUploadOperation(ctx context.Context, tx pgx.Tx, session identity.Session, key, kind string, hash []byte, u attachments.Upload, status string) error {
+	if u.Binding.Purpose == attachments.Submission {
+		return recordSubmissionUploadOperation(ctx, tx, session, key, kind, hash, u, status)
+	}
 	return courseworkRecord(ctx, tx, session, kind, hash, coursework.Operation{ID: key, Status: status, BatchID: u.Binding.BatchID, MaterialID: u.Binding.MaterialID, UploadID: u.ID, Revision: u.Revision})
 }

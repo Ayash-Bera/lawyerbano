@@ -113,7 +113,7 @@ func readAttachmentUpload(ctx context.Context, tx pgx.Tx, id string, write bool)
 	if write {
 		suffix = " FOR UPDATE"
 	}
-	err := tx.QueryRow(ctx, `SELECT id,owner_id,batch_id,coalesce(material_id::text,''),coalesce(assignment_id::text,''),purpose,filename,expected_bytes,state,revision,expires_at,coalesce(multipart_id,'') FROM app.attachment_uploads WHERE id=$1`+suffix, id).Scan(&u.ID, &u.Binding.OwnerID, &u.Binding.BatchID, &u.Binding.MaterialID, &u.Binding.AssignmentID, &u.Binding.Purpose, &u.Filename, &u.ExpectedBytes, &u.State, &u.Revision, &u.ExpiresAt, &u.MultipartID)
+	err := tx.QueryRow(ctx, `SELECT id,owner_id,batch_id,coalesce(material_id::text,''),coalesce(assignment_id::text,''),purpose,coalesce(assignment_revision,0),filename,expected_bytes,state,revision,expires_at,coalesce(multipart_id,'') FROM app.attachment_uploads WHERE id=$1`+suffix, id).Scan(&u.ID, &u.Binding.OwnerID, &u.Binding.BatchID, &u.Binding.MaterialID, &u.Binding.AssignmentID, &u.Binding.Purpose, &u.Binding.AssignmentRevision, &u.Filename, &u.ExpectedBytes, &u.State, &u.Revision, &u.ExpiresAt, &u.MultipartID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, attachments.ErrNotFound
 	}
@@ -128,12 +128,12 @@ func (s *AttachmentStore) Upload(ctx context.Context, session identity.Session, 
 	if !canonicalID(id) {
 		return attachments.Upload{}, attachments.ErrValidation
 	}
-	proof, err := s.coursework.securityProof(ctx)
+	proof, err := s.uploadProof(ctx, id)
 	if err != nil {
 		return attachments.Upload{}, err
 	}
-	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (attachments.Upload, error) {
-		if err := s.coursework.securityAt(ctx, tx, proof); err != nil {
+	return withAttachmentAuthority(ctx, s.pool, &proof, false, func(ctx context.Context, tx pgx.Tx) (attachments.Upload, error) {
+		if err := s.coursework.securityAt(ctx, tx, proof.security); err != nil {
 			return attachments.Upload{}, err
 		}
 		u, err := readAttachmentUpload(ctx, tx, id, false)
@@ -143,7 +143,7 @@ func (s *AttachmentStore) Upload(ctx context.Context, session identity.Session, 
 		if u.Binding.OwnerID != session.Account.ID {
 			return attachments.Upload{}, attachments.ErrNotFound
 		}
-		if _, err = s.coursework.staffAt(ctx, tx, session, u.Binding.BatchID, authorization.UploadMaterial, proof); err != nil {
+		if err = s.uploadAuthorityAt(ctx, tx, session, u.Binding, proof, false); err != nil {
 			return attachments.Upload{}, err
 		}
 		u, err = readAttachmentUpload(ctx, tx, id, true)
@@ -164,7 +164,10 @@ func (s *AttachmentStore) Upload(ctx context.Context, session identity.Session, 
 		if errors.Is(err, pgx.ErrNoRows) {
 			return attachments.Upload{}, attachments.ErrUnavailable
 		}
-		return u, err
+		if err != nil {
+			return attachments.Upload{}, err
+		}
+		return u, s.uploadAuthorityAt(ctx, tx, session, u.Binding, proof, false)
 	})
 }
 

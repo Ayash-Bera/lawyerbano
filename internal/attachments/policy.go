@@ -42,11 +42,12 @@ const (
 )
 
 type Binding struct {
-	Purpose      Purpose `json:"purpose"`
-	OwnerID      string  `json:"owner_id"`
-	BatchID      string  `json:"batch_id"`
-	MaterialID   string  `json:"material_id,omitempty"`
-	AssignmentID string  `json:"assignment_id,omitempty"`
+	Purpose            Purpose `json:"purpose"`
+	OwnerID            string  `json:"owner_id"`
+	BatchID            string  `json:"batch_id"`
+	MaterialID         string  `json:"material_id,omitempty"`
+	AssignmentID       string  `json:"assignment_id,omitempty"`
+	AssignmentRevision uint64  `json:"assignment_revision,omitempty"`
 }
 
 type FrozenObject struct {
@@ -140,10 +141,10 @@ func (b Binding) Validate() error {
 	if !validID(b.OwnerID) || !validID(b.BatchID) {
 		return ErrValidation
 	}
-	if b.Purpose == Material && validID(b.MaterialID) && b.AssignmentID == "" {
+	if b.Purpose == Material && validID(b.MaterialID) && b.AssignmentID == "" && b.AssignmentRevision == 0 {
 		return nil
 	}
-	if b.Purpose == Submission && validID(b.AssignmentID) && b.MaterialID == "" {
+	if b.Purpose == Submission && validID(b.AssignmentID) && b.MaterialID == "" && b.AssignmentRevision > 0 && b.AssignmentRevision < 1<<63-1 {
 		return nil
 	}
 	return ErrValidation

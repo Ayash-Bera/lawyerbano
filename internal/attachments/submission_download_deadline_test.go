@@ -42,7 +42,7 @@ func submissionDeadlineFixture(t *testing.T, objects ObjectStore) (*Service, *do
 	r.hash = hash
 	r.source = DownloadSource{
 		Filename: "answer.txt", SubmissionID: id, SubmissionRevision: 1, AuthorityUntil: time.Now().Add(5 * time.Second),
-		Receipt: Receipt{ID: receipt, UploadID: receipt, Binding: Binding{Purpose: Submission, OwnerID: id, BatchID: id, AssignmentID: id},
+		Receipt: Receipt{ID: receipt, UploadID: receipt, Binding: Binding{Purpose: Submission, OwnerID: id, BatchID: id, AssignmentID: id, AssignmentRevision: 1},
 			ReceivedAt: time.Now().Add(-time.Minute), Object: FrozenObject{Key: "frozen/" + receipt + "/" + id, ETag: "original", Version: "v1", SHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", Bytes: 3}},
 	}
 	return s, r, token
