@@ -16,7 +16,14 @@ func TestDisposableCourseworkMigrationRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
-	for _, path := range []string{"migrations/000028_coursework_submissions.down.sql", "migrations/000027_coursework_attachments.down.sql", "migrations/000027_coursework_attachments.up.sql", "migrations/000028_coursework_submissions.up.sql"} {
+	for _, path := range []string{
+		"migrations/000048_submission_reader_contract.down.sql",
+		"migrations/000028_coursework_submissions.down.sql",
+		"migrations/000027_coursework_attachments.down.sql",
+		"migrations/000027_coursework_attachments.up.sql",
+		"migrations/000028_coursework_submissions.up.sql",
+		"migrations/000048_submission_reader_contract.up.sql",
+	} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
