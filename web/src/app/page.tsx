@@ -10,19 +10,21 @@ import { About } from "@/components/sections/About";
 import { FinalCta } from "@/components/sections/FinalCta";
 import { Footer } from "@/components/sections/Footer";
 import { siteConfig } from "@/site.config";
+import { platformUrl } from "@/lib/platform";
 import "@/styles/landing.css";
 
 export const dynamic = "force-dynamic";
+const platformOrigin = platformUrl();
 export const metadata: Metadata = {
-  metadataBase: new URL(siteConfig.platformOrigin),
+  metadataBase: new URL(platformOrigin),
   title: { absolute: "LawyerBano | Practical law courses for working lawyers" },
   description: siteConfig.description,
-  alternates: { canonical: siteConfig.platformOrigin },
+  alternates: { canonical: platformOrigin },
   icons: { icon: "/lawyerbano-logo.png" },
   openGraph: {
     title: "LawyerBano | The work behind the argument",
     description: siteConfig.description,
-    url: siteConfig.platformOrigin,
+    url: platformOrigin,
     type: "website",
     images: [{ url: "/landing-og", width: 1200, height: 630, alt: "LawyerBano: Law, taught by those who practise it. Lady Justice in gold side light." }],
   },
@@ -37,8 +39,8 @@ export default function Home() {
     </LandingMotion>
     <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({
       "@context": "https://schema.org", "@type": "EducationalOrganization",
-      name: siteConfig.name, url: siteConfig.platformOrigin, description: siteConfig.description,
-      logo: `${siteConfig.platformOrigin}/lawyerbano-logo.png`,
+      name: siteConfig.name, url: platformOrigin, description: siteConfig.description,
+      logo: `${platformOrigin}/lawyerbano-logo.png`,
     }).replace(/</g, "\\u003c") }} />
   </div>;
 }

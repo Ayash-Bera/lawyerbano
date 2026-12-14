@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { configuredApplicationOrigin } from "./application-origin";
 import { createDiscussionClient } from "./discussions-api";
 import { createAnnouncementClient } from "./announcements-api";
 import { createFollowupClient } from "./followup-api";
@@ -182,8 +183,11 @@ export class ApiError extends Error {
 }
 
 function configuredApiOrigin(): string | undefined {
-  const origin = process.env.NEXT_PUBLIC_API_BASE_URL;
-  return origin === "http://127.0.0.1:48187" ? origin : undefined;
+  try {
+    return configuredApplicationOrigin(process.env.NEXT_PUBLIC_API_BASE_URL);
+  } catch {
+    return undefined;
+  }
 }
 
 export function createApiClient(origin = configuredApiOrigin()) {

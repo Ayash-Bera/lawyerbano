@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Hero } from "@/components/sections/Hero";
 import { Courses } from "@/components/sections/Courses";
@@ -6,6 +6,9 @@ import { Pricing } from "@/components/sections/Pricing";
 import { About } from "@/components/sections/About";
 import { FinalCta } from "@/components/sections/FinalCta";
 import { Footer } from "@/components/sections/Footer";
+
+beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_APP_PROFILE", "local"); vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "http://127.0.0.1:3187"); });
+afterEach(() => vi.unstubAllEnvs());
 
 it("renders readable hero content and same-tab destinations before hydration", () => {
   const html = renderToStaticMarkup(<Hero />);

@@ -1,6 +1,5 @@
 export const siteConfig = {
   name: "LawyerBano",
-  platformOrigin: "http://127.0.0.1:3187",
   operator: "A unit of Docteem Infra LLP",
   description: "Practical legal learning for working advocates. Explore the skills behind drafting, disputes and everyday legal practice.",
   hero: {

@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { platformUrl, resolvePlatformUrl } from "./platform";
 import { createApiClient } from "./api";
 
+beforeEach(() => vi.stubEnv("NEXT_PUBLIC_APP_PROFILE", "local"));
 afterEach(() => vi.unstubAllEnvs());
 
 describe("platform destinations", () => {
@@ -23,27 +24,51 @@ describe("platform destinations", () => {
   it.each(["/courses\n/login", "/courses\t/login", "/courses name"])("rejects internal path whitespace %s", path => {
     expect(() => resolvePlatformUrl("http://127.0.0.1:3187", path)).toThrow();
   });
-  it("uses local configuration and a local default when unset", () => {
+  it("uses local configuration and refuses to invent a destination when unset", () => {
     vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "http://127.0.0.1:3187");
     for (const path of ["/login", "/courses", "/account", "/learn", "/teach", "/staff"]) {
       expect(platformUrl(path)).toBe("http://127.0.0.1:3187" + path);
     }
     vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "");
-    expect(platformUrl("/courses")).toBe("http://127.0.0.1:3187/courses");
+    expect(() => platformUrl("/courses")).toThrow("not configured");
     vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", undefined);
-    expect(platformUrl("/login")).toBe("http://127.0.0.1:3187/login");
+    expect(() => platformUrl("/login")).toThrow("not configured");
   });
-  it.each(["https://lawyerbano.com", "https://platform.example", " ", "http://127.1:3187", "http://127.0.0.1:3187/path", "http://127.0.0.1:3188", "http://localhost:3187", "https://127.0.0.1:3187"])("fails closed for non-local or invalid application configuration %s", origin => {
+  it.each(["https://lawyerbano.com", "https://platform.example", " ", "http://127.1:3187", "http://127.0.0.1:3187/path"])("fails closed for non-local or invalid application configuration %s", origin => {
     vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", origin);
     expect(() => platformUrl("/login")).toThrow();
   });
-  it.each([undefined, "", "https://lawyerbano.com", "https://api.example", "http://127.0.0.1:48188", "http://localhost:48187", "http://127.0.0.1:48187/path", "http://127.0.0.1:48187?x=1", "http://127.0.0.1:48187#x", "http://user@127.0.0.1:48187"])("refuses missing or unexpected default API origin %s without a request", async origin => {
+  it.each([undefined, "", "https://lawyerbano.com", "https://api.example", "http://127.1:48187", "http://127.0.0.1:48187/path", "http://127.0.0.1:48187?x=1", "http://127.0.0.1:48187#x", "http://user@127.0.0.1:48187"])("refuses missing or unexpected default API origin %s without a request", async origin => {
     vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", origin);
     const fetch = vi.spyOn(globalThis, "fetch");
     const client = createApiClient();
     expect(() => client.loginUrl()).toThrow("not_configured");
     await expect(client.courses()).rejects.toMatchObject({ code: "not_configured" });
     expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each(["http://127.0.0.1:3188", "http://localhost:3188", "http://[::1]:3188"])("uses validated configured loopback ports rather than a fixed application port %s", origin => {
+    vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", origin);
+    vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", origin);
+    expect(platformUrl("/courses")).toBe(origin + "/courses");
+    expect(new URL(createApiClient().loginUrl()).origin).toBe(origin);
+  });
+  it.each([undefined, "production"])("preserves configured HTTPS callers outside the local profile %s", profile => {
+    vi.stubEnv("NEXT_PUBLIC_APP_PROFILE", profile);
+    vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "https://platform.example");
+    vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "https://api.example");
+    expect(platformUrl("/courses")).toBe("https://platform.example/courses");
+    expect(new URL(createApiClient().loginUrl()).origin).toBe("https://api.example");
+    vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "http://127.0.0.1:3187");
+    vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "http://127.0.0.1:48187");
+    expect(() => platformUrl()).toThrow();
+    expect(() => createApiClient().loginUrl()).toThrow("not_configured");
+  });
+  it("refuses an unknown profile instead of selecting another mode", () => {
+    vi.stubEnv("NEXT_PUBLIC_APP_PROFILE", "locla");
+    vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "https://platform.example");
+    vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "https://api.example");
+    expect(() => platformUrl()).toThrow("Unknown application profile");
+    expect(() => createApiClient().loginUrl()).toThrow("not_configured");
   });
   it("uses the configured local API for real authentication and preserves safe return paths", () => {
     vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "http://127.0.0.1:48187");

@@ -85,3 +85,16 @@ The audit is a point-in-time dependency check, not a claim of complete security 
 Final operator/tax details, privacy and retention notices, grievance contact designation, recording notices and per-course refund policies require approval before publication. Current policy routes communicate this status and preserve the sixteen legacy footer destinations through redirects. No tax rate or registration identifier is inferred.
 
 Actual hosted sign-in, provider callbacks, cookie delivery, cross-tab provider rotation, account conflict handling and protected data operations still require a configured tenant and end-to-end verification. Recovery/email/DNS setup remains deferred. Checkout and live entry source wiring do not establish working merchant or meeting accounts. The backend discovery-planning flag adds no recording player or learning-content release. Callback receipt means the request was stored, not that a call was scheduled or a notification was delivered. Production delivery and the remaining reviewed launch gates are separate work.
+
+## Local application profile
+
+Set these nonsecret values in ignored `web/.env.local` before building and starting the local candidate:
+
+```dotenv
+NEXT_PUBLIC_APP_PROFILE=local
+NEXT_PUBLIC_PLATFORM_URL=http://127.0.0.1:3187
+NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:48187
+LIVE_SDK_NETWORK_ENABLED=false
+```
+
+The local profile accepts only explicit loopback origins (`127.0.0.1`, `localhost`, or `[::1]`). Missing or invalid origins never fall back to a public site. The platform origin controls landing links and metadata; the API origin controls the central client. Build and runtime must use the same values because public configuration is embedded during the build. Outside the local profile, configured origins require HTTPS. `production` is the optional explicit profile name; unknown profiles are rejected. No profile grants identity, provider access, or private-route authorization.
