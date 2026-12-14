@@ -52,12 +52,16 @@ describe("platform destinations", () => {
     expect(platformUrl("/courses")).toBe(origin + "/courses");
     expect(new URL(createApiClient().loginUrl()).origin).toBe(origin);
   });
-  it.each([undefined, "production"])("preserves configured HTTPS callers outside the local profile %s", profile => {
+  it.each([undefined, "production"])("preserves configured HTTPS callers outside the local profile %s", async profile => {
     vi.stubEnv("NEXT_PUBLIC_APP_PROFILE", profile);
     vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "https://platform.example");
     vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "https://api.example");
     expect(platformUrl("/courses")).toBe("https://platform.example/courses");
     expect(new URL(createApiClient().loginUrl()).origin).toBe("https://api.example");
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ request_id: "profile-control", error: { code: "unavailable", message: "Control response" } }), { status: 503 }));
+    await expect(createApiClient().courses()).rejects.toMatchObject({ code: "unavailable", status: 503 });
+    expect(new URL(String(fetch.mock.calls[0][0])).origin).toBe("https://api.example");
+    expect(fetch.mock.calls[0][1]?.credentials).toBe("include");
     vi.stubEnv("NEXT_PUBLIC_PLATFORM_URL", "http://127.0.0.1:3187");
     vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "http://127.0.0.1:48187");
     expect(() => platformUrl()).toThrow();
