@@ -24,7 +24,7 @@ type productBrowserAuth struct {
 	tokens   map[string]identity.Digest
 }
 
-const productBrowserOrigin = "http://127.0.0.1:3015"
+var productBrowserOrigin = defaultProductBrowserOrigin
 
 type productBrowserQuestionFault struct {
 	mu        sync.Mutex
@@ -254,23 +254,31 @@ func TestDisposableProductBrowserRuntime(t *testing.T) {
 	if os.Getenv("TEST_PRODUCT_BROWSER") != "1" {
 		t.Skip("opt-in local application browser fixture")
 	}
+	config, err := loadProductBrowserRuntimeConfig(os.LookupEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The shared fixture origin is fixed before setup; this opt-in test stays serial.
+	previousOrigin := productBrowserOrigin
+	productBrowserOrigin = config.origin
+	t.Cleanup(func() { productBrowserOrigin = previousOrigin })
 	fixture := newProductBrowserFixture(t)
 	sessions, account, roleTokens := fixture.sessions, fixture.account, fixture.tokens
 	handler := http.HandlerFunc(fixture.serve)
-	listener, err := net.Listen("tcp4", "127.0.0.1:18115")
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", config.port))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer listener.Close()
 	// Browser lifetime is separate from fixture setup and production request budgets.
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), config.lifetime)
 	defer cancel()
 	var stopOnce sync.Once
 	stop := make(chan struct{})
 	var publicationFault atomic.Bool
 	var faultCount atomic.Int32
 	var questionFault productBrowserQuestionFault
-	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
 	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if questionFault.control(w, r) {
@@ -335,22 +343,8 @@ func TestDisposableProductBrowserRuntime(t *testing.T) {
 			handler.ServeHTTP(w, r)
 		}
 	})
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
-	t.Log("local product browser runtime ready: http://127.0.0.1:18115, four-minute window, managed login unavailable")
-	select {
-	case <-ctx.Done():
-	case <-stop:
-	case err := <-done:
-		t.Fatal("browser runtime stopped early", err)
-	}
-	shutdown, finish := context.WithTimeout(context.Background(), 5*time.Second)
-	defer finish()
-	if err := server.Shutdown(shutdown); err != nil {
-		_ = server.Close()
-		t.Fatal(err)
-	}
-	if err := <-done; err != http.ErrServerClosed {
+	t.Logf("local product browser runtime ready: http://%s, frontend %s, window %s, post-login authorization fixtures only; managed login unavailable", listener.Addr(), config.origin, config.lifetime)
+	if err := runProductBrowserRuntime(ctx, server, listener, stop); err != nil {
 		t.Fatal(err)
 	}
 }
