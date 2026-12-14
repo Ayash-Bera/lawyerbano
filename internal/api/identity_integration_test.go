@@ -2,10 +2,6 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,9 +20,6 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/lestrrat-go/jwx/v2/jwa"
-	"github.com/lestrrat-go/jwx/v2/jwk"
-	"github.com/lestrrat-go/jwx/v2/jwt"
 )
 
 type diskTestJournal struct {
@@ -105,101 +97,13 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	}
 	defer pool.Close()
 	journal := &diskTestJournal{directory: t.TempDir()}
-	repository := db.NewIdentityStore(pool, journal)
-	private, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := jwk.FromRaw(private)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := key.Set(jwk.KeyIDKey, "http-fixture"); err != nil {
-		t.Fatal(err)
-	}
-	if err := key.Set(jwk.AlgorithmKey, jwa.RS256); err != nil {
-		t.Fatal(err)
-	}
-	public, err := jwk.PublicKeyOf(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys := jwk.NewSet()
-	if err := keys.AddKey(public); err != nil {
-		t.Fatal(err)
-	}
-	var nonce, challenge atomic.Value
-	var lookupDown atomic.Bool
-	var exchanges atomic.Int32
-	var providerServer *httptest.Server
-	token := func(audience, nonce string) string {
-		b := jwt.NewBuilder().Issuer(providerServer.URL+"/").Subject("auth0|http-learner").Audience([]string{audience}).IssuedAt(time.Now().Add(-time.Second)).Expiration(time.Now().Add(90*time.Second)).JwtID(uuid.NewString()).Claim("email", "http-learner@example.test").Claim("email_verified", true)
-		if nonce != "" {
-			b = b.Claim("nonce", nonce)
-		}
-		v, err := b.Build()
-		if err != nil {
-			t.Error(err)
-			return ""
-		}
-		signed, err := jwt.Sign(v, jwt.WithKey(jwa.RS256, key))
-		if err != nil {
-			t.Error(err)
-			return ""
-		}
-		return string(signed)
-	}
-	providerServer = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/.well-known/jwks.json":
-			json.NewEncoder(w).Encode(keys)
-		case "/oauth/token":
-			if err := r.ParseForm(); err != nil {
-				http.Error(w, "bad form", 400)
-				return
-			}
-			if r.Form.Get("grant_type") == "client_credentials" {
-				if r.Form.Get("audience") != "https://canonical.auth0.com/api/v2/" {
-					http.Error(w, "bad audience", 401)
-					return
-				}
-				json.NewEncoder(w).Encode(map[string]any{"access_token": "local-management", "token_type": "Bearer", "expires_in": 600})
-				return
-			}
-			exchanges.Add(1)
-			id := ""
-			refresh := "local-refresh"
-			if r.Form.Get("grant_type") == "authorization_code" {
-				hash := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
-				if r.Form.Get("code") != "local-code" || base64.RawURLEncoding.EncodeToString(hash[:]) != challenge.Load() {
-					http.Error(w, "bad code proof", 401)
-					return
-				}
-				id = token("local-client", nonce.Load().(string))
-			} else {
-				if r.Form.Get("grant_type") != "refresh_token" || r.Form.Get("refresh_token") != "local-refresh" {
-					http.Error(w, "bad refresh", 401)
-					return
-				}
-				refresh = "local-rotated-refresh"
-			}
-			json.NewEncoder(w).Encode(map[string]any{"access_token": token("local-api", ""), "refresh_token": refresh, "id_token": id, "token_type": "Bearer"})
-		case "/api/v2/users/auth0|http-learner":
-			if lookupDown.Load() {
-				http.Error(w, "lookup unavailable", 503)
-				return
-			}
-			if r.Header.Get("Authorization") != "Bearer local-management" {
-				http.Error(w, "bad management credential", 401)
-				return
-			}
-			json.NewEncoder(w).Encode(map[string]any{"user_id": "auth0|http-learner", "blocked": false})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer providerServer.Close()
+	probe := &localJournalProbe{diskTestJournal: journal}
+	repository := db.NewIdentityStore(pool, probe)
+	startupHistoryErr := repository.CheckHistory(ctx)
+	fixture := newManagedTLSFixture(t)
+	providerServer := fixture.server
+	nonce, challenge := fixture.nonce, fixture.challenge
+	lookupDown, exchanges := fixture.lookupDown, fixture.exchanges
 	provider, err := identity.NewAuth0(ctx, identity.ProviderConfig{Issuer: providerServer.URL + "/", ClientID: "local-client", ClientSecret: "local-secret", Audience: "local-api", RedirectURL: "http://127.0.0.1:8080/auth/callback", ManagementClientID: "management", ManagementClientSecret: "local-management-secret", ManagementAudience: "https://canonical.auth0.com/api/v2/"}, providerServer.Client())
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +136,7 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	}
 	start := request("GET", "/auth/login?return_to=/staff/students", "")
 	if start.Code != 303 {
-		t.Fatalf("login entry: %d %s", start.Code, start.Body.String())
+		t.Fatalf("login entry status=%d startup_history_ok=%t journal_verify_calls=%d journal_verify_failures=%d", start.Code, startupHistoryErr == nil, probe.verifications.Load(), probe.failures.Load())
 	}
 	location, err := url.Parse(start.Header().Get("Location"))
 	if err != nil {
