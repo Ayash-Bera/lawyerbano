@@ -42,3 +42,8 @@ next-env.d.ts
 /.superpowers/
 /AGENTS.md
 !.env.example
+
+# Licensed inputs obtained separately from Fontshare.
+/src/fonts/switzer-variable.woff2
+/src/fonts/switzer-variable-italic.woff2
+/src/fonts/switzer-social-500.ttf

@@ -10,6 +10,7 @@ import "@/styles/brand.css";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
 import { SessionProvider } from "@/components/session-provider";
+import { StandardChrome } from "@/components/standard-chrome";
 
 export const metadata: Metadata = {
   title: {
@@ -28,9 +29,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           Skip to content
         </a>
         <SessionProvider>
-          <SiteHeader />
+          <StandardChrome><SiteHeader /></StandardChrome>
           {children}
-          <SiteFooter />
+          <StandardChrome><SiteFooter /></StandardChrome>
         </SessionProvider>
       </body>
     </html>

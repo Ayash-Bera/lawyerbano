@@ -181,7 +181,12 @@ export class ApiError extends Error {
   }
 }
 
-export function createApiClient(origin = process.env.NEXT_PUBLIC_API_BASE_URL) {
+function configuredApiOrigin(): string | undefined {
+  const origin = process.env.NEXT_PUBLIC_API_BASE_URL;
+  return origin === "http://127.0.0.1:48187" ? origin : undefined;
+}
+
+export function createApiClient(origin = configuredApiOrigin()) {
   function endpoint(path: string) {
     if (!origin) throw new ApiError("not_configured");
     const base = new URL(origin);

@@ -5,6 +5,9 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  --color-landing-gold: var(--gold);
+  --color-landing-ivory: var(--ivory);
+  --font-landing: var(--font-landing-display);
   --font-heading: "Inter", Arial, sans-serif;
   --font-sans: "Inter", Arial, sans-serif;
   --font-display: "Playfair Display", Georgia, serif;

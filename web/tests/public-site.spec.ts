@@ -7,10 +7,10 @@ test("mobile navigation supports keyboard focus and closes on navigation", async
   await page.goto("/");
   await page.evaluate(() => document.fonts.ready);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Learn the law.",
+    "Law, taught by",
   );
   await expect(
-    page.getByText("Five years of recordings & materials", { exact: true }),
+    page.getByText("For the work beyond the textbook", { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByRole("status", { name: "Loading courses" }),
@@ -40,10 +40,11 @@ test("mobile navigation supports keyboard focus and closes on navigation", async
   await expect(menu).toBeFocused();
   await menu.click();
   await dialog.getByRole("link", { name: "Courses", exact: true }).click();
-  await expect(page).toHaveURL(/\/courses$/);
+  await expect(page).toHaveURL(/\/#courses$/);
   await expect(dialog).not.toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "The work behind the argument." })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "next chapter",
+    "those who practise it.",
   );
   expect(
     await page.evaluate(
