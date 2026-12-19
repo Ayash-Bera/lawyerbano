@@ -5,7 +5,7 @@
   "scripts": {
     "sdk:install": "npm ci --prefix live-sdk --ignore-scripts --no-audit --no-fund",
     "sdk:build": "npm run build --prefix live-sdk",
-    "prebuild": "node scripts/verify-build-inputs.mjs",
+    "prebuild": "node scripts/fetch-switzer.mjs && node scripts/verify-build-inputs.mjs",
     "predev": "npm run sdk:build",
     "dev": "next dev",
     "build": "next build",
