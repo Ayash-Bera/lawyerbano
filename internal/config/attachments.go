@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"path/filepath"
 	"regexp"
@@ -30,11 +31,18 @@ func parseAttachments(get func(string) string, payments Payments) (Attachments, 
 		any = any || values[key] != ""
 	}
 	approved := get("ATTACHMENTS_PROCESSING_RELEASE_APPROVED")
+	downloads := get("ATTACHMENTS_DOWNLOAD_RELEASE_APPROVED")
+	grantKey, filesOrigin := get("ATTACHMENTS_GRANT_KEY"), get("ATTACHMENTS_FILES_ORIGIN")
+	grantTTL, transferTimeout := get("ATTACHMENTS_GRANT_TTL"), get("ATTACHMENTS_TRANSFER_TIMEOUT")
+	downloadGroup := grantKey != "" || filesOrigin != "" || grantTTL != "" || transferTimeout != "" || downloads == "true"
 	invalid := errors.New("attachment processing requires complete private storage, separate staging credentials, bounded scanner and spool settings, current identity and financial dependencies")
 	if approved != "" && approved != "false" && approved != "true" {
 		return Attachments{}, invalid
 	}
-	if !any && approved != "true" {
+	if downloads != "" && downloads != "false" && downloads != "true" {
+		return Attachments{}, invalid
+	}
+	if !any && approved != "true" && !downloadGroup {
 		return c, nil
 	}
 	for _, value := range values {
@@ -85,5 +93,21 @@ func parseAttachments(get func(string) string, payments Payments) (Attachments, 
 		return Attachments{}, invalid
 	}
 	c.Configured, c.Enabled = true, approved == "true"
+	if downloadGroup {
+		c.Options.GrantKey, err = base64.StdEncoding.Strict().DecodeString(grantKey)
+		if err != nil || len(c.Options.GrantKey) != 32 || base64.StdEncoding.EncodeToString(c.Options.GrantKey) != grantKey {
+			return Attachments{}, invalid
+		}
+		c.Options.FilesOrigin = filesOrigin
+		c.Options.GrantTTL, err = time.ParseDuration(grantTTL)
+		if err != nil {
+			return Attachments{}, invalid
+		}
+		c.Options.TransferTimeout, err = time.ParseDuration(transferTimeout)
+		if err != nil || attachments.ValidateDownloadOptions(c.Options) != nil {
+			return Attachments{}, invalid
+		}
+		c.Options.DownloadsEnabled = downloads == "true"
+	}
 	return c, nil
 }

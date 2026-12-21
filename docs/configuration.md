@@ -88,6 +88,28 @@ Leave every attachment setting empty for disabled processing. Partial settings f
 | ATTACHMENTS_MAX_SIGNATURE_AGE | Explicit positive maximum signature age |
 | ATTACHMENTS_SCAN_FORMATS | text/plain; other uploaded formats remain held |
 
+Learner downloads use the existing material repository and frozen receipt store.
+The complete processing configuration above is required for its private object
+adapter and exact scan policy, even when processing approval remains false.
+Configure the following group together; unset values leave downloads disabled.
+
+| Variable | Meaning |
+| --- | --- |
+| ATTACHMENTS_DOWNLOAD_RELEASE_APPROVED | Default false; exact true permits authenticated download requests |
+| ATTACHMENTS_GRANT_KEY | Canonical standard base64 encoding of exactly 32 secret bytes |
+| ATTACHMENTS_FILES_ORIGIN | Exact HTTPS origin on a separate cookie-free file hostname |
+| ATTACHMENTS_GRANT_TTL | Explicit lifetime from 1s through 1min |
+| ATTACHMENTS_TRANSFER_TIMEOUT | Explicit transfer budget from 1ms through 30s |
+
+`POST /v1/files/{id}/download-grants` requires the current session, current
+purchase, published material revision and an immutable released scan attempt
+matching the configured policy and exact frozen object. Approval alone supplies
+none of that evidence. Redemption consumes the signed grant once and checks
+authorization again, including after object fetch. Expired, revoked, removed,
+foreign or unpublished material remains denied. The file host accepts no cookies
+or authorization headers; there is no unsigned public route. This does not change
+the Clamd adapter's held release status or approve an external scanner deployment.
+
 Initiation and scan work use the existing durable queue with exact operation, message and read-count bindings. Old readers exclude attachment work. Each processing attempt retains its configured bound within the existing20s handler limit; the overall deadline is fixed at first claim plus five original budgets. A read that crashes before claim does not create a processing lease. Technical scan failures preserve the original work, receipt and durable backoff. Exhausted scans can record and acknowledge a held terminal outcome on a later delivery without object I/O or renewed processing time. Unknown finalize outcomes remain retained. Acknowledgement requires the original durable effect and current queue lease after blocking effect checks and archive writes. Cleanup work is not enabled.
 
 ## Start locally
@@ -247,7 +269,7 @@ Capture confirmation samples PostgreSQL clock_timestamp after lock/authority wai
 
 The local HTTP integration uses actual managed-identity and payment SDKs against loopback HTTPS fixtures, the real router, disposable PostgreSQL and separate filesystem test journals. It exercises quote/order recovery, late captured-response timing, webhook HMAC/intake, event collisions and current session boundaries. Repository tests cover independently retained receipts, lock waits, distinct current accounts, immutable privileges and bounded scheduling. These do not establish real merchant credentials, capture configuration, hosted pagination/deduplication, tax treatment, R2 retention, Supavisor behaviour or device/browser checkout.
 
-Production checkout remains gated on those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval. Financial operations below retain separate release gates. Media and learning content delivery remain later work. No provider account or deployment was configured by this implementation.
+Production checkout remains gated on those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval. Financial operations below retain separate release gates. Media and learning content delivery require their own approval and retained evidence. No provider account or deployment was configured by this implementation.
 
 ## Live class configuration
 
@@ -286,6 +308,32 @@ before completion. Recovery holds do not spend queue attempts. Pending journal
 confirmation preserves the original operation; aged aborted plans and exhausted
 five-delivery schedules require later operator resolution and are not recreated.
 Discovery planning does not establish a downloaded, verified or playable recording.
+
+Recording playback has a separate all-or-nothing group. It requires the exact
+`STREAM_ACCOUNT_ID`, managed identity, purchase history and live webhook
+dependencies already described above. All values unset preserve held playback;
+partial or invalid values fail startup. Complete credentials remain inactive
+without explicit playback approval.
+
+| Variable | Meaning |
+| --- | --- |
+| MEDIA_PLAYBACK_RELEASE_APPROVED | Default false; exact true enables publication and playback paths |
+| STREAM_CUSTOMER_ORIGIN | Exact HTTPS customer origin ending in `.cloudflarestream.com` |
+| STREAM_SIGNING_KEY_ID | Exact provider-registered playback signing key identifier |
+| STREAM_SIGNING_PRIVATE_KEY | Canonical standard base64 encoding of one RSA private PEM key, 2048 through 4096 bits |
+| STREAM_READ_API_TOKEN | Private server credential for authenticated Stream asset reads |
+
+Staff publication requires the original verified source, retained decode proof,
+confirmed probe and a fresh private ready-asset observation. Its immutable live
+receipt binds the recording, part, generation, epoch and source evidence. Retries
+reuse the original observation and operation identity. Discovery-plan approval
+cannot publish a recording or create a playback URL. Learner metadata and
+`POST /v1/recordings/{id}/playback-tokens` use the current session and current
+batch purchase. Signing is followed by a second authorization read. Tokens expire
+within 15 minutes and within session and entitlement expiry. Hidden, removed,
+foreign or unverified recordings remain denied. No public unsigned player route
+is added. Provider key registration, private Stream policy, ingestion/decode
+execution and external content approval remain activation inputs.
 
 ## Financial operations and private artifacts
 

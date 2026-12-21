@@ -19,12 +19,18 @@ import (
 )
 
 type AttachmentStore struct {
-	pool       *pgxpool.Pool
-	coursework *CourseworkStore
+	pool           *pgxpool.Pool
+	coursework     *CourseworkStore
+	downloadPolicy attachments.ScanPolicy
 }
 
-func NewAttachmentStore(pool *pgxpool.Pool, coursework *CourseworkStore) *AttachmentStore {
-	return &AttachmentStore{pool: pool, coursework: coursework}
+func NewAttachmentStore(pool *pgxpool.Pool, coursework *CourseworkStore, policy ...attachments.ScanPolicy) *AttachmentStore {
+	s := &AttachmentStore{pool: pool, coursework: coursework}
+	if len(policy) == 1 {
+		s.downloadPolicy = policy[0]
+		s.downloadPolicy.Formats = slices.Clone(policy[0].Formats)
+	}
+	return s
 }
 func (s *AttachmentStore) CreateUpload(ctx context.Context, session identity.Session, material, key string, input attachments.UploadInput, limits attachments.UploadLimits) (attachments.Upload, error) {
 	if s == nil || s.pool == nil || s.coursework == nil {

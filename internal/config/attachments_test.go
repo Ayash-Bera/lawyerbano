@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/base64"
 	"maps"
 	"strings"
 	"testing"
@@ -67,5 +68,29 @@ func TestAttachmentConfigurationBudgetsAndSeparation(t *testing.T) {
 				t.Fatal("unsupported attachment setting accepted")
 			}
 		})
+	}
+	v["ATTACHMENTS_PROCESSING_RELEASE_APPROVED"] = "false"
+	v["ATTACHMENTS_DOWNLOAD_RELEASE_APPROVED"] = "true"
+	v["ATTACHMENTS_GRANT_KEY"] = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("k", 32)))
+	v["ATTACHMENTS_FILES_ORIGIN"] = "https://files.example.test"
+	v["ATTACHMENTS_GRANT_TTL"] = "1m"
+	v["ATTACHMENTS_TRANSFER_TIMEOUT"] = "20s"
+	c, err = parseAttachments(func(key string) string { return v[key] }, Payments{Configured: true})
+	if err != nil || !c.Options.DownloadsEnabled || c.Enabled {
+		t.Fatal("download release conflated with processing", err)
+	}
+	for _, key := range []string{"GRANT_KEY", "FILES_ORIGIN", "GRANT_TTL", "TRANSFER_TIMEOUT"} {
+		bad := maps.Clone(v)
+		bad["ATTACHMENTS_"+key] = ""
+		if _, err := parseAttachments(func(key string) string { return bad[key] }, Payments{Configured: true}); err == nil {
+			t.Fatal("partial download configuration accepted", key)
+		}
+	}
+	for key, value := range map[string]string{"GRANT_KEY": "private-marker", "FILES_ORIGIN": "http://files.example.test", "GRANT_TTL": "61s", "TRANSFER_TIMEOUT": "31s", "DOWNLOAD_RELEASE_APPROVED": "yes"} {
+		bad := maps.Clone(v)
+		bad["ATTACHMENTS_"+key] = value
+		if _, err := parseAttachments(func(key string) string { return bad[key] }, Payments{Configured: true}); err == nil || strings.Contains(err.Error(), "private-marker") {
+			t.Fatal("invalid download configuration accepted or disclosed", key)
+		}
 	}
 }

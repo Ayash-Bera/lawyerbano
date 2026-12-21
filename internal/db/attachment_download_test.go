@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
@@ -22,7 +23,8 @@ func newDownloadFixture(t *testing.T) (financeFixture, *db.AttachmentStore, stri
 	f.captured(t)
 	staff := f.actor(t, "super_admin")
 	course := db.NewCourseworkStore(f.pool, f.accounts, f.store)
-	store := db.NewAttachmentStore(f.pool, course)
+	policy := attachments.ScanPolicy{ConfigVersion: "download-fixture", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 24 * time.Hour, Formats: []string{"text/plain"}}
+	store := db.NewAttachmentStore(f.pool, course, policy)
 	material, err := course.CreateMaterial(f.ctx, staff, f.request.BatchID, uuid.NewString(), coursework.MaterialInput{Title: "Download fixture"})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +40,9 @@ func newDownloadFixture(t *testing.T) (financeFixture, *db.AttachmentStore, stri
 	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.attachment_work(id,upload_id,kind,phase,expected_revision,budget_ms) VALUES($1,$2,'attachment_scan','scan',1,20000)`, work, upload); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.attachment_scan_attempts(id,work_id,upload_id,lease_generation,receipt_id,sha256,byte_length,state,evidence,released_at) VALUES($1,$1,$2,1,$3,$4,22,'released','{"fixture":"grant_authorization_only"}',clock_timestamp()+interval '1 millisecond')`, work, upload, receipt, digest[:]); err != nil {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	evidence, _ := json.Marshal(attachments.ScanEvidence{SHA256: hex.EncodeToString(digest[:]), Bytes: 22, Malware: "clean", Coverage: "complete", Format: "text/plain", EngineVersion: "fixture-engine", SignatureVersion: "fixture-signatures", SignatureUpdatedAt: now.Add(-time.Hour), ConfigVersion: policy.ConfigVersion, ParserPolicyVersion: policy.ParserPolicyVersion, FinishedAt: now})
+	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.attachment_scan_attempts(id,work_id,upload_id,lease_generation,receipt_id,sha256,byte_length,state,evidence,finished_at,released_at) VALUES($1,$1,$2,1,$3,$4,22,'released',$5,$6,$6)`, work, upload, receipt, digest[:], string(evidence), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.attachment_scan_heads(receipt_id,scan_id,state) VALUES($1,$2,'released')`, receipt, work); err != nil {
@@ -56,6 +60,51 @@ func TestDisposableAttachmentDownloadGrant(t *testing.T) {
 	digest := sha256.Sum256([]byte("The deed is recorded.\n"))
 	operation := uuid.NewString()
 	token := sha256.Sum256([]byte("local-opaque-grant"))
+	for _, policy := range []attachments.ScanPolicy{
+		{},
+		{ConfigVersion: "different-scanner", ParserPolicyVersion: "text-prose-v3", MaxSignatureAge: 24 * time.Hour, Formats: []string{"text/plain"}},
+		{ConfigVersion: "download-fixture", ParserPolicyVersion: "untrusted-parser", MaxSignatureAge: 24 * time.Hour, Formats: []string{"text/plain"}},
+	} {
+		untrusted := db.NewAttachmentStore(f.pool, db.NewCourseworkStore(f.pool, f.accounts, f.store), policy)
+		if _, err := untrusted.IssueDownload(f.ctx, f.session, receipt, operation, revision, token, time.Minute); err == nil {
+			t.Fatal("released row without trusted scan policy issued a grant")
+		}
+	}
+	var originalScan string
+	var originalEvidence []byte
+	if err := f.owner.QueryRow(f.ctx, `SELECT h.scan_id,a.evidence FROM app.attachment_scan_heads h JOIN app.attachment_scan_attempts a ON a.id=h.scan_id WHERE h.receipt_id=$1`, receipt).Scan(&originalScan, &originalEvidence); err != nil {
+		t.Fatal(err)
+	}
+	for n, mutate := range []func(*attachments.ScanEvidence){
+		func(v *attachments.ScanEvidence) { *v = attachments.ScanEvidence{} },
+		func(v *attachments.ScanEvidence) { v.SHA256 = hex.EncodeToString(make([]byte, 32)) },
+		func(v *attachments.ScanEvidence) { v.Malware = "infected" },
+		func(v *attachments.ScanEvidence) { v.FinishedAt = time.Now().Add(time.Hour) },
+	} {
+		var evidence attachments.ScanEvidence
+		if err := json.Unmarshal(originalEvidence, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		mutate(&evidence)
+		raw, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changedScan := uuid.NewString()
+		if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.attachment_scan_attempts(id,work_id,upload_id,lease_generation,receipt_id,sha256,byte_length,state,evidence,finished_at,released_at)
+ SELECT $1,work_id,upload_id,$2,receipt_id,sha256,byte_length,state,$3,finished_at,released_at FROM app.attachment_scan_attempts WHERE id=$4`, changedScan, n+2, string(raw), originalScan); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.owner.Exec(f.ctx, "UPDATE app.attachment_scan_heads SET scan_id=$2 WHERE receipt_id=$1", receipt, changedScan); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = store.IssueDownload(f.ctx, f.session, receipt, operation, revision, token, time.Minute); !errors.Is(err, attachments.ErrIntegrity) {
+			t.Fatal("missing or altered scan proof accepted", n, err)
+		}
+	}
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.attachment_scan_heads SET scan_id=$2 WHERE receipt_id=$1", receipt, originalScan); err != nil {
+		t.Fatal(err)
+	}
 	grant, err := store.IssueDownload(f.ctx, f.session, receipt, operation, revision, token, time.Minute)
 	if err != nil || grant.ReceiptID != receipt || grant.ExpiresAt.IsZero() || grant.URL != "" {
 		t.Fatal("current entitled issue", grant, err)

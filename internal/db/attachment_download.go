@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -211,6 +212,20 @@ func (s *AttachmentStore) downloadAt(ctx context.Context, tx pgx.Tx, session ide
 	}
 	if err = r.ValidateFor(r.Binding); err != nil {
 		return source, err
+	}
+	var raw []byte
+	var released, finished time.Time
+	if err = tx.QueryRow(ctx, `SELECT a.evidence,a.released_at,a.finished_at FROM app.attachment_scan_heads h
+ JOIN app.attachment_scan_attempts a ON a.id=h.scan_id AND a.receipt_id=h.receipt_id
+ WHERE h.receipt_id=$1 AND h.state='released' AND a.state='released' AND a.upload_id=$2
+ AND a.sha256=decode($3,'hex') AND a.byte_length=$4 AND a.released_at<=clock_timestamp()
+ FOR SHARE OF h`, r.ID, r.UploadID, r.Object.SHA256, r.Object.Bytes).Scan(&raw, &released, &finished); err != nil {
+		return source, attachments.ErrIntegrity
+	}
+	var evidence attachments.ScanEvidence
+	if len(raw) > 64<<10 || json.Unmarshal(raw, &evidence) != nil || released.Before(finished) ||
+		attachments.EvaluateScan(r.Object, evidence, s.downloadPolicy, released) != attachments.Released {
+		return source, attachments.ErrIntegrity
 	}
 	return source, nil
 }

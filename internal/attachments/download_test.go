@@ -114,6 +114,12 @@ func TestDownloadServiceReadinessAndOwnedStream(t *testing.T) {
 	if _, err = service.IssueDownload(context.Background(), session, receipt, operation, 2); !errors.Is(err, ErrUnavailable) || r.issues != 0 {
 		t.Fatal("unready service issued grant", err)
 	}
+	options.DownloadsEnabled, options.ProcessingDisabled = true, true
+	service, err = NewService(r, objects, unavailableScanner{}, options)
+	if err != nil || !service.DownloadAvailable() || service.Available() || service.ReleaseReady() {
+		t.Fatal("download release changed processing readiness", err)
+	}
+	options.DownloadsEnabled, options.ProcessingDisabled = false, false
 	service, err = NewService(r, objects, downloadScannerFixture{}, options)
 	if err != nil {
 		t.Fatal(err)

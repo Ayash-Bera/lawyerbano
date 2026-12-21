@@ -192,6 +192,9 @@ func (s *MediaStore) mediaPlanProbe(ctx context.Context, originTaskID, assetTask
 	}
 	task := mediaKey("probe", assetTaskID, preparationID)
 	return s.mediaCommitDerived(ctx, assetTaskID, task, func(ctx context.Context, tx pgx.Tx, parent mediaState, at time.Time) (mediaRequest, error) {
+		if err := mediaRequireDelivery(ctx, tx, parent.Work); err != nil {
+			return mediaRequest{}, err
+		}
 		return mediaProbeRequest(ctx, tx, parent, originTaskID, task, preparationID, at)
 	})
 }
@@ -516,6 +519,10 @@ func mediaResultAt(ctx context.Context, tx pgx.Tx, r mediaRequest, claim *mediaC
 }
 
 func (s *MediaStore) mediaStateAt(ctx context.Context, tx pgx.Tx, id, own string, learning learningProof, extraTasks ...string) (mediaState, error) {
+	return s.mediaStateReadAt(ctx, tx, id, own, learning, false, extraTasks...)
+}
+
+func (s *MediaStore) mediaStateReadAt(ctx context.Context, tx pgx.Tx, id, own string, learning learningProof, confirmedRead bool, extraTasks ...string) (mediaState, error) {
 	chain, err := mediaChainAt(ctx, tx, id)
 	if err != nil {
 		return mediaState{}, err
@@ -606,8 +613,14 @@ func (s *MediaStore) mediaStateAt(ctx context.Context, tx pgx.Tx, id, own string
 		state := mediaState{Request: r, Work: r.Work, Claim: claim, Result: result, Origin: origin}
 		if r.Work.Probe != nil {
 			state.Work.CheckedAt = now
-			if err := mediaRequireDelivery(ctx, tx, r.Work); err != nil {
-				return mediaState{}, err
+			if confirmedRead {
+				if result == nil || result.Probe == nil || result.Outcome != media.OutcomeObserved {
+					return mediaState{}, media.ErrNotReady
+				}
+			} else {
+				if err := mediaRequireDelivery(ctx, tx, r.Work); err != nil {
+					return mediaState{}, err
+				}
 			}
 			if len(r.ResultBody) > 0 {
 				resolved, e := s.mediaProbeResolvedAt(ctx, tx, state, own)
@@ -1553,9 +1566,6 @@ func mediaProbeRequest(ctx context.Context, tx pgx.Tx, parent mediaState, origin
 	p, err := mediaProbeParentAt(ctx, tx, parent)
 	if err != nil || origin != p.OriginTaskID || parent.Result == nil || at.Before(parent.Result.ObservedAt) || task != mediaKey("probe", parent.Work.TaskID, preparationID) {
 		return mediaRequest{}, media.ErrRecovery
-	}
-	if err = mediaRequireDelivery(ctx, tx, parent.Work); err != nil {
-		return mediaRequest{}, err
 	}
 	record, receipt, _, err := mediaProbePreparationAt(ctx, tx, parent, preparationID, "")
 	if err != nil || receipt.ConfirmedAt.IsZero() || at.Before(receipt.ConfirmedAt) {

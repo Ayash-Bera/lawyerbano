@@ -89,12 +89,14 @@ func validateDownloadOptions(o Options) error {
 	return nil
 }
 func (s *Service) DownloadAvailable() bool {
-	if !s.ReleaseReady() || len(s.options.GrantKey) != 32 || validateDownloadOptions(s.options) != nil {
+	if !s.ready() || (!s.options.DownloadsEnabled && !s.ReleaseReady()) || len(s.options.GrantKey) != 32 || validateDownloadOptions(s.options) != nil {
 		return false
 	}
 	repository, ok := s.repository.(DownloadRepository)
 	return ok && !absent(repository)
 }
+
+func ValidateDownloadOptions(o Options) error { return validateDownloadOptions(o) }
 func (s *Service) IssueDownload(ctx context.Context, session identity.Session, receipt, operation string, revision uint64) (DownloadGrant, error) {
 	if !s.DownloadAvailable() {
 		return DownloadGrant{}, ErrUnavailable

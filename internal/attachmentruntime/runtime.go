@@ -14,7 +14,7 @@ import (
 )
 
 func New(repository attachments.Repository, c config.Attachments) (*attachments.Service, error) {
-	if !c.Enabled {
+	if !c.Enabled && !c.Options.DownloadsEnabled {
 		return nil, nil
 	}
 	if !c.Configured {
@@ -34,6 +34,7 @@ func New(repository attachments.Repository, c config.Attachments) (*attachments.
 	if err != nil {
 		return nil, fmt.Errorf("initialize attachment scanner: %w", err)
 	}
+	c.Options.ProcessingDisabled = !c.Enabled
 	service, err := attachments.NewService(repository, objects, scanner, c.Options)
 	if err != nil {
 		return nil, fmt.Errorf("initialize attachment processing: %w", err)

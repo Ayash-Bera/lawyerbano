@@ -31,6 +31,8 @@ type Repository interface {
 	FinishWork(context.Context, Work) error
 }
 type Options struct {
+	DownloadsEnabled                                                      bool
+	ProcessingDisabled                                                    bool
 	GrantKey                                                              []byte
 	TempDir, FilesOrigin                                                  string
 	UploadTTL, GrantTTL, TransferTimeout, WorkTimeout, LeaseRenewInterval time.Duration
@@ -75,6 +77,9 @@ func absent(value any) bool {
 	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 func (s *Service) Available() bool {
+	return s.ready() && !s.options.ProcessingDisabled
+}
+func (s *Service) ready() bool {
 	return s != nil && !absent(s.repository) && !absent(s.objects) && !absent(s.scanner) && s.slots != nil
 }
 func (s *Service) ReleaseReady() bool {
