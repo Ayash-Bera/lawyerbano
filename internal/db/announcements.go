@@ -190,5 +190,19 @@ func announcementAt(ctx context.Context, tx pgx.Tx, id string, revision uint64) 
 		return a, err
 	}
 	a.Publication = &proof.Publication
+	if a.Publication.DeliveryStatus == "pending_delivery" {
+		var count int
+		var sent bool
+		if err = tx.QueryRow(ctx, `SELECT count(*),coalesce(bool_and(delivery_status='sent'),false)
+ FROM app.announcement_outbox WHERE event_id=$1`, event).Scan(&count, &sent); err != nil {
+			return a, err
+		}
+		if count != a.Publication.RecipientCount {
+			return a, identity.ErrRecoveryUnavailable
+		}
+		if sent {
+			a.Publication.DeliveryStatus = "sent"
+		}
+	}
 	return a, nil
 }

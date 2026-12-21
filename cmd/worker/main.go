@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/announcements"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
@@ -107,9 +108,17 @@ func run() error {
 	}
 	var coursework *db.CourseworkStore
 	var notifications *db.NotificationStore
+	var announcementDelivery *announcements.Worker
 	if accounts != nil && financial != nil {
 		coursework = db.NewCourseworkStore(pool, accounts, financial)
 		notifications = db.NewNotificationStore(pool, accounts, financial)
+	}
+	if cfg.Announcements.Enabled {
+		sender, err := announcements.NewProvider(cfg.Announcements.Provider, nil)
+		if err != nil {
+			return err
+		}
+		announcementDelivery = &announcements.Worker{Repository: db.NewAnnouncementStore(pool, accounts, financial), Sender: sender}
 	}
 	attachmentService, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
 	if err != nil {
@@ -175,6 +184,9 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if err := announcementDelivery.Cycle(ctx); err != nil && ctx.Err() == nil {
+					log.Warn("announcement delivery deferred", "error_class", "announcement_delivery")
+				}
 				if certificateRuntime != nil && certificateRuntime.ActivationError() == nil {
 					if err := certificateRuntime.Reconcile(ctx); err != nil && ctx.Err() == nil {
 						log.Warn("certificate receipts remain pending", "error_class", "certificate_recovery_unavailable")

@@ -3,20 +3,22 @@ package db_test
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
-	"github.com/Ayash-Bera/lawyerbano/internal/db"
-	"github.com/Ayash-Bera/lawyerbano/internal/identity"
-	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
+	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
+	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/live"
+	"github.com/Ayash-Bera/lawyerbano/internal/models"
+	"github.com/Ayash-Bera/lawyerbano/internal/scheduling"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestDisposableFinanceSchema(t *testing.T) {
@@ -68,7 +70,7 @@ func (f financeFixture) order(t *testing.T) checkout.StoredOrder {
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 		t.Fatal(err)
 	}
-	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func TestDisposableConsumedQuoteNeedsFreshReview(t *testing.T) {
 	if err = f.store.CheckHistory(f.ctx); err != nil {
 		t.Fatal("conflict held history", err)
 	}
-	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,7 @@ func TestDisposableQuotedScheduleTextChange(t *testing.T) {
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 		t.Fatal(err)
 	}
-	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,14 +134,17 @@ func TestDisposableQuotedScheduleTextChange(t *testing.T) {
 }
 
 type financeFixture struct {
-	ctx      context.Context
-	pool     *pgxpool.Pool
-	owner    *pgx.Conn
-	accounts *db.IdentityStore
-	session  identity.Session
-	request  checkout.QuoteRequest
-	journal  *testEvidence
-	store    *db.PaymentStore
+	ctx         context.Context
+	pool        *pgxpool.Pool
+	owner       *pgx.Conn
+	accounts    *db.IdentityStore
+	session     identity.Session
+	request     checkout.QuoteRequest
+	journal     *testEvidence
+	store       *db.PaymentStore
+	quotes      checkout.Repository
+	live        *db.LiveStore
+	liveJournal *testEvidence
 }
 
 func newFinanceFixture(t *testing.T) financeFixture {
@@ -166,16 +171,31 @@ func newFinanceFixture(t *testing.T) financeFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		cancel()
 		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, e := owner.Exec(c, "TRUNCATE app.courses,app.accounts,app.identity_security,app.security_operations,app.financial_operations,app.payment_events,pgmq.q_lawyerbano_jobs,pgmq.a_lawyerbano_jobs CASCADE; UPDATE app.recovery_barrier SET held=true,epoch=1; UPDATE app.financial_guard SET revision=1")
+		_, e := owner.Exec(c, "TRUNCATE app.courses,app.accounts,app.identity_security,app.security_operations,app.financial_operations,app.live_operations,app.payment_events,pgmq.q_lawyerbano_jobs,pgmq.a_lawyerbano_jobs CASCADE; UPDATE app.recovery_barrier SET held=true,epoch=1; UPDATE app.financial_guard SET revision=1; UPDATE app.live_guard SET revision=1")
 		if e != nil {
 			t.Error(e)
 		}
-		owner.Close(c)
+		if err := owner.Close(c); err != nil {
+			t.Error(err)
+		}
 	})
 	securityJournal := &testEvidence{records: map[string]string{}}
 	accounts := db.NewIdentityStore(pool, securityJournal)
+	var fixtureHeld bool
+	if err := owner.QueryRow(ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&fixtureHeld); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, "UPDATE app.recovery_barrier SET held=false WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := owner.Exec(ctx, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", fixtureHeld); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	now := time.Now().UTC()
 	key := identity.Key{Issuer: "https://finance.auth0.com/", Subject: "auth0|" + uuid.NewString()}
 	sec, err := accounts.EnsureSecurity(ctx, key, now, identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
@@ -184,37 +204,177 @@ func newFinanceFixture(t *testing.T) financeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := accounts.CreateSession(ctx, identity.LoginSession{Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Local payment test"}, SecurityRevision: sec.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("test-only"), CSRFToken: "test", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
+	session, err := accounts.CreateSession(ctx, identity.LoginSession{AccessIssuedAt: now, Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Local payment test"}, SecurityRevision: sec.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("test-only"), CSRFToken: "test", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, e := owner.Exec(ctx, sql, args...); e != nil {
-			t.Fatal(e)
-		}
+	if _, err := owner.Exec(ctx, "UPDATE app.accounts SET name='Local payment test',phone='+919876543210' WHERE id=$1", session.Account.ID); err != nil {
+		t.Fatal(err)
 	}
-	exec("UPDATE app.accounts SET name='Local payment test',phone='+919876543210' WHERE id=$1", session.Account.ID)
-	course, batch, price, policy, instructor, assignment := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	for _, id := range []string{price, policy, assignment} {
-		intent, result := []byte(`{"epoch":1}`), []byte(`{}`)
-		exec("INSERT INTO app.security_operations(id,kind,request_hash,intent_body,result_body,state) VALUES($1,'local_test',$2,$3,$4,'confirmed')", id, make([]byte, 32), intent, result)
-		receipt, _ := json.Marshal(map[string]any{"epoch": int64(1), "intent_sha256": fmt.Sprintf("%x", sha256.Sum256(intent)), "result": json.RawMessage(result)})
-		for _, e := range []recovery.Evidence{{OperationID: id, Kind: "local_test", Stage: "intent", Body: intent}, {OperationID: id, Kind: "local_test", Stage: "applied", Body: receipt}} {
-			if err := securityJournal.Record(ctx, e); err != nil {
+	journal := &testEvidence{records: map[string]string{}}
+	f := financeFixture{ctx: ctx, pool: pool, owner: owner, accounts: accounts, session: session, journal: journal,
+		store: db.NewPaymentStore(pool, accounts, journal, db.PaymentOptions{MerchantContext: "acc_test:test", KeyID: "rzp_test_local", MaximumPaise: 1000000})}
+	f.liveJournal = &testEvidence{records: map[string]string{}}
+	f.live = db.NewLiveStore(pool, accounts, f.store, f.liveJournal, db.LiveOptions{ProviderAccountID: "finance-local"})
+	f.quotes, err = db.NewDefaultQuoteRepository(f.store, f.live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.request = f.offerBatch(t, "", time.Time{})
+	return f
+}
+
+func TestDisposableFinanceFixtureCleanup(t *testing.T) {
+	var f financeFixture
+	joined := make(chan struct{})
+	if !t.Run("leased_connection", func(t *testing.T) {
+		f = newFinanceFixture(t)
+		conn, err := f.pool.Acquire(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			<-f.ctx.Done()
+			conn.Release()
+			close(joined)
+		}()
+	}) {
+		return
+	}
+	if f.ctx == nil {
+		t.Skip("disposable database variables are not set")
+	}
+	select {
+	case <-joined:
+	case <-time.After(time.Second):
+		t.Fatal("fixture worker did not settle")
+	}
+	if !errors.Is(f.ctx.Err(), context.Canceled) || !f.owner.IsClosed() || f.pool.Stat().TotalConns() != 0 {
+		t.Fatal("fixture cleanup left live resources")
+	}
+}
+
+func (f financeFixture) offerBatch(t *testing.T, course string, start time.Time) checkout.QuoteRequest {
+	t.Helper()
+	var held bool
+	if err := f.owner.QueryRow(f.ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", held); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	staff, instructor := f.actor(t, "super_admin"), f.actor(t, "instructor")
+	change := func(c catalog.Change) string {
+		t.Helper()
+		c.OperationID, c.Reason = uuid.NewString(), "Local finance offer fixture"
+		if c.CourseID != "" {
+			course, err := f.accounts.CatalogueCourse(f.ctx, staff, c.CourseID, false)
+			if err != nil {
 				t.Fatal(err)
 			}
+			c.ExpectedRevision = course.Revision
+		}
+		if c.BatchID != "" {
+			batch, err := f.accounts.CatalogueBatch(f.ctx, staff, c.BatchID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.ExpectedRevision = batch.Revision
+		}
+		op, err := f.accounts.CatalogueChange(f.ctx, staff, c)
+		if err != nil {
+			t.Fatalf("offer %s: %v", c.Kind, err)
+		}
+		return op.ResourceID
+	}
+	// Assignment receipts must match PostgreSQL's stored timestamp precision.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if start.IsZero() {
+		start = now.Truncate(time.Minute).Add(24 * time.Hour)
+	}
+	if course == "" {
+		course = change(catalog.Change{Kind: "course_create", Course: catalog.StaffCourse{Slug: "payment-" + uuid.NewString(), Title: "Local payment course", Summary: "Summary", Description: "Description", ContentApprovalRef: "test-only"}})
+	}
+	b := catalog.StaffBatch{Title: "Local batch", StartsAt: start, SalesOpenAt: now.Add(-time.Hour), SalesCloseAt: now.Add(time.Hour), ScheduleDisclosure: "Local test schedule", ScheduleApprovalRef: "test-only"}
+	batch := change(catalog.Change{Kind: "batch_create", CourseID: course, Batch: b})
+	price := change(catalog.Change{Kind: "price_create", CourseID: course, BatchID: batch, Price: catalog.PriceVersion{TotalPaise: 11800, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "test-only"}})
+	policy := change(catalog.Change{Kind: "policy_create", CourseID: course, Policy: catalog.PolicyVersion{Terms: "Test-only refund terms", ApprovalRef: "test-only"}})
+	end := start.Add(24 * time.Hour)
+	change(catalog.Change{Kind: "assignment_create", CourseID: course, Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: course}, StartsAt: now.Add(-time.Hour), ExpiresAt: &end}})
+	b.PriceVersionID, b.PolicyVersionID = &price, &policy
+	change(catalog.Change{Kind: "batch_edit", CourseID: course, BatchID: batch, Batch: b})
+	change(catalog.Change{Kind: "course_publication", CourseID: course, Published: true})
+	change(catalog.Change{Kind: "batch_publication", CourseID: course, BatchID: batch, Published: true})
+	s := f.live
+	host := func(actor identity.Session) string {
+		t.Helper()
+		id, request, user := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		if _, err := s.ChangeHost(f.ctx, staff, request, id, scheduling.HostChange{AccountID: actor.Account.ID, ProviderUserID: user, Label: "Local host", Enabled: true, Reason: "Local finance offer"}); err != nil {
+			t.Fatal("offer host mapping", err)
+		}
+		yes, capacity := true, 100
+		if err := s.RecordHostFacts(f.ctx, request, live.HostFacts{UserID: user, AccountID: "finance-local", Email: user + "@example.test", Active: true, Licensed: true, Capacity: &capacity, CloudRecording: &yes, AutomaticCloudRecording: &yes, ParticipantNotice: &yes, HostConfirmation: &yes, VoiceNotice: &yes, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal("offer host facts", err)
+		}
+		if _, err := s.SetHostReadiness(f.ctx, staff, uuid.NewString(), id, scheduling.HostReadiness{ExpectedRevision: 1, PurchasedCapacity: 80, StorageAvailable: true, ObservedAt: time.Now().UTC(), ApprovalReference: "test-only", Reason: "Local finance offer"}); err != nil {
+			t.Fatal("offer host readiness", err)
+		}
+		return id
+	}
+	ownerHost := host(staff)
+	host(instructor)
+	class := uuid.NewString()
+	if _, err := s.ScheduleChange(f.ctx, staff, scheduling.Change{OperationID: class, Kind: "create", BatchID: batch, Reason: "Local finance offer", Proposal: scheduling.Proposal{Title: "Local class", StartsAt: start, EndsAt: start.Add(time.Hour), HostAccountID: ownerHost, InstructorID: instructor.Account.ID}}); err != nil {
+		t.Fatal("offer schedule", err)
+	}
+	w, won, err := s.ClaimScheduleDispatch(f.ctx, class)
+	if err != nil || !won {
+		t.Fatal("offer schedule dispatch", won, err)
+	}
+	no, approval, cloud := false, 1, "cloud"
+	observed := time.Now().UTC()
+	if err := s.RecordScheduleResult(f.ctx, class, scheduling.Result{Outcome: "scheduled", ObservedAt: observed, Meeting: live.MeetingSnapshot{ID: "123456789", OwnerID: w.ProviderOwnerID, Topic: w.Proposal.Title, Correlation: w.CorrelationID, Status: "waiting", Timezone: "UTC", Type: 2, StartsAt: start, DurationMinutes: 60, ObservedAt: observed, Settings: live.MeetingSettings{UsePMI: &no, JoinBeforeHost: &no, ApprovalType: &approval, AutoRecording: &cloud, AlternativeHosts: []string{w.ProviderInstructorEmail}, RegistrantNotifications: &no, RegistrantConfirmation: &no, AlternativeHostNotifications: &no}}}); err != nil {
+		t.Fatal("offer schedule result", err)
+	}
+	return checkout.QuoteRequest{BatchID: batch, PriceVersionID: price, PolicyVersionID: policy}
+}
+
+func TestDisposableFinanceAdditionalOffers(t *testing.T) {
+	f := newFinanceFixture(t)
+	original := f.request
+	var course string
+	if err := f.owner.QueryRow(f.ctx, "SELECT course_id FROM app.batches WHERE id=$1", original.BatchID).Scan(&course); err != nil {
+		t.Fatal(err)
+	}
+	sameCourse := f.offerBatch(t, course, time.Time{})
+	foreignCourse := f.offerBatch(t, "", time.Time{})
+	var held bool
+	if err := f.owner.QueryRow(f.ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&held); err != nil || !held {
+		t.Fatal("additional offer changed recovery hold", held, err)
+	}
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []checkout.QuoteRequest{original, sameCourse, foreignCourse} {
+		f.request = request
+		f.tax(t)
+		q, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), request)
+		if err != nil || q.BatchID != request.BatchID {
+			t.Fatal("shared offer history", q.BatchID, err)
+		}
+		var got string
+		if err := f.owner.QueryRow(f.ctx, "SELECT course_id FROM app.batches WHERE id=$1", request.BatchID).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (got == course) != (request != foreignCourse) {
+			t.Fatal("offer course binding", got)
 		}
 	}
-	exec("INSERT INTO app.courses(id,slug,title,summary,description,published,content_approval_ref) VALUES($1,$2,'Local payment course','Summary','Description',true,'test-only')", course, "payment-"+course)
-	exec("INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,published,schedule_disclosure,schedule_approval_ref) VALUES($1,$2,'Local batch',$3,$4,$5,true,'Local test schedule','test-only')", batch, course, now.Add(24*time.Hour), now.Add(-time.Hour), now.Add(time.Hour))
-	exec("INSERT INTO app.catalog_price_versions(id,batch_id,total_paise,currency,tax_inclusive,tax_approval_ref) VALUES($1,$2,11800,'INR',true,'test-only')", price, batch)
-	exec("INSERT INTO app.catalog_policy_versions(id,course_id,terms,approval_ref) VALUES($1,$2,'Test-only refund terms','test-only')", policy, course)
-	exec("UPDATE app.batches SET price_version_id=$2,policy_version_id=$3 WHERE id=$1", batch, price, policy)
-	exec("INSERT INTO app.accounts(id,provider_subject,role,name) VALUES($1,$2,'instructor','Local instructor')", instructor, "test|"+instructor)
-	exec("INSERT INTO app.instructor_assignments(id,course_id,batch_id,account_id,grantor_id,starts_at,operation_id) VALUES($1,$2,$3,$4,$5,$6,$1)", assignment, course, batch, instructor, session.Account.ID, now)
-	journal := &testEvidence{records: map[string]string{}}
-	return financeFixture{ctx, pool, owner, accounts, session, checkout.QuoteRequest{BatchID: batch, PriceVersionID: price, PolicyVersionID: policy}, journal, db.NewPaymentStore(pool, accounts, journal, db.PaymentOptions{MerchantContext: "acc_test:test", KeyID: "rzp_test_local", MaximumPaise: 1000000})}
 }
 func (f financeFixture) tax(t *testing.T) {
 	t.Helper()
@@ -225,13 +385,13 @@ func (f financeFixture) tax(t *testing.T) {
 }
 func TestDisposablePurchaseQuote(t *testing.T) {
 	f := newFinanceFixture(t)
-	if _, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request); !errors.Is(err, checkout.ErrRecovery) {
+	if _, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request); !errors.Is(err, checkout.ErrRecovery) {
 		t.Fatal("held barrier accepted", err)
 	}
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request); !errors.Is(err, checkout.ErrUnavailable) {
+	if _, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request); !errors.Is(err, checkout.ErrUnavailable) {
 		t.Fatal("missing tax accepted", err)
 	}
 	var count int
@@ -240,7 +400,13 @@ func TestDisposablePurchaseQuote(t *testing.T) {
 	}
 	f.tax(t)
 	id := uuid.NewString()
-	q, err := f.store.CreateQuote(f.ctx, f.session, id, f.request)
+	if _, err := f.store.CreateQuote(f.ctx, f.session, id, f.request); !errors.Is(err, checkout.ErrUnavailable) {
+		t.Fatal("direct quote accepted without offer evidence", err)
+	}
+	if err := f.pool.QueryRow(f.ctx, "SELECT count(*) FROM app.financial_operations").Scan(&count); err != nil || count != 0 {
+		t.Fatal("direct quote left evidence", count, err)
+	}
+	q, err := f.quotes.CreateQuote(f.ctx, f.session, id, f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +416,7 @@ func TestDisposablePurchaseQuote(t *testing.T) {
 	if err := f.store.CheckHistory(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	again, err := f.store.CreateQuote(f.ctx, f.session, id, f.request)
+	again, err := f.quotes.CreateQuote(f.ctx, f.session, id, f.request)
 	if err != nil || !again.IssuedAt.Equal(q.IssuedAt) {
 		t.Fatal("quote retry changed snapshot", err)
 	}
@@ -273,7 +439,7 @@ func TestDisposablePendingPurchaseSurvivesNewKey(t *testing.T) {
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 		t.Fatal(err)
 	}
-	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}

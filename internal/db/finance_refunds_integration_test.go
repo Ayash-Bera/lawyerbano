@@ -27,6 +27,18 @@ func (f financeFixture) captured(t *testing.T) checkout.StoredOrder {
 
 func (f financeFixture) actor(t *testing.T, role string) identity.Session {
 	t.Helper()
+	var fixtureHeld bool
+	if err := f.owner.QueryRow(f.ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&fixtureHeld); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", fixtureHeld); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	now := time.Now().UTC()
 	key := identity.Key{Issuer: "https://finance.auth0.com/", Subject: "auth0|" + uuid.NewString()}
 	security, err := f.accounts.EnsureSecurity(f.ctx, key, now, identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
@@ -35,7 +47,7 @@ func (f financeFixture) actor(t *testing.T, role string) identity.Session {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := f.accounts.CreateSession(f.ctx, identity.LoginSession{Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Local refund account"}, SecurityRevision: security.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("local-only"), CSRFToken: "local", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
+	v, err := f.accounts.CreateSession(f.ctx, identity.LoginSession{AccessIssuedAt: now, Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Local refund account"}, SecurityRevision: security.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("local-only"), CSRFToken: "local", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,25 +194,43 @@ func TestDisposableRefundConcurrentRequestCannotReplacePending(t *testing.T) {
 	o := f.captured(t)
 	id, replacement := uuid.NewString(), uuid.NewString()
 	entered, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	ctx, cancel := context.WithCancel(f.ctx)
+	var once, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	f.journal.hook = func(e recovery.Evidence) {
 		if e.OperationID == id && e.Stage == "intent" {
-			once.Do(func() { close(entered); <-release })
+			once.Do(func() {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			})
 		}
 	}
 	done := make(chan error, 1)
+	joined := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		select {
+		case <-joined:
+		case <-time.After(5 * time.Second):
+			t.Error("refund worker did not settle after cancellation")
+		}
+	})
 	go func() {
-		_, err := f.store.RequestRefund(f.ctx, f.session, o.Order.ID, id, finance.RequestRefund{Reason: "First durable request"})
+		defer close(joined)
+		_, err := f.store.RequestRefund(ctx, f.session, o.Order.ID, id, finance.RequestRefund{Reason: "First durable request"})
 		done <- err
 	}()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
-		close(release)
 		t.Fatal("receipt pause not reached")
 	}
 	_, err := f.store.RequestRefund(f.ctx, f.session, o.Order.ID, replacement, finance.RequestRefund{Reason: "Concurrent replacement"})
-	close(release)
+	unblock()
 	if firstErr := <-done; firstErr != nil {
 		t.Fatal("first request", firstErr)
 	}

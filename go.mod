@@ -5,6 +5,7 @@ go 1.26.0
 toolchain go1.27.4
 
 require (
+	github.com/OneSignal/onesignal-go-api/v5 v5.22.0
 	github.com/auth0/go-auth0/v3 v3.8.0
 	github.com/auth0/go-jwt-middleware/v3 v3.4.0
 	github.com/aws/aws-sdk-go-v2 v1.48.0

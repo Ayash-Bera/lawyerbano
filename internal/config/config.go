@@ -32,6 +32,7 @@ type Config struct {
 	Attachments            Attachments
 	Operations             Operations
 	Certificates           Certificates
+	Announcements          Announcements
 }
 
 func Load() (Config, error) {
@@ -110,6 +111,10 @@ func Parse(get func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Finance, err = parseFinance(get, c.Payments)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Announcements, err = parseAnnouncements(get, c.Identity, c.Payments)
 	if err != nil {
 		return Config{}, err
 	}

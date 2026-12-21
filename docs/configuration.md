@@ -2,11 +2,51 @@
 
 Application source for this documentation: `a5c534abcc9fe45af4afa3ca0bda815fc09fe2e8`, tree `996a67e4f82126003460251b74104703d75f11a3`. The [handoff matrix](content-approval.md#developer-handoff-boundary) records source provenance, exact observations and uncomposed successors. Configuration defaults below are source behavior; effective hosted settings are unknown.
 
-This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements, notification inbox, staff follow-up and coursework APIs, plus versioned public-content pages. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, file release and downloads, complete learning-resource journeys and outbound notification delivery remain unfinished.
+This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements, notification inbox, staff follow-up and coursework APIs, plus versioned public-content pages. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Announcement email and web push have a separately gated delivery worker. Stream/media effects, file release and downloads and complete learning-resource journeys remain unfinished.
 
 Discussion, announcement and coursework stores are constructed when identity and financial proof dependencies are configured. Their routes do not require `Live.Enabled`, Zoom configuration or payment-effect release. Their capabilities require configured repositories and last observed identity/financial readiness; each request independently checks current session, ownership or assignment, and journal evidence. There are no new environment flags for these read and authoring APIs. Announcement publication requires an explicit operational or promotional category and remains `pending_delivery`; neither an outbox row nor a capability flag proves notification delivery. Local Questions and selected announcement browser journeys have exercised the real API and journal-backed database using a test credential bootstrap, including an uncertain publication retry. Managed login, complete browser coverage and learning overviews remain unverified boundaries.
 
 Those earlier browser observations are retained handoff claims, not fresh execution on this composition. Use their original source and evidence before relying on them. The public-content observations in the handoff matrix have their own exact source binding.
+
+## Announcement delivery
+
+Publication continues to record `pending_delivery`. The existing announcement
+outbox retains that immutable intent and adds separate per-channel receipts,
+lease generations and a computed `delivery_status`. Only confirmed provider
+acceptance for both email and web push produces `sent`; that status does not
+prove inbox placement or device display. In-app projection remains independent.
+
+Leave the complete group unset to keep startup available and delivery pending:
+
+| Variable | Meaning |
+| --- | --- |
+| ANNOUNCEMENTS_EMAIL_APP_ID, ANNOUNCEMENTS_EMAIL_API_KEY | OneSignal email application UUID and server REST key |
+| ANNOUNCEMENTS_PUSH_APP_ID, ANNOUNCEMENTS_PUSH_API_KEY | OneSignal web push application UUID and server REST key |
+| ANNOUNCEMENTS_DELIVERY_RELEASE_APPROVED | Exact true enables dispatch; absent or false keeps it closed |
+
+Partial groups fail startup, including production. A complete group also requires
+released identity and configured purchase history. The worker uses the pinned
+official OneSignal SDK. Deployment approval must establish channel setup,
+verified account UUID aliases, current channel-specific consent/subscriptions and
+sender/domain ownership. In-app promotional preference is not outbound consent.
+No provider enrollment, subscription registration or device proof is performed
+by configuration. No live provider is activated by source tests.
+
+Each five-second scheduler tick claims at most one existing outbox row using
+`FOR UPDATE SKIP LOCKED`. Every channel requires fresh account, entitlement and
+recovery evidence. Authority locks span the provider call and receipt write.
+Attempts have a 20-second budget, a 30-second lease, at most five claims, and an
+immutable 24-hour retry horizon. Per-channel UUID idempotency keys survive
+uncertain responses; accepted channels are never resent. Provider application
+bindings cannot change after admission. Provider failures retain pending status,
+honor `Retry-After` within the original horizon, and log only a fixed error class.
+Exhaustion, provider-binding changes and recovery holds need operator resolution;
+they never invent success or automatically allocate replacement keys.
+
+OneSignal documents a 30-day message idempotency window and distinguishes HTTP
+success from message creation. The local horizon stays inside that window.
+See [idempotent requests](https://documentation.onesignal.com/reference/idempotent-notification-requests)
+and [message response handling](https://documentation.onesignal.com/reference/create-message).
 
 ## Public content in the frontend server
 
@@ -104,7 +144,7 @@ Forwarded-IP headers are deliberately ignored until an explicit trusted ingress 
 
 The worker polls PGMQ with cancellable contexts. A persisted operation key, lease and monotonically increasing attempt revision fence local maintenance commits. Duplicate delivery after completion is harmless. The actual cleanup and completion receipt commit in one transaction. Unknown or malformed contracts retain trusted queue IDs and delivery counts, save an enumerated failure code and archive atomically. Handler failures retry for at most five deliveries; exhausted work leaves the live queue. Failure updates fence the current delivery count. No payload or error text enters the failure receipt or logs. Archive review and retention remain operator work before production. This does not establish exactly-once external payment/media effects.
 
-When identity and financial proof stores are configured, a dedicated notification worker polls `lawyerbano_notifications` alongside the existing worker. Every five-second scheduler tick admits at most100 due projection records within a20second context. Projection retains its20second attempt and30second queue visibility; existing worker limits are unchanged. Authentic completed, suppressed or unresolved terminal outcomes can acknowledge a later delivery without creating another effect. Holds use their own bounded retry schedule. The server mounts the private inbox and preferences with the same proof dependencies; no additional environment group, outbound push or email is enabled.
+When identity and financial proof stores are configured, a dedicated notification worker polls `lawyerbano_notifications` alongside the existing worker. Every five-second scheduler tick admits at most100 due projection records within a20second context. Projection retains its20second attempt and30second queue visibility; existing worker limits are unchanged. Authentic completed, suppressed or unresolved terminal outcomes can acknowledge a later delivery without creating another effect. Holds use their own bounded retry schedule. The server mounts the private inbox and preferences with the same proof dependencies. Outbound announcement delivery uses the separate provider group documented above.
 
 The global recovery row stays held by default. Identity has a separate bounded receipt-history gate described below; it does not clear that row. Configured payment reconciliation, financial report/artifact and live-worker dispatch paths exist behind their own release settings and current history checks. Full independent snapshot capture, restore replay, activation and deletion/hold reconciliation remain separate unresolved workflows. No receipt-history check authorizes clearing a recovery hold.
 
@@ -203,7 +243,7 @@ The worker schedules at most100 due orders and100 pending events per cycle, orde
 
 Migration10 binds each payment job attempt to its queue message ID, delivery count and original visibility deadline. Every database transaction in that attempt checks ownership under queue/attempt locks before work and immediately before commit, using fresh database time. Event completion and successful archive require the current delivery; archive also requires its completed attempt. Expiry or replacement rejects stale writes even when a handler obtained a fresh context deadline. A later scheduled message has a separate attempt, so completed reconciliation does not suppress future reads. No queue row lock is held during provider or journal network calls.
 
-Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Document intents require the explicit immutable approvals, numbering and renderer gates below. Notification outbox rows remain intents only; email and push dispatch are not implemented.
+Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Document intents require the explicit immutable approvals, numbering and renderer gates below. Purchase notification rows remain intents for in-app projection; outbound announcement delivery uses its separate provider group.
 
 The local HTTP integration uses actual managed-identity and payment SDKs against loopback HTTPS fixtures, the real router, disposable PostgreSQL and separate filesystem test journals. It exercises quote/order recovery, late captured-response timing, webhook HMAC/intake, event collisions and current session boundaries. Repository tests cover independently retained receipts, lock waits, distinct current accounts, immutable privileges and bounded scheduling. These do not establish real merchant credentials, capture configuration, hosted pagination/deduplication, tax treatment, R2 retention, Supavisor behaviour or device/browser checkout.
 

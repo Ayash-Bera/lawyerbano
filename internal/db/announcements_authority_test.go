@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/announcements"
-	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/discussions"
@@ -81,7 +80,7 @@ func TestDisposableAnnouncementsScopedGrantAndLoss(t *testing.T) {
 
 func announcementCapture(t *testing.T, f financeFixture) {
 	t.Helper()
-	q, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal("quote", err)
 	}
@@ -103,39 +102,17 @@ func announcementCapture(t *testing.T, f financeFixture) {
 		t.Fatal("capture", err)
 	}
 }
-func announcementBatch(t *testing.T, f financeFixture, super identity.Session, foreign bool) financeFixture {
+func announcementBatch(t *testing.T, f financeFixture, _ identity.Session, foreign bool) financeFixture {
 	t.Helper()
 	out := f
-	batch := uuid.NewString()
 	var course string
-	if err := f.pool.QueryRow(f.ctx, "SELECT course_id FROM app.batches WHERE id=$1", f.request.BatchID).Scan(&course); err != nil {
-		t.Fatal(err)
-	}
-	policy := f.request.PolicyVersionID
-	if foreign {
-		course = uuid.NewString()
-		if _, err := f.owner.Exec(f.ctx, "INSERT INTO app.courses(id,slug,title,summary,description,published,content_approval_ref) VALUES($1,$2,'Other course','Summary','Description',true,'test-only')", course, course); err != nil {
+	if !foreign {
+		if err := f.pool.QueryRow(f.ctx, "SELECT course_id FROM app.batches WHERE id=$1", f.request.BatchID).Scan(&course); err != nil {
 			t.Fatal(err)
 		}
-		p, err := f.accounts.CatalogueChange(f.ctx, super, catalog.Change{OperationID: uuid.NewString(), Kind: "policy_create", CourseID: course, ExpectedRevision: 1, Reason: "Local policy", Policy: catalog.PolicyVersion{Terms: "Refund terms", ApprovalRef: "test-only"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		policy = p.ResourceID
 	}
-	if _, err := f.owner.Exec(f.ctx, `INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,published,schedule_disclosure,schedule_approval_ref,policy_version_id) SELECT $1,$3,'Another batch',starts_at,sales_open_at,sales_close_at,true,schedule_disclosure,schedule_approval_ref,$4 FROM app.batches WHERE id=$2`, batch, f.request.BatchID, course, policy); err != nil {
-		t.Fatal(err)
-	}
-	p, err := f.accounts.CatalogueChange(f.ctx, super, catalog.Change{OperationID: uuid.NewString(), Kind: "price_create", BatchID: batch, ExpectedRevision: 1, Reason: "Local price", Price: catalog.PriceVersion{TotalPaise: 11800, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "test-only"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.owner.Exec(f.ctx, "UPDATE app.batches SET price_version_id=$2 WHERE id=$1", batch, p.ResourceID); err != nil {
-		t.Fatal(err)
-	}
-	out.request = checkout.QuoteRequest{BatchID: batch, PriceVersionID: p.ResourceID, PolicyVersionID: policy}
+	out.request = f.offerBatch(t, course, time.Time{})
 	out.tax(t)
-	discussionAssign(t, out, super, f.actor(t, "instructor"), "batch")
 	return out
 }
 func TestDisposableAnnouncementsCourseAudienceAndDelivery(t *testing.T) {
