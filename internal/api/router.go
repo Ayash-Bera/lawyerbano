@@ -7,8 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"mime"
-	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -23,30 +23,31 @@ import (
 )
 
 type Options struct {
-	Catalog        catalog.Repository
-	Leads          leads.Repository
-	Ready          func(context.Context) error
-	Origins        []string
-	Logger         *slog.Logger
-	Identity       *IdentityOptions
-	PasswordChange http.Handler
-	Payments       *PaymentOptions
-	Finance        *FinanceOptions
-	FinanceReports *FinanceReportOptions
-	FinanceAssets  *FinanceAssetOptions
-	Scheduling     *SchedulingOptions
-	Live           *LiveOptions
-	LiveWebhooks   *LiveWebhookOptions
-	Discussions    *DiscussionOptions
-	Announcements  *AnnouncementOptions
-	Coursework     *CourseworkOptions
-	Attachments    *AttachmentOptions
-	Notifications  *NotificationOptions
-	Followup       *FollowupOptions
-	Teaching       *TeachingOptions
-	Operations     *OperationalOptions
-	Certificates   *CertificateOptions
-	Media          *MediaOptions
+	Catalog                catalog.Repository
+	Leads                  leads.Repository
+	Ready                  func(context.Context) error
+	Origins                []string
+	CallbackTrustedProxies []netip.Prefix
+	Logger                 *slog.Logger
+	Identity               *IdentityOptions
+	PasswordChange         http.Handler
+	Payments               *PaymentOptions
+	Finance                *FinanceOptions
+	FinanceReports         *FinanceReportOptions
+	FinanceAssets          *FinanceAssetOptions
+	Scheduling             *SchedulingOptions
+	Live                   *LiveOptions
+	LiveWebhooks           *LiveWebhookOptions
+	Discussions            *DiscussionOptions
+	Announcements          *AnnouncementOptions
+	Coursework             *CourseworkOptions
+	Attachments            *AttachmentOptions
+	Notifications          *NotificationOptions
+	Followup               *FollowupOptions
+	Teaching               *TeachingOptions
+	Operations             *OperationalOptions
+	Certificates           *CertificateOptions
+	Media                  *MediaOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -240,13 +241,12 @@ func New(o Options) http.Handler {
 			failure(w, r, 503, "unavailable", "Callback requests are unavailable.", nil)
 			return
 		}
-		// Forwarded headers are untrusted until a deployment-specific proxy boundary exists.
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil || net.ParseIP(ip) == nil {
+		ip, err := callbackClientIP(r, o.CallbackTrustedProxies)
+		if err != nil {
 			failure(w, r, 503, "unavailable", "Request origin cannot be established.", nil)
 			return
 		}
-		receipt, err := o.Leads.Create(r.Context(), in, net.ParseIP(ip).String())
+		receipt, err := o.Leads.Create(r.Context(), in, ip)
 		switch {
 		case errors.Is(err, leads.ErrRateLimited):
 			w.Header().Set("Retry-After", "3600")

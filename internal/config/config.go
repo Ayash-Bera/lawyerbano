@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -15,21 +16,22 @@ import (
 )
 
 type Config struct {
-	Environment          string
-	Port                 int
-	DatabaseURL          string
-	MigrationDatabaseURL string
-	AllowedOrigins       []string
-	RateLimitKey         []byte
-	Identity             Identity
-	PasswordChange       PasswordChange
-	Payments             Payments
-	Finance              Finance
-	Live                 Live
-	Media                Media
-	Attachments          Attachments
-	Operations           Operations
-	Certificates         Certificates
+	Environment            string
+	Port                   int
+	DatabaseURL            string
+	MigrationDatabaseURL   string
+	AllowedOrigins         []string
+	CallbackTrustedProxies []netip.Prefix
+	RateLimitKey           []byte
+	Identity               Identity
+	PasswordChange         PasswordChange
+	Payments               Payments
+	Finance                Finance
+	Live                   Live
+	Media                  Media
+	Attachments            Attachments
+	Operations             Operations
+	Certificates           Certificates
 }
 
 func Load() (Config, error) {
@@ -52,6 +54,10 @@ func Parse(get func(string) string) (Config, error) {
 		c.Port = n
 	}
 	var err error
+	c.CallbackTrustedProxies, err = parseTrustedProxies(get("CALLBACK_TRUSTED_PROXIES"))
+	if err != nil {
+		return Config{}, err
+	}
 	c.RateLimitKey, err = hex.DecodeString(get("RATE_LIMIT_HMAC_KEY"))
 	if err != nil || len(c.RateLimitKey) != 32 {
 		return Config{}, errors.New("RATE_LIMIT_HMAC_KEY requires 32 hex-encoded bytes")

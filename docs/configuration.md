@@ -63,6 +63,16 @@ Run `fish scripts/local-db.fish stop` to remove this session's local database. T
 
 ## Variables
 
+`CALLBACK_TRUSTED_PROXIES` is an optional comma-separated list of literal proxy IPs
+or CIDRs. Empty configuration keeps callback rate limiting based on `RemoteAddr`
+and ignores forwarded headers. Only an allowlisted immediate peer may supply
+`X-Forwarded-For`; the rightmost untrusted address becomes the client address.
+Missing headers use the immediate peer. Malformed chains, chains over 32 hops or
+4096 bytes, and chains with no untrusted client are refused before intake.
+Blanket networks (`0.0.0.0/0`, `::/0`), hostnames and scoped addresses are rejected.
+Configure only verified ingress addresses and ensure those proxies append the
+actual connecting peer. This does not change authentication or other routes.
+
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | APP_ENV | Yes | development, test or production; local modes only permit loopback database hosts |
