@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
@@ -30,6 +33,9 @@ type Dependencies struct {
 	Live              *db.LiveStore
 	InboxKey, RateKey []byte
 	AppOrigins        []string
+	ReleaseApproved   bool
+	Recovery          *db.CertificateRestoreAdapter
+	Restore           recovery.RestoreContract
 }
 
 type Runtime struct {
@@ -38,6 +44,12 @@ type Runtime struct {
 	download      certificates.DownloadService
 	options       *api.CertificateOptions
 	filesHostname string
+	pool          *pgxpool.Pool
+	release       bool
+	recovery      *db.CertificateRestoreAdapter
+	restore       recovery.RestoreContract
+	activationMu  sync.Mutex
+	activation    atomic.Pointer[Readiness]
 }
 
 func New(c config.Certificates, d Dependencies) (*Runtime, error) {
@@ -71,8 +83,10 @@ func New(c config.Certificates, d Dependencies) (*Runtime, error) {
 		return nil, fmt.Errorf("initialize certificate objects: %w", err)
 	}
 	u, _ := url.Parse(c.FilesOrigin)
-	r := &Runtime{store: store, executor: certificates.Worker{Repository: store, Renderer: renderer, Objects: objects}, download: certificates.DownloadService{Repository: store, Objects: objects}, filesHostname: u.Hostname()}
-	r.options = &api.CertificateOptions{Repository: store, Downloader: r.download, RateLimiter: store, FilesOrigin: c.FilesOrigin}
+	r := &Runtime{store: store, executor: certificates.Worker{Repository: store, Renderer: renderer, Objects: objects}, download: certificates.DownloadService{Repository: store, Objects: objects}, filesHostname: u.Hostname(), pool: d.Pool, release: d.ReleaseApproved, recovery: d.Recovery, restore: d.Restore}
+	r.restore.Ledgers = slices.Clone(d.Restore.Ledgers)
+	r.restore.Quarantine = slices.Clone(d.Restore.Quarantine)
+	r.options = &api.CertificateOptions{Repository: store, Downloader: r.download, RateLimiter: store, FilesOrigin: c.FilesOrigin, Ready: r.ActivationError}
 	return r, nil
 }
 
@@ -80,8 +94,11 @@ func (r *Runtime) ActivationError() error {
 	if r == nil || r.store == nil {
 		return certificates.ErrUnavailable
 	}
-	// A configured client cannot replace the still-missing typed ledger/proof join.
-	return ErrCoverageUnavailable
+	readiness := r.activation.Load()
+	if readiness == nil || readiness.validate(r) != nil {
+		return ErrCoverageUnavailable
+	}
+	return nil
 }
 
 func (r *Runtime) API() *api.CertificateOptions {
@@ -95,7 +112,12 @@ func (r *Runtime) Worker(log *slog.Logger) (jobs.Worker, error) {
 	if err := r.ActivationError(); err != nil {
 		return jobs.Worker{}, err
 	}
-	return bindWorker(r.store, r.executor.HandleWork, log), nil
+	return bindWorker(activatedQueue{r}, func(ctx context.Context, message jobs.Message) error {
+		if err := r.ActivationError(); err != nil {
+			return err
+		}
+		return r.executor.HandleWork(ctx, message)
+	}, log), nil
 }
 
 func bindWorker(queue jobs.Queue, handle func(context.Context, jobs.Message) error, log *slog.Logger) jobs.Worker {

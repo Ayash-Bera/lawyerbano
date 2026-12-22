@@ -438,15 +438,8 @@ func TestDisposableCertificateCapacityIntentLegacyRefusal(t *testing.T) {
 	if err = f.owner.QueryRow(f.ctx, "SELECT count(*) FROM app.certificate_finalizations WHERE batch_id=$1", c.BatchID).Scan(&count); err != nil || count != 1 || first.OperationID != c.Key {
 		t.Fatal("relational fixture exposed another finalization", count, err)
 	}
-	_, err = withCertificateTx(f.ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
-		var read int
-		err := tx.QueryRow(ctx, "SELECT q.read_ct FROM app.certificate_tasks t JOIN pgmq.q_lawyerbano_jobs q ON q.msg_id=t.msg_id WHERE t.id=$1", c.Key).Scan(&read)
-		if err == nil && read != 0 {
-			t.Fatal("held poll spent original delivery", read)
-		}
-		return struct{}{}, err
-	})
-	if err != nil {
-		t.Fatal("original queue retained", err)
+	var read int
+	if err = f.owner.QueryRow(f.ctx, "SELECT q.read_ct FROM app.certificate_tasks t JOIN pgmq.q_lawyerbano_jobs q ON q.msg_id=t.msg_id WHERE t.id=$1", c.Key).Scan(&read); err != nil || read != 0 {
+		t.Fatal("original queue retained without spending delivery", read, err)
 	}
 }

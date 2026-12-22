@@ -9,7 +9,6 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/observability"
-	"github.com/google/uuid"
 )
 
 func TestDisposableOperationalSignals(t *testing.T) {
@@ -123,9 +122,7 @@ func TestDisposableOperationalSignals(t *testing.T) {
 	if _, err := s.OperationalObservations(f.ctx, f.session); !errors.Is(err, identity.ErrForbidden) {
 		t.Fatal("student read monitoring", err)
 	}
-	if _, err := f.accounts.Bootstrap(f.ctx, f.session.Account.ID, uuid.NewString()); err != nil {
-		t.Fatal(err)
-	}
+	f.session = f.actor(t, "super_admin")
 	rows, err := s.OperationalObservations(f.ctx, f.session)
 	if err != nil || len(rows) != 2 || rows[0].Complete || rows[1].Complete {
 		t.Fatal("authorized current snapshot", rows, err)

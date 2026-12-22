@@ -134,6 +134,10 @@ func Parse(get func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	c.Certificates.Recovery, err = loadCertificateRecovery(c.Certificates.RecoveryFile, c.Environment, c.DatabaseURL)
+	if err != nil {
+		return Config{}, err
+	}
 	c.Operations, err = parseOperations(get)
 	if err != nil {
 		return Config{}, err

@@ -81,6 +81,7 @@ const spaces = {
       ["Disputes", "/disputes"],
       ["Documents", "/documents"],
       ["Exports", "/exports"],
+      ["Certificates", "/certificates"],
     ],
   },
 };
@@ -181,6 +182,8 @@ export function WorkspaceShell({
               <CourseworkRoute space={role} section={section} />
             ) : role === "student" && current === "/certificates" ? (
               <CertificatesRoute />
+            ) : role === "staff" && current === "/certificates" ? (
+              <CertificatesRoute staff />
             ) : section[0] === "recordings" ? (
               <RecordingsEntry scope={role === "student" ? "learn" : role === "instructor" ? "teach" : "staff"} section={section} />
             ) : rosterRoute ? (

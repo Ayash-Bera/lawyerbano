@@ -99,3 +99,23 @@ func TestCentralConfigReadsCertificateSettings(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestCertificateReleaseRequiresCompleteRecoveryInput(t *testing.T) {
+	for _, release := range []string{"", "false", "true", "TRUE", "yes"} {
+		for _, configured := range []bool{false, true} {
+			for _, recoveryFile := range []string{"", "/private/recovery.json"} {
+				v := map[string]string{}
+				if configured {
+					v = certificateValues()
+				}
+				v["CERTIFICATE_RELEASE_APPROVED"], v["CERTIFICATE_RECOVERY_CONFIG"] = release, recoveryFile
+				c, err := parseCertificateFixture(v)
+				valid := (release == "" || release == "false" || release == "true") &&
+					(configured || recoveryFile == "") && (release != "true" || configured && recoveryFile != "")
+				if (err == nil) != valid || err == nil && c.ReleaseApproved != (release == "true") {
+					t.Fatal("release configuration boundary", release, configured, recoveryFile != "", err)
+				}
+			}
+		}
+	}
+}

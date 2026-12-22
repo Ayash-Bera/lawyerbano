@@ -105,6 +105,10 @@ func New(o Options) http.Handler {
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
 		productReady := available && liveIdentityReady(o.Identity) && o.Payments != nil && !nilLiveDependency(o.Payments.Repository) && o.Payments.ready.Load()
+		certificatesReady := productReady && o.Certificates != nil && !nilLiveDependency(o.Certificates.Repository)
+		if certificatesReady && o.Certificates.Ready != nil {
+			certificatesReady = o.Certificates.Ready() == nil
+		}
 		assignmentsAvailable := false
 		if o.Coursework.Available() {
 			repository, ok := o.Coursework.Repository.(coursework.AssignmentRepository)
@@ -126,7 +130,7 @@ func New(o Options) http.Handler {
 			"coursework":       productReady && o.Coursework.Available(),
 			"assignments":      productReady && assignmentsAvailable,
 			"attachments":      productReady && o.Attachments.Available(),
-			"certificates":     productReady && o.Certificates != nil && !nilLiveDependency(o.Certificates.Repository)})
+			"certificates":     certificatesReady})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -409,7 +413,7 @@ func cors(origins []string) func(http.Handler) http.Handler {
 					return
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key, Authorization")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key, X-Command-Generation, Authorization")
 				w.WriteHeader(204)
 				return
 			}

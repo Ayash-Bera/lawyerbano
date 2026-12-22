@@ -1,13 +1,19 @@
 package db
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
+	"os"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/live"
 	"github.com/Ayash-Bera/lawyerbano/internal/media"
+	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -120,6 +126,121 @@ func TestDisposableMediaPublication(t *testing.T) {
 			if _, err = f.store.pool.Exec(f.ctx, "UPDATE app.media_publications SET body=$2 WHERE operation_id=$1", key, raw); err == nil {
 				t.Fatal("publication receipt mutable")
 			}
+			if err = withTxErr(f.ctx, f.store.pool, func(ctx context.Context, tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, "SELECT "+liveColumns+" FROM app.live_operations WHERE kind IN ('media_visibility','media_remove') ORDER BY id")
+				if err != nil {
+					return err
+				}
+				var originals []liveOperation
+				for rows.Next() {
+					o, e := scanLive(rows)
+					if e != nil {
+						rows.Close()
+						return e
+					}
+					originals = append(originals, o)
+				}
+				err = rows.Err()
+				rows.Close()
+				if err != nil {
+					return err
+				}
+				if len(originals) != 4 {
+					t.Fatal("incomplete publication history", len(originals))
+				}
+				for _, o := range originals {
+					if err = mediaPublicationOriginalAt(ctx, tx, o); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal("publication recovery original", err)
+			}
+			if stage == "" {
+				for _, damage := range []string{"missing", "digest", "substituted_body"} {
+					t.Run("recovery_"+damage, func(t *testing.T) {
+						tx, err := f.owner.Begin(f.ctx)
+						if err != nil {
+							t.Fatal(err)
+						}
+						defer tx.Rollback(f.ctx)
+						body, original, err := mediaPublicationAt(f.ctx, tx, key)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err = tx.Exec(f.ctx, "ALTER TABLE app.media_publications DISABLE TRIGGER USER"); err != nil {
+							t.Fatal(err)
+						}
+						switch damage {
+						case "missing":
+							_, err = tx.Exec(f.ctx, "DELETE FROM app.media_publications WHERE operation_id=$1", key)
+						case "digest":
+							_, err = tx.Exec(f.ctx, "UPDATE app.media_publications SET body_sha256=$2 WHERE operation_id=$1", key, bytes.Repeat([]byte{1}, 32))
+						case "substituted_body":
+							body.Title = "Different retained title"
+							raw := scheduleJSON(body)
+							_, err = tx.Exec(f.ctx, "UPDATE app.media_publications SET body=$2,body_sha256=$3 WHERE operation_id=$1", key, raw, hashBytes(raw))
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						if mediaPublicationOriginalAt(f.ctx, tx, original) == nil {
+							t.Fatal("damaged publication inventory accepted")
+						}
+					})
+				}
+				t.Run("authenticated_snapshot_restore", func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					defer cancel()
+					owner, err := certificateRestoreOwnerPool(ctx, os.Getenv("TEST_MIGRATION_DATABASE_URL"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer owner.Close()
+					if _, err = owner.Exec(ctx, "UPDATE app.recovery_barrier SET held=true"); err != nil {
+						t.Fatal(err)
+					}
+					ports, journals := certificateRestoreJournals(t, [4]*liveTestJournal{f.store.accounts.journal.(*liveTestJournal), nil, f.journal, nil})
+					cipher, err := identity.NewTokenCipher(bytes.Repeat([]byte{7}, 32))
+					if err != nil {
+						t.Fatal(err)
+					}
+					a, request, _, _ := certificateRestoreDrill(t, ctx, owner, journals, CertificateRecoveryAssets{AttendanceCipher: cipher})
+					if err = a.QuarantineCertificateRestore(ctx, request); err != nil {
+						t.Fatal("quarantine restored publications", err)
+					}
+					if _, err = owner.Exec(ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = CheckCertificateRecoveryReady(ctx, f.store.pool, a, request); err != nil {
+						t.Fatal("authenticated publication restore", err)
+					}
+					var count int
+					var removed, visible, held bool
+					if err = a.target.QueryRow(ctx, "SELECT (SELECT count(*) FROM app.media_publications),r.removed,r.visible,(SELECT held FROM app.recovery_barrier WHERE singleton) FROM app.media_recordings r WHERE id=$1", id).Scan(&count, &removed, &visible, &held); err != nil || count != 4 || !removed || visible || !held {
+						t.Fatal("restored publication cut", count, removed, visible, held, err)
+					}
+					found := false
+					for i, receipt := range ports[2].records {
+						if receipt.OperationID != key || receipt.Stage != "applied" {
+							continue
+						}
+						found = true
+						ports[2].records[i].Body = []byte(`{"different_original":true}`)
+						if recovery.CheckRestoreContract(ctx, a.control, a, a, request) == nil {
+							t.Fatal("mismatched publication original accepted")
+						}
+						ports[2].records[i] = receipt
+					}
+					if !found {
+						t.Fatal("publication receipt absent from authenticated inventory")
+					}
+					if _, err = CheckCertificateRecoveryReady(ctx, f.store.pool, a, request); err != nil {
+						t.Fatal("restored original publication inventory", err)
+					}
+				})
+			}
 		})
 	}
 }
@@ -134,6 +255,36 @@ func TestMediaPublicationRejectsMalformedTransition(t *testing.T) {
 	body := mediaPublicationBody{Version: 1, OperationID: key, RecordingID: id, Epoch: 1, Title: "Lesson", Change: media.ChangeRequest{Action: "visibility", ExpectedRevision: 1, Reason: "Hide lesson", Visible: &no}, Parts: []mediaPublicationPart{{Sequence: 1, Before: before, After: after}}}
 	if err := validateMediaPublicationBody(body); err != nil {
 		t.Fatal("valid hidden transition", err)
+	}
+	o := liveOperation{ID: key, Kind: "media_visibility", ActorID: uuid.NewString(), ResourceKind: "recording", ResourceID: id, State: "confirmed", Epoch: 1}
+	request := scheduleJSON(body)
+	o.Hash = hashBytes(append([]byte(o.Kind+"|"+o.ActorID+"|recording|"+id+"|"), request...))
+	intent := liveIntent{Epoch: 1, OperationID: key, Kind: o.Kind, ActorID: o.ActorID, ResourceKind: "recording", ResourceID: id,
+		RequestHash: hex.EncodeToString(o.Hash), Authority: live.Authority{AccountID: o.ActorID, Issuer: "fixture", Subject: "fixture"}, Request: request}
+	o.Intent, o.Result = scheduleJSON(intent), scheduleJSON(liveResult{Data: request})
+	if _, success, err := mediaPublicationOriginal(o); err != nil || !success {
+		t.Fatal("valid original refused", err)
+	}
+	for name, mutate := range map[string]func(*liveOperation){
+		"epoch":     func(v *liveOperation) { v.Epoch++ },
+		"recording": func(v *liveOperation) { v.ResourceID = uuid.NewString() },
+		"kind":      func(v *liveOperation) { v.Kind = "media_remove" },
+		"actor":     func(v *liveOperation) { v.ActorID = uuid.NewString() },
+		"result":    func(v *liveOperation) { v.Result = scheduleJSON(liveResult{Data: []byte(`{}`)}) },
+		"canonical": func(v *liveOperation) { v.Intent = append(bytes.Clone(v.Intent), '\n') },
+	} {
+		t.Run("original_"+name, func(t *testing.T) {
+			changed := o
+			mutate(&changed)
+			if _, _, err := mediaPublicationOriginal(changed); err == nil {
+				t.Fatal("substituted original accepted")
+			}
+		})
+	}
+	rejected := o
+	rejected.Result = scheduleJSON(liveResult{Error: "operation_aborted"})
+	if _, success, err := mediaPublicationOriginal(rejected); err != nil || success {
+		t.Fatal("refusal lost from history", err)
 	}
 	for _, mutate := range []func(*mediaPublicationBody){
 		func(v *mediaPublicationBody) { v.Epoch = 0 },

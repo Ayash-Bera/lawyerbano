@@ -99,6 +99,17 @@ func TestDisposableIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pool.Close()
+	bootstrap, err := pgx.Connect(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = bootstrap.Exec(ctx, "TRUNCATE app.accounts,app.identity_security,app.security_operations,app.login_transactions,app.retired_session_tokens CASCADE; UPDATE app.security_guard SET bootstrap_complete=false WHERE singleton; UPDATE app.recovery_barrier SET held=false,epoch=1 WHERE singleton"); err != nil {
+		_ = bootstrap.Close(ctx)
+		t.Fatal(err)
+	}
+	if err = bootstrap.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
 	journal := &testEvidence{records: map[string]string{}}
 	repo := db.NewIdentityStore(pool, journal)
 	now := time.Now().UTC()
@@ -120,7 +131,7 @@ func TestDisposableIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login := identity.LoginSession{Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Student"}, SecurityRevision: snapshot.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("encrypted-test-only"), CSRFToken: "csrf", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(8 * time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}}
+	login := identity.LoginSession{AccessIssuedAt: now, Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Student"}, SecurityRevision: snapshot.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("encrypted-test-only"), CSRFToken: "csrf", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(8 * time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}}
 	session, err := repo.CreateSession(ctx, login)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +143,33 @@ func TestDisposableIdentity(t *testing.T) {
 	if _, err := repo.Change(ctx, session, profile); err != nil {
 		t.Fatal("complete profile", err)
 	}
+	t.Run("current epoch rejects altered operation payload", func(t *testing.T) {
+		before, _, err := repo.AccountView(ctx, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journal.mu.Lock()
+		intent, receipt := journal.records[profile.OperationID+"intent"], journal.records[profile.OperationID+"applied"]
+		journal.mu.Unlock()
+		altered := profile
+		altered.Name = "Altered Payload"
+		if _, err := repo.Change(ctx, session, altered); !errors.Is(err, db.ErrOperation) {
+			t.Fatal("altered operation payload accepted", err)
+		}
+		if _, err := repo.Change(ctx, session, profile); err != nil {
+			t.Fatal("original operation replay rejected", err)
+		}
+		after, _, err := repo.AccountView(ctx, session)
+		if err != nil || after.Name != before.Name || after.Phone != before.Phone || after.Revision != before.Revision {
+			t.Fatal("conflicting replay changed account", err)
+		}
+		journal.mu.Lock()
+		unchanged := intent != "" && receipt != "" && journal.records[profile.OperationID+"intent"] == intent && journal.records[profile.OperationID+"applied"] == receipt
+		journal.mu.Unlock()
+		if !unchanged {
+			t.Fatal("conflicting replay changed original evidence")
+		}
+	})
 	if _, err := repo.Bootstrap(ctx, session.Account.ID, uuid.NewString()); err != nil {
 		t.Fatal("bootstrap", err)
 	}
@@ -145,7 +183,7 @@ func TestDisposableIdentity(t *testing.T) {
 	if _, err := repo.Change(ctx, session, models.SecurityChange{OperationID: uuid.NewString(), TargetID: account.ID, Kind: "role", Role: "student", ExpectedRevision: account.Revision, Reason: "concurrency test"}); !errors.Is(err, db.ErrLastAdmin) {
 		t.Fatal("last super admin removed", err)
 	}
-	createUser := func() identity.Session {
+	createUser := func(t *testing.T) identity.Session {
 		t.Helper()
 		p := identity.Profile{Key: identity.Key{Issuer: key.Issuer, Subject: "auth0|" + uuid.NewString()}, Email: uuid.NewString() + "@example.test", EmailVerified: true}
 		ss, e := repo.EnsureSecurity(ctx, p.Key, time.Now().UTC(), identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
@@ -170,7 +208,7 @@ func TestDisposableIdentity(t *testing.T) {
 		}
 		return v
 	}
-	second := createUser()
+	second := createUser(t)
 	other, _, err := repo.AccountView(ctx, second)
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +362,7 @@ func TestDisposableIdentity(t *testing.T) {
 			t.Fatal("rejected mutation became active", e)
 		}
 	})
-	victim := createUser()
+	victim := createUser(t)
 	victimAccount, _, e := repo.AccountView(ctx, victim)
 	if e != nil {
 		t.Fatal(e)
@@ -390,7 +428,7 @@ func TestDisposableIdentity(t *testing.T) {
 	if _, err := repo.SessionByToken(ctx, session.AccessHash); !errors.Is(err, identity.ErrSessionStale) {
 		t.Fatal("rotating session remains usable", err)
 	}
-	updated, err := repo.FinishRotation(ctx, rotation, identity.SessionTokens{AccessHash: sha256.Sum256([]byte(uuid.NewString())), AccessExpiresAt: now.Add(15 * time.Minute), RefreshCiphertext: []byte("next-encrypted"), CSRFToken: "new-csrf", Now: now})
+	updated, err := repo.FinishRotation(ctx, rotation, identity.SessionTokens{AccessIssuedAt: time.Now().UTC(), AccessHash: sha256.Sum256([]byte(uuid.NewString())), AccessExpiresAt: now.Add(15 * time.Minute), RefreshCiphertext: []byte("next-encrypted"), CSRFToken: "new-csrf", Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +541,7 @@ func TestDisposableIdentity(t *testing.T) {
 	})
 	for _, stage := range []string{"intent", "applied"} {
 		t.Run("epoch change while "+stage+" receipt waits", func(t *testing.T) {
-			v := createUser()
+			v := createUser(t)
 			a, _, e := repo.AccountView(ctx, v)
 			if e != nil {
 				t.Fatal(e)
@@ -519,6 +557,8 @@ func TestDisposableIdentity(t *testing.T) {
 			}
 			arrived, resume := make(chan struct{}), make(chan struct{})
 			change := models.SecurityChange{OperationID: uuid.NewString(), TargetID: a.ID, Kind: "profile", ExpectedRevision: a.Revision, Name: "Epoch Candidate", Phone: "+919876543212"}
+			altered := change
+			altered.Name = "Altered Epoch Candidate"
 			journal.mu.Lock()
 			journal.hook = func(e recovery.Evidence) {
 				if e.OperationID == change.OperationID && e.Stage == stage {
@@ -534,10 +574,35 @@ func TestDisposableIdentity(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("receipt did not reach barrier")
 			}
+			var original string
+			if e := conn.QueryRow(ctx, "SELECT row_to_json(o)::text FROM app.security_operations o WHERE id=$1", change.OperationID).Scan(&original); e != nil {
+				t.Fatal(e)
+			}
 			if _, e := conn.Exec(ctx, "UPDATE app.recovery_barrier SET epoch=epoch+1 WHERE singleton"); e != nil {
 				t.Fatal(e)
 			}
 			close(resume)
+			defer func() {
+				journal.mu.Lock()
+				journal.hook = nil
+				journal.mu.Unlock()
+				if _, e := conn.Exec(ctx, "UPDATE app.recovery_barrier SET epoch=$1 WHERE singleton", epoch); e != nil {
+					t.Error(e)
+					return
+				}
+				if stage == "applied" {
+					if e := repo.ReconcileApplied(ctx); e != nil {
+						t.Error("fixture receipt recovery", e)
+						return
+					}
+				}
+				if _, e := repo.Change(ctx, v, altered); !errors.Is(e, db.ErrOperation) {
+					t.Error("restored epoch accepted altered payload", e)
+				}
+				if _, e := repo.Change(ctx, v, change); e != nil {
+					t.Error("fixture recovery failed", e)
+				}
+			}()
 			if e := <-result; !errors.Is(e, identity.ErrRecoveryUnavailable) {
 				t.Fatal("changed epoch acknowledged", e)
 			}
@@ -547,6 +612,13 @@ func TestDisposableIdentity(t *testing.T) {
 			if _, e := repo.Change(ctx, v, change); !errors.Is(e, identity.ErrRecoveryUnavailable) {
 				t.Fatal("retry relabelled old intent", e)
 			}
+			if _, e := repo.Change(ctx, v, altered); !errors.Is(e, identity.ErrRecoveryUnavailable) {
+				t.Fatal("altered retry escaped old epoch", e)
+			}
+			var retained string
+			if e := conn.QueryRow(ctx, "SELECT row_to_json(o)::text FROM app.security_operations o WHERE id=$1", change.OperationID).Scan(&retained); e != nil || retained != original {
+				t.Fatal("old epoch changed original operation", e)
+			}
 			var pending bool
 			if e := conn.QueryRow(ctx, "SELECT security_pending IS NOT NULL FROM app.accounts WHERE id=$1", a.ID).Scan(&pending); e != nil {
 				t.Fatal(e)
@@ -554,21 +626,10 @@ func TestDisposableIdentity(t *testing.T) {
 			if pending != (stage == "applied") {
 				t.Fatal("epoch barrier lost pending state")
 			}
-			if _, e := conn.Exec(ctx, "UPDATE app.recovery_barrier SET epoch=$1 WHERE singleton", epoch); e != nil {
-				t.Fatal(e)
-			}
-			if stage == "applied" {
-				if e := repo.ReconcileApplied(ctx); e != nil {
-					t.Fatal("fixture receipt recovery", e)
-				}
-			}
-			if _, e := repo.Change(ctx, v, change); e != nil {
-				t.Fatal("fixture recovery failed", e)
-			}
 		})
 	}
 	t.Run("idle expiry during authorization lock wait", func(t *testing.T) {
-		v := createUser()
+		v := createUser(t)
 		conn, e := pgx.Connect(ctx, ownerURL)
 		if e != nil {
 			t.Fatal(e)
@@ -689,7 +750,7 @@ func TestDisposableIdentity(t *testing.T) {
 		if e := repo.CheckHistory(ctx); e != nil {
 			t.Fatal("unknown target blocked history", e)
 		}
-		target := createUser()
+		target := createUser(t)
 		change.OperationID = uuid.NewString()
 		change.TargetID = target.Account.ID
 		change.ExpectedRevision = 2

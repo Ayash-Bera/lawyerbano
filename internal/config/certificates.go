@@ -18,6 +18,9 @@ import (
 
 type Certificates struct {
 	Configured                bool
+	ReleaseApproved           bool
+	RecoveryFile              string                    `json:"-"`
+	Recovery                  *CertificateRecovery      `json:"-"`
 	Storage                   certificates.ObjectConfig `json:"-"`
 	Journal                   recovery.R2Config         `json:"-"`
 	Renderer                  documentrender.Config
@@ -48,8 +51,13 @@ func parseCertificates(get func(string) string, managed Identity, payments Payme
 		any = any || values[name] != ""
 	}
 	release := get("CERTIFICATE_RELEASE_APPROVED")
-	// The certificate ledger and recovery coverage are not registered by a flag.
-	if release != "" && release != "false" {
+	c.RecoveryFile = get("CERTIFICATE_RECOVERY_CONFIG")
+	any = any || c.RecoveryFile != ""
+	if release != "" && release != "false" && release != "true" {
+		return Certificates{}, ErrCertificateConfiguration
+	}
+	c.ReleaseApproved = release == "true"
+	if c.ReleaseApproved && c.RecoveryFile == "" {
 		return Certificates{}, ErrCertificateConfiguration
 	}
 	if !any && key == "" {

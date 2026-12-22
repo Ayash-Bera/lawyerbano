@@ -15,6 +15,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
+	"github.com/Ayash-Bera/lawyerbano/internal/certificatebootstrap"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
@@ -159,10 +160,12 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("initialize recording playback: %w", err)
 		}
-		certificateRuntime, err = certificateruntime.New(cfg.Certificates, certificateruntime.Dependencies{Pool: pool, Accounts: repository, Payments: financial, Live: liveStore, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
+		var closeCertificates func()
+		certificateRuntime, closeCertificates, err = certificatebootstrap.New(ctx, cfg, certificateruntime.Dependencies{Pool: pool, Accounts: repository, Payments: financial, Live: liveStore, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
 		if err != nil {
 			return fmt.Errorf("initialize certificate server: %w", err)
 		}
+		defer closeCertificates()
 		if certificateRuntime != nil && certificateRuntime.ActivationError() != nil {
 			log.Warn("certificate registration held", "error_class", "certificate_coverage_unavailable")
 		}
@@ -199,7 +202,7 @@ func run() error {
 				}
 			}
 		}()
-		defer func() { cancelReceipts(); receipts.Wait() }()
+		defer func() { certificateRuntime.Deactivate(); cancelReceipts(); receipts.Wait() }()
 	}
 	host := "127.0.0.1"
 	if cfg.Environment == "production" {
@@ -221,6 +224,7 @@ func run() error {
 		}
 		return nil
 	case <-ctx.Done():
+		certificateRuntime.Deactivate()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {

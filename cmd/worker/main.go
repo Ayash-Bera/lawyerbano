@@ -11,6 +11,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/announcements"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
+	"github.com/Ayash-Bera/lawyerbano/internal/certificatebootstrap"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
@@ -102,10 +103,11 @@ func run() error {
 	if err := liveRuntime.configureDiscovery(cfg.Media); err != nil {
 		return fmt.Errorf("initialize recording discovery planning: %w", err)
 	}
-	certificateRuntime, err := certificateruntime.New(cfg.Certificates, certificateruntime.Dependencies{Pool: pool, Accounts: accounts, Payments: financial, Live: liveRuntime.store, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
+	certificateRuntime, closeCertificates, err := certificatebootstrap.New(ctx, cfg, certificateruntime.Dependencies{Pool: pool, Accounts: accounts, Payments: financial, Live: liveRuntime.store, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
 	if err != nil {
 		return fmt.Errorf("initialize certificate worker: %w", err)
 	}
+	defer closeCertificates()
 	var coursework *db.CourseworkStore
 	var notifications *db.NotificationStore
 	var announcementDelivery *announcements.Worker
@@ -172,7 +174,7 @@ func run() error {
 		return err
 	}
 	scheduleDone := make(chan struct{})
-	defer func() { stop(); <-scheduleDone }()
+	defer func() { certificateRuntime.Deactivate(); stop(); <-scheduleDone }()
 	go func() {
 		defer close(scheduleDone)
 		ticker := time.NewTicker(5 * time.Second)

@@ -204,7 +204,7 @@ func TestDisposableLiveViewsCurrentAfterCapacityWait(t *testing.T) {
 		t.Run(map[bool]string{false: "current", true: "expired"}[expired], func(t *testing.T) {
 			f := newCapacityFixture(t)
 			o := f.purchase(t, f.student)
-			c := f.change(f.start)
+			c := f.change(f.start.Add(2 * time.Hour))
 			scheduleConfirm(t, f.scheduleFixture, c)
 			boundary := scheduleNow(t, f.liveTestFixture).Add(2 * time.Second)
 			if expired {

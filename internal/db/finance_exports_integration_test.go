@@ -624,7 +624,7 @@ func TestDisposableExportCurrentAttemptAfterReauthentication(t *testing.T) {
 	session := f.session
 	session.ID = uuid.NewString()
 	session.AccessHash = sha256.Sum256([]byte(uuid.NewString()))
-	again, err := f.accounts.CreateSession(f.ctx, identity.LoginSession{Profile: identity.Profile{Key: session.Key, Email: email, Name: name, EmailVerified: true}, SecurityRevision: revision, Session: session})
+	again, err := f.accounts.CreateSession(f.ctx, identity.LoginSession{AccessIssuedAt: time.Now().UTC(), Profile: identity.Profile{Key: session.Key, Email: email, Name: name, EmailVerified: true}, SecurityRevision: revision, Session: session})
 	if err != nil {
 		t.Fatal(err)
 	}

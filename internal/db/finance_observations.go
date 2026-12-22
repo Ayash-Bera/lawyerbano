@@ -79,7 +79,11 @@ func (s *PaymentStore) observeRefunds(ctx context.Context, id string, observatio
 		if !v.Confirmed {
 			return nil, checkout.ErrRecovery
 		}
-		offer, err := currentQuotedOffer(ctx, tx, v.Snapshot)
+		var clock *paymentObservationClock
+		if s.observationClock != nil {
+			clock = s.observationClock.Load()
+		}
+		offer, err := currentQuotedOfferWithClock(ctx, tx, v.Snapshot, clock)
 		if err != nil {
 			return nil, err
 		}
@@ -105,10 +109,10 @@ func (s *PaymentStore) observeRefunds(ctx context.Context, id string, observatio
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		if err = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&decision.CommitTime); err != nil {
+		decision.CommitTime, err = clock.decisionTime(ctx, tx)
+		if err != nil {
 			return nil, err
 		}
-		decision.CommitTime = decision.CommitTime.UTC()
 		hash, err := hex.DecodeString(v.SnapshotHash)
 		if err != nil {
 			return nil, checkout.ErrRecovery

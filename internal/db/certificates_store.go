@@ -39,6 +39,7 @@ type CertificateStore struct {
 	journal     recovery.EvidenceJournal
 	options     CertificateOptions
 	queueCursor atomic.Int64
+	counted     bool
 }
 
 func NewCertificateStore(pool *pgxpool.Pool, accounts *IdentityStore, payments *PaymentStore, attendance CertificateAttendance, journal recovery.EvidenceJournal, options CertificateOptions) *CertificateStore {
@@ -106,6 +107,7 @@ func certificateConfirmedCandidate(o certificateOperation) (certificateIntent, e
 type certificateHistory struct {
 	Epoch, Revision int64
 	Operations      []certificateOperation
+	Counted         *certificateCountedHistory
 }
 type certificateProof struct {
 	Security securityHistory
@@ -152,7 +154,16 @@ func certificateHistoryAt(ctx context.Context, tx pgx.Tx) (certificateHistory, e
 		}
 		h.Operations = append(h.Operations, o)
 	}
-	return h, rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return h, err
+	}
+	counted, err := certificateCountedHistoryAt(ctx, tx)
+	if err != nil {
+		return h, err
+	}
+	h.Counted = &counted
+	return h, nil
 }
 func (s *CertificateStore) proof(ctx context.Context, own, minimum string) (certificateProof, error) {
 	var p certificateProof
@@ -174,7 +185,12 @@ func (s *CertificateStore) proof(ctx context.Context, own, minimum string) (cert
 	if p.History.Epoch != p.Security.Epoch {
 		return p, certificates.ErrRecovery
 	}
-	if err = certificateLegacyHistory(p.History); err != nil {
+	if s.counted {
+		err = validateCertificateCountedHistory(p.History)
+	} else {
+		err = certificateLegacyHistory(p.History)
+	}
+	if err != nil {
 		return p, err
 	}
 	records := []recovery.Evidence{}
@@ -220,6 +236,18 @@ func (s *CertificateStore) lockProof(ctx context.Context, tx pgx.Tx, p certifica
 	}
 	if err := lockAnchors(ctx, tx, false, ids...); err != nil {
 		return err
+	}
+	if s.counted {
+		if s.payments == nil {
+			return certificates.ErrUnavailable
+		}
+		if _, _, err := s.payments.lock(ctx, tx); err != nil {
+			return err
+		}
+		var revision int64
+		if err := tx.QueryRow(ctx, "SELECT app.lock_live_guard()").Scan(&revision); err != nil {
+			return err
+		}
 	}
 	var epoch int64
 	if err := tx.QueryRow(ctx, "SELECT app.lock_recovery_epoch()").Scan(&epoch); err != nil {
@@ -316,6 +344,17 @@ type certificateEffect func(context.Context, pgx.Tx, certificateOperation, certi
 
 func (s *CertificateStore) critical(ctx context.Context, c certificateCommand, authorize certificateAuthorize, build certificateBuild, reserve certificateEffect, apply certificateEffect, confirm certificateEffect) (certificates.Receipt, error) {
 	var empty certificates.Receipt
+	if counted, ok := ctx.Value(certificateCountedKey{}).(*certificateCountedCommand); ok && counted.cut != nil {
+		c.Anchors = append(c.Anchors, counted.cut.anchors...)
+		original := authorize
+		authorize = func(ctx context.Context, tx pgx.Tx) (live.Authority, error) {
+			a, err := original(ctx, tx)
+			if err != nil {
+				return a, err
+			}
+			return a, counted.cut.checkAt(ctx, tx)
+		}
+	}
 	request := certificateJSON(c.Request)
 	if len(request) > certificates.MaxSnapshotBytes {
 		return empty, certificates.ErrValidation
@@ -362,6 +401,10 @@ func (s *CertificateStore) critical(ctx context.Context, c certificateCommand, a
 		if _, err := authorize(ctx, tx); err != nil {
 			return err
 		}
+		if s.counted && (c.Kind == "command_close" || c.Kind == "command_fence") {
+			// Terminal receipts settle an already reserved inventory; they never admit domain effects.
+			return ctx.Err()
+		}
 		return checkCertificateWindowAt(ctx, tx, phaseUntil)
 	})
 	o, err := withCertificateTx(commitContext, s.pool, func(ctx context.Context, tx pgx.Tx) (certificateOperation, error) {
@@ -396,6 +439,11 @@ func (s *CertificateStore) critical(ctx context.Context, c certificateCommand, a
 		if err = prepareCertificateWindow(ctx, tx, &i); err != nil {
 			return old, err
 		}
+		if s.counted {
+			if err = s.prepareCountedIntentAt(ctx, tx, p.History, &i); err != nil {
+				return old, err
+			}
+		}
 		phaseUntil = i.PreparedUntil
 		old = certificateOperation{ID: c.ID, Kind: c.Kind, ActorID: c.ActorID, BatchID: c.BatchID, TaskID: c.TaskID, State: "prepared", Epoch: i.Epoch, Hash: hashBytes(request), Intent: certificateJSON(i), CreatedAt: i.CreatedAt, AdmittedAt: i.AdmittedAt, AdmissionUntil: i.AdmissionUntil, PreparedUntil: i.PreparedUntil}
 		if len(old.Intent) > certificates.MaxSnapshotBytes {
@@ -410,6 +458,11 @@ func (s *CertificateStore) critical(ctx context.Context, c certificateCommand, a
 		_, err = tx.Exec(ctx, "INSERT INTO app.certificate_operations(id,kind,actor_id,batch_id,request_hash,intent,source_epoch,state,task_id,created_at,admitted_at,admission_until,prepared_until) VALUES($1,$2,$3,$4,$5,$6,$7,'prepared',nullif($8,'')::uuid,$9,$10,$11,$12)", old.ID, old.Kind, old.ActorID, old.BatchID, old.Hash, old.Intent, old.Epoch, old.TaskID, old.CreatedAt, old.AdmittedAt, old.AdmissionUntil, old.PreparedUntil)
 		if err != nil {
 			return old, err
+		}
+		if s.counted {
+			if err = s.chargeCountedAt(ctx, tx, p.History, old, i); err != nil {
+				return old, err
+			}
 		}
 		if reserve != nil {
 			if _, err = reserve(ctx, tx, old, i); err != nil {
@@ -472,6 +525,9 @@ func (s *CertificateStore) critical(ctx context.Context, c certificateCommand, a
 				return o, err
 			}
 			o.Result = certificateJSON(result)
+			if len(o.Result) > certificates.MaxSnapshotBytes || len(certificateReceipt(o)) > certificates.MaxSnapshotBytes {
+				return o, certificates.ErrValidation
+			}
 			o.State = "applied"
 			_, err = tx.Exec(ctx, "UPDATE app.certificate_operations SET state='applied',result=$2 WHERE id=$1 AND state='prepared'", o.ID, o.Result)
 			if err != nil {
@@ -523,6 +579,11 @@ func (s *CertificateStore) critical(ctx context.Context, c certificateCommand, a
 		}
 		if err = s.checkProof(ctx, tx, p); err != nil {
 			return err
+		}
+		if s.counted {
+			if err = s.settleCountedConfirmationAt(ctx, tx, o, i); err != nil {
+				return err
+			}
 		}
 		if _, err = tx.Exec(ctx, "UPDATE app.certificate_operations SET state='confirmed' WHERE id=$1 AND state='applied'", o.ID); err != nil {
 			return err

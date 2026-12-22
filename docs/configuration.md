@@ -369,6 +369,7 @@ including the supplied values in the error.
 | `CERTIFICATE_CONTENT_VERSION`, `CERTIFICATE_OPERATOR`, `CERTIFICATE_SIGNATORY`, `CERTIFICATE_ATTENDANCE_BASIS`, `CERTIFICATE_COMPLETION_CONVENTION` | Explicit approved content; the supported date convention is `approved_calendar_date` |
 | `CERTIFICATE_RETENTION_POLICY`, `CERTIFICATE_RECORD_UNTIL`, `CERTIFICATE_DOCUMENT_UNTIL`, `CERTIFICATE_PUBLIC_UNTIL` | Approved policy identifier and future UTC RFC3339 deadlines with at most microsecond precision; document/public deadlines cannot exceed record retention |
 | `CERTIFICATE_FILES_ORIGIN`, `CERTIFICATE_PUBLIC_ORIGIN` | Exact HTTPS origins without paths or queries; the file hostname must differ from the public and application hostnames |
+| `CERTIFICATE_RECOVERY_CONFIG` | Absolute path to the private canonical recovery input described below; required for release |
 
 The concrete backend shares the existing account, payment and live repositories
 and builds the real attendance repository, certificate repository, bounded
@@ -377,13 +378,14 @@ or payment provider. PDF objects use `certificates/v1/`; encrypted receipts use
 the disjoint `certificate-receipts/v1/` namespace. Storage construction does not
 verify credentials, retention policy or vendor behavior.
 
-Configuration does not release certificate effects. `CERTIFICATE_RELEASE_APPROVED`
-cannot enable them and is rejected unless absent or `false`. The typed counted
-certificate ledger, complete recovery coverage and exclusion from competing queue
-readers remain required integration gates. Until those joins are implemented and
-verified, the concrete runtime exposes no API repository, polling worker or
-reconciliation effect. The file hostname stays on its cookie-free handler and
-does not fall through to application routes.
+`CERTIFICATE_RELEASE_APPROVED` defaults to held. Exact `true` requires the complete
+certificate group and `CERTIFICATE_RECOVERY_CONFIG`; approval alone fails
+configuration. The counted ledger, four-domain recovery registry and competing
+queue-reader exclusions are implemented. Startup still exposes no certificate
+API, worker or reconciliation effect until the concrete runtime authenticates
+the supplied recovery evidence and verifies counted schema, inventory and queue
+readiness. A failed activation remains held. The file hostname stays on its
+cookie-free handler and does not fall through to application routes.
 
 Certificate tasks retain their original 30-minute admission horizon, at most five
 deliveries, 150-second attempt deadline and 180-second visibility lease. The
@@ -392,6 +394,47 @@ renderer retains its independent 20-second work and bounded 5-second cleanup,
 and denied network. These ceilings do not establish that a workload fits.
 Operator/content approval, actual runtime and font evidence, private storage and
 file/public domain proofs remain external requirements.
+
+The recovery input is a regular file with no group or other permissions, no
+symlink at the configured path, and at most 1MiB. Central configuration reads it
+once. Unknown or duplicate fields, extra whitespace, trailing data and
+noncanonical encodings are rejected. Produce its bytes with the Go JSON encoder
+using `config.CertificateRecovery`; do not put the file in the repository.
+It contains these fields in their declared order:
+
+| JSON field | Input |
+| --- | --- |
+| `version` | `1` |
+| `target_database_url` | Least-privileged connection to the distinct, already restored and held database named by `restore.target`; production retains the required Supabase transaction pooler and `verify-full` TLS checks |
+| `storage` | `account_id`, `access_key_id`, `secret_access_key`, `bucket` for retained recovery objects |
+| `binding` | Approved recovery `environment` and `lineage` |
+| `encryption_key_id`, `encryption_key` | Retained snapshot key identifier and 32 bytes encoded as standard base64 |
+| `signing_key_id`, `signing_public_key` | Retained snapshot signing identifier and 32-byte public verification key encoded as standard base64 |
+| `control_public_keys` | Map of trusted control signing identifiers to base64 public keys, including the snapshot signing key |
+| `restore` | Exact `recovery.RestoreContract`: authenticated checkpoint, signed hold head, `drill-<UUID>` target, source epoch, schema digest, all four ledger snapshots and quarantine inventory |
+
+The file supplies inputs, not authenticated proof. Startup composes read-only
+snapshot and control readers, independent security/finance/live/certificate
+journals, private PDF storage and the existing attendance-report cipher. It
+does not create a checkpoint, restore a database, quarantine work or release a
+hold. No operator signing private key is needed. The runtime must validate the
+signed retained checkpoint, exact source history, distinct held target, schema,
+queue exclusion, original attendance/payment evidence and retained PDF bytes
+before exposing certificate routes or a worker. Failed activation stays held.
+Cleanup deactivates the runtime before closing its target connection pool.
+
+The browser uses `NEXT_PUBLIC_CERTIFICATE_FILES_ORIGIN` for certificate downloads
+and `NEXT_PUBLIC_ATTACHMENTS_FILES_ORIGIN` for course-file downloads. Each is an
+exact HTTPS origin matching its backend file origin. Unset values disable that
+download action. These values are public build inputs, never credentials. File
+requests omit cookies and authorization headers and reject redirects.
+
+Certificate staff commands first read the authorized
+`/v1/certificate-command-heads/{channel}` endpoint. Each command preserves its
+original JSON bytes, `Idempotency-Key` and `X-Command-Generation` through retries.
+A timeout or conflict does not authorize a new command. Keep the original tab
+open until its result is resolved; pending commands warn before navigation.
+
 ## Operational diagnostics
 
 `OPERATIONS_RECORDER_CAPACITY` is an integer from 1 to 256 (default 64).

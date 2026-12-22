@@ -95,11 +95,56 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	defer func() {
+		cancel()
+		pool.Close()
+	}()
+	owner, err := pgx.Connect(ctx, ownerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := owner.Close(cleanup); err != nil {
+			t.Error("close managed fixture owner", err)
+		}
+	}()
+	var fixtureHeld, fixtureBootstrapped bool
+	var fixtureFinancialRevision, fixtureLiveRevision int64
+	if err := owner.QueryRow(ctx, "SELECT b.held,s.bootstrap_complete,f.revision,l.revision FROM app.recovery_barrier b CROSS JOIN app.security_guard s CROSS JOIN app.financial_guard f CROSS JOIN app.live_guard l").Scan(&fixtureHeld, &fixtureBootstrapped, &fixtureFinancialRevision, &fixtureLiveRevision); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := owner.Exec(cleanup, "TRUNCATE app.courses,app.accounts,app.identity_security,app.security_operations,app.financial_operations,app.live_operations,app.payment_events,pgmq.q_lawyerbano_jobs,pgmq.a_lawyerbano_jobs CASCADE"); err != nil {
+			t.Error("isolate managed fixture", err)
+		}
+		if _, err := owner.Exec(cleanup, "UPDATE app.security_guard SET bootstrap_complete=$1 WHERE singleton", fixtureBootstrapped); err != nil {
+			t.Error("restore managed fixture bootstrap", err)
+		}
+		if _, err := owner.Exec(cleanup, "UPDATE app.financial_guard SET revision=$1 WHERE singleton", fixtureFinancialRevision); err != nil {
+			t.Error("restore managed fixture financial revision", err)
+		}
+		if _, err := owner.Exec(cleanup, "UPDATE app.live_guard SET revision=$1 WHERE singleton", fixtureLiveRevision); err != nil {
+			t.Error("restore managed fixture live revision", err)
+		}
+		if _, err := owner.Exec(cleanup, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", fixtureHeld); err != nil {
+			t.Error("restore managed fixture recovery hold", err)
+		}
+	}()
+	if _, err := owner.Exec(ctx, "UPDATE app.recovery_barrier SET held=false WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
 	journal := &diskTestJournal{directory: t.TempDir()}
 	probe := &localJournalProbe{diskTestJournal: journal}
 	repository := db.NewIdentityStore(pool, probe)
 	startupHistoryErr := repository.CheckHistory(ctx)
+	if startupHistoryErr != nil {
+		t.Fatal("managed fixture startup history", startupHistoryErr)
+	}
 	fixture := newManagedTLSFixture(t)
 	providerServer := fixture.server
 	nonce, challenge := fixture.nonce, fixture.challenge
@@ -118,6 +163,7 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	}
 	store := db.NewStore(pool, []byte(strings.Repeat("y", 32)))
 	identityOptions := &IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, FrontendOrigin: "http://127.0.0.1:3104"}
+	identityOptions.SetReady(true)
 	router := New(Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: []string{"http://127.0.0.1:3104"}, Identity: identityOptions})
 	var cookie *http.Cookie
 	csrf := ""
@@ -183,13 +229,13 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 	if !a.ProfileComplete {
 		t.Fatal("profile not persisted")
 	}
-	runPurchaseHTTPJourney(t, ctx, ownerURL, pool, repository, journal, identityOptions, cookie, csrf, a.ID)
 	if _, err := repository.Bootstrap(ctx, a.ID, uuid.NewString()); err != nil {
 		t.Fatal("operator bootstrap", err)
 	}
 	if w := request("GET", "/v1/staff/students", ""); w.Code != 200 {
 		t.Fatalf("staff read after bootstrap: %d %s", w.Code, w.Body.String())
 	}
+	runPurchaseHTTPJourney(t, ctx, ownerURL, pool, repository, identityOptions, cookie)
 	created := request("POST", "/v1/staff/courses", `{"slug":"local-http-course","title":"Local HTTP course","summary":"Local protocol test","description":"Local test content only","image_url":"","content_approval_ref":"local-test-only","reason":"Create local fixture"}`)
 	var receipt struct {
 		Data models.OperationStatus `json:"data"`
@@ -235,11 +281,6 @@ func TestDisposableManagedHTTPJourney(t *testing.T) {
 		t.Fatal("retired binding accepted", w.Code)
 	}
 	cookie = current
-	owner, err := pgx.Connect(ctx, ownerURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer owner.Close(ctx)
 	if _, err := owner.Exec(ctx, "UPDATE app.identity_security SET checked_at=now()-interval '6 minutes'"); err != nil {
 		t.Fatal(err)
 	}

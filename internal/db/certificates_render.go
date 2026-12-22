@@ -189,26 +189,7 @@ func (s *CertificateStore) renderResult(parent context.Context, m jobs.Message, 
 		return certificateResult{Receipt: certificates.Receipt{OperationID: o.ID, ResourceID: a.IssueID, Revision: rp.Allocation.Revision, State: "confirmed"}, Data: in.Candidate}, nil
 	}
 	confirm := func(ctx context.Context, tx pgx.Tx, o certificateOperation, in certificateIntent) (certificateResult, error) {
-		if reserve {
-			_, err := tx.Exec(ctx, "INSERT INTO app.certificate_render_digests(issue_id,operation_id,artifact) VALUES($1,$2,$3)", a.IssueID, o.ID, in.Candidate)
-			return certificateResult{}, err
-		}
-		if _, err := tx.Exec(ctx, "INSERT INTO app.certificate_artifacts(issue_id,operation_id,body,body_hash) VALUES($1,$2,$3,$4)", a.IssueID, o.ID, in.Candidate, hashBytes(in.Candidate)); err != nil {
-			return certificateResult{}, err
-		}
-		v := rp.Allocation
-		if v.PreviousID != "" {
-			if err := certificateSetStatus(ctx, tx, v.PreviousID, v.FamilyID, o.ID, "replaced", "replacement_issued", v.IssueID); err != nil {
-				return certificateResult{}, err
-			}
-			if err := certificateNotification(ctx, tx, v.PreviousID, o.ID, v.Acceptance.Enrollment.StudentID, "replaced"); err != nil {
-				return certificateResult{}, err
-			}
-		}
-		if err := certificateSetStatus(ctx, tx, v.IssueID, v.FamilyID, o.ID, "valid", "", v.FinalizationID); err != nil {
-			return certificateResult{}, err
-		}
-		return certificateResult{}, certificateNotification(ctx, tx, v.IssueID, o.ID, v.Acceptance.Enrollment.StudentID, "issued")
+		return certificateResult{}, s.confirmAppliedCertificateAt(ctx, tx, o, in)
 	}
 	ctx = certificateFenceContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if rp.Check == nil {

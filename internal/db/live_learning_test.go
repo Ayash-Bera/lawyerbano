@@ -176,26 +176,20 @@ func TestDisposableLiveLearningOriginalQuoteAfterDispute(t *testing.T) {
 	if err != nil {
 		t.Fatal("original binding", err)
 	}
-	batch := uuid.NewString()
-	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,published,schedule_disclosure,schedule_approval_ref,policy_version_id) SELECT $1,course_id,'Unpaid second batch',starts_at,sales_open_at,sales_close_at,true,schedule_disclosure,schedule_approval_ref,policy_version_id FROM app.batches WHERE id=$2`, batch, f.request.BatchID); err != nil {
-		t.Fatal(err)
-	}
-	price, err := f.accounts.CatalogueChange(f.ctx, sa, catalog.Change{OperationID: uuid.NewString(), Kind: "price_create", BatchID: batch, ExpectedRevision: 1, Reason: "Local second batch price", Price: catalog.PriceVersion{TotalPaise: 11800, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "local-test"}})
-	if err != nil {
-		t.Fatal("confirmed price", err)
-	}
-	if _, err = f.owner.Exec(f.ctx, "UPDATE app.batches SET price_version_id=$2 WHERE id=$1", batch, price.ResourceID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.tax_profile_versions(id,price_version_id,approval_ref,applicability_ref,total_paise,base_paise,total_tax_paise,components) SELECT $1,$2,approval_ref,applicability_ref,total_paise,base_paise,total_tax_paise,components FROM app.tax_profile_versions WHERE price_version_id=$3`, uuid.NewString(), price.ResourceID, f.request.PriceVersionID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.owner.Exec(f.ctx, `INSERT INTO app.instructor_assignments(id,course_id,batch_id,account_id,grantor_id,starts_at,operation_id) SELECT $1,course_id,$2,account_id,grantor_id,starts_at,operation_id FROM app.instructor_assignments WHERE batch_id=$3 LIMIT 1`, uuid.NewString(), batch, f.request.BatchID); err != nil {
-		t.Fatal(err)
-	}
-	quote, err := f.store.CreateQuote(f.ctx, f.session, uuid.NewString(), checkout.QuoteRequest{BatchID: batch, PriceVersionID: price.ResourceID, PolicyVersionID: f.request.PolicyVersionID})
+	second := f
+	second.request = f.offerBatch(t, o.Order.Quote.CourseID, time.Time{})
+	second.request.PolicyVersionID = f.request.PolicyVersionID
+	batch := second.request.BatchID
+	f.editPublishedBatch(t, sa, batch, func(view *catalog.StaffBatch) {
+		view.PolicyVersionID = &second.request.PolicyVersionID
+	})
+	second.tax(t)
+	quote, err := f.quotes.CreateQuote(f.ctx, f.session, uuid.NewString(), second.request)
 	if err != nil {
 		t.Fatal("valid unpaid quote", err)
+	}
+	if quote.CourseID != o.Order.Quote.CourseID || quote.BatchID == o.Order.Quote.BatchID || quote.PolicyVersionID != o.Order.Quote.PolicyVersionID {
+		t.Fatal("second batch did not retain course and policy")
 	}
 	if _, err = f.pool.Exec(f.ctx, "UPDATE app.checkout_orders SET quote_id=$2,batch_id=$3 WHERE id=$1", o.Order.ID, quote.ID, batch); err != nil {
 		t.Fatal(err)

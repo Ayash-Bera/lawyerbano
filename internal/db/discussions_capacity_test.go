@@ -51,7 +51,7 @@ func TestDisposableDiscussionsClassSubstituteIsNotBatchInstructor(t *testing.T) 
 	substitute := scheduleSession(t, f.scheduleFixture, "instructor")
 	scheduleReadyHost(t, f.liveTestFixture, substitute.Account.ID, "t10-substitute")
 	f.assign(t, substitute.Account.ID, f.start.Add(-3*time.Hour), f.start.Add(24*time.Hour))
-	c := f.change(f.start)
+	c := f.change(f.start.Add(2 * time.Hour))
 	c.Proposal.SubstituteID = &substitute.Account.ID
 	scheduleConfirm(t, f.scheduleFixture, c)
 	class, err := f.store.StaffClass(f.ctx, f.session, c.OperationID)

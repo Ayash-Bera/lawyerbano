@@ -70,3 +70,16 @@ func TestCallbackForwardedHeaderLines(t *testing.T) {
 		t.Fatal("header lines lost chain order")
 	}
 }
+
+func TestCertificateCommandPreflight(t *testing.T) {
+	const origin = "https://app.example.test"
+	r := httptest.NewRequest(http.MethodOptions, "/v1/batches/batch/certificates/finalizations", nil)
+	r.Header.Set("Origin", origin)
+	r.Header.Set("Access-Control-Request-Method", "POST")
+	r.Header.Set("Access-Control-Request-Headers", "content-type,idempotency-key,x-csrf-token,x-command-generation")
+	w := httptest.NewRecorder()
+	New(Options{Origins: []string{origin}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent || w.Header().Get("Access-Control-Allow-Origin") != origin || !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "X-Command-Generation") {
+		t.Fatal("counted certificate preflight denied")
+	}
+}

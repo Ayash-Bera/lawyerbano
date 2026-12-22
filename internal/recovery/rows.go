@@ -10,21 +10,22 @@ import (
 type ColumnType string
 
 const (
-	TextColumn     ColumnType = "text"
-	UUIDColumn     ColumnType = "uuid"
-	BoolColumn     ColumnType = "boolean"
-	IntColumn      ColumnType = "integer"
-	BigIntColumn   ColumnType = "bigint"
-	SmallIntColumn ColumnType = "smallint"
-	BytesColumn    ColumnType = "bytea"
-	JSONColumn     ColumnType = "jsonb"
-	TimeColumn     ColumnType = "timestamp with time zone"
-	DateColumn     ColumnType = "date"
+	TextColumn      ColumnType = "text"
+	UUIDColumn      ColumnType = "uuid"
+	BoolColumn      ColumnType = "boolean"
+	IntColumn       ColumnType = "integer"
+	BigIntColumn    ColumnType = "bigint"
+	SmallIntColumn  ColumnType = "smallint"
+	BytesColumn     ColumnType = "bytea"
+	JSONColumn      ColumnType = "jsonb"
+	TimeColumn      ColumnType = "timestamp with time zone"
+	DateColumn      ColumnType = "date"
+	TextArrayColumn ColumnType = "text[]"
 )
 
 func (t ColumnType) Valid() bool {
 	switch t {
-	case TextColumn, UUIDColumn, BoolColumn, IntColumn, BigIntColumn, SmallIntColumn, BytesColumn, JSONColumn, TimeColumn, DateColumn:
+	case TextColumn, UUIDColumn, BoolColumn, IntColumn, BigIntColumn, SmallIntColumn, BytesColumn, JSONColumn, TimeColumn, DateColumn, TextArrayColumn:
 		return true
 	}
 	return false
@@ -36,9 +37,10 @@ type Column struct {
 	Nullable bool       `json:"nullable"`
 }
 type Cell struct {
-	Null  bool           `json:"null"`
-	Text  string         `json:"text"`
-	Probe *ProbeFieldRef `json:"probe,omitempty"`
+	Null   bool            `json:"null"`
+	Text   string          `json:"text"`
+	Probe  *ProbeFieldRef  `json:"probe,omitempty"`
+	Binary *BinaryFieldRef `json:"binary,omitempty"`
 }
 type TableSchema struct {
 	Version          int      `json:"version"`
@@ -59,11 +61,12 @@ type QuarantinedRecord struct {
 	Classification string `json:"classification"`
 }
 type CriticalCut struct {
-	Manifest   Manifest            `json:"manifest"`
-	Tables     []TableImage        `json:"tables"`
-	Evidence   []DomainEvidence    `json:"evidence"`
-	Quarantine []QuarantinedRecord `json:"quarantine"`
-	ProbeParts []ProbeFieldPart    `json:"probe_parts"`
+	Manifest    Manifest            `json:"manifest"`
+	Tables      []TableImage        `json:"tables"`
+	Evidence    []DomainEvidence    `json:"evidence"`
+	Quarantine  []QuarantinedRecord `json:"quarantine"`
+	ProbeParts  []ProbeFieldPart    `json:"probe_parts"`
+	BinaryParts []BinaryFieldPart   `json:"binary_parts,omitempty"`
 }
 type DomainEvidence struct {
 	Domain  Domain     `json:"domain"`
@@ -71,7 +74,7 @@ type DomainEvidence struct {
 }
 
 func (c Cell) Validate(column Column) error {
-	if c.Probe != nil {
+	if c.Probe != nil || c.Binary != nil {
 		return ErrHeld
 	}
 	if !column.Type.Valid() || len(c.Text) > MaxRowBytes {
@@ -116,6 +119,10 @@ func (c Cell) Validate(column Column) error {
 		if !json.Valid([]byte(c.Text)) {
 			return ErrHeld
 		}
+	case TextArrayColumn:
+		if len(c.Text) < 2 || c.Text[0] != '{' || c.Text[len(c.Text)-1] != '}' {
+			return ErrHeld
+		}
 	case TimeColumn, DateColumn:
 		if len(c.Text) < 10 || len(c.Text) > 64 {
 			return ErrHeld
@@ -125,7 +132,7 @@ func (c Cell) Validate(column Column) error {
 }
 func (t TableImage) Validate() error {
 	s := t.Schema
-	if s.Version != 1 || !journalName.MatchString(s.Name) || !s.Domain.Valid() || len(s.Columns) == 0 || len(s.Columns) > 128 || len(s.PrimaryKey) == 0 || len(s.PrimaryKey) > 8 || !validDigest(s.ConstraintDigest) || len(t.Rows) > MaxTableRows {
+	if (s.Version != 1 && s.Version != 2) || !journalName.MatchString(s.Name) || !s.Domain.Valid() || (s.Version == 1 && s.Domain == Certificate) || len(s.Columns) == 0 || len(s.Columns) > 128 || len(s.PrimaryKey) == 0 || len(s.PrimaryKey) > 8 || !validDigest(s.ConstraintDigest) || len(t.Rows) > MaxTableRows {
 		return ErrHeld
 	}
 	seen := map[string]bool{}
@@ -145,6 +152,12 @@ func (t TableImage) Validate() error {
 			return ErrHeld
 		}
 		for i, c := range row {
+			if c.Binary != nil {
+				if validateBinaryReference(s, row, i) != nil {
+					return ErrHeld
+				}
+				continue
+			}
 			if c.Probe != nil {
 				if validateProbeReference(s, row, i) != nil {
 					return ErrHeld

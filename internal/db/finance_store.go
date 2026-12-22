@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
@@ -22,14 +24,39 @@ type PaymentOptions struct {
 	MaximumPaise           int64
 }
 type PaymentStore struct {
-	pool     *pgxpool.Pool
-	accounts *IdentityStore
-	journal  recovery.EvidenceJournal
-	options  PaymentOptions
+	pool             *pgxpool.Pool
+	accounts         *IdentityStore
+	journal          recovery.EvidenceJournal
+	options          PaymentOptions
+	observationClock *atomic.Pointer[paymentObservationClock]
 }
 
 func NewPaymentStore(pool *pgxpool.Pool, accounts *IdentityStore, journal recovery.EvidenceJournal, options PaymentOptions) *PaymentStore {
-	return &PaymentStore{pool, accounts, journal, options}
+	return &PaymentStore{pool: pool, accounts: accounts, journal: journal, options: options, observationClock: &atomic.Pointer[paymentObservationClock]{}}
+}
+
+// Tests install an immutable snapshot; nil preserves the distinct wall and database clocks.
+type paymentObservationClock struct {
+	at time.Time
+}
+
+func (c *paymentObservationClock) now() time.Time {
+	if c != nil {
+		return c.at
+	}
+	return time.Now()
+}
+
+func (c *paymentObservationClock) decisionTime(ctx context.Context, tx pgx.Tx) (time.Time, error) {
+	var now time.Time
+	// Always read after the locks, including in tests, so query failures remain visible.
+	if err := tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
+		return time.Time{}, err
+	}
+	if c != nil {
+		return c.at, nil
+	}
+	return now.UTC(), nil
 }
 
 type financialResult struct {

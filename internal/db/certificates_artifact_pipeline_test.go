@@ -60,7 +60,7 @@ func (p *certificatePipelineTransport) RoundTrip(r *http.Request) (*http.Respons
 	if err := r.Context().Err(); err != nil {
 		return nil, err
 	}
-	if r.URL.Scheme != "https" || r.URL.Host != "certificate-pipeline."+strings.Repeat("a", 32)+".r2.cloudflarestorage.com" || r.URL.RawPath != "" || r.Header.Get("Authorization") == "" || r.Header.Get("Cookie") != "" {
+	if r.URL.Scheme != "https" || r.URL.Host != "certificate-pipeline."+strings.Repeat("a", 32)+".r2.cloudflarestorage.com" || (r.URL.RawPath != "" && r.URL.RawPath != r.URL.Path) || r.Header.Get("Authorization") == "" || r.Header.Get("Cookie") != "" {
 		p.t.Error("SDK escaped isolated signed storage origin")
 		return nil, certificates.ErrUnavailable
 	}

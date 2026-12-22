@@ -17,7 +17,7 @@ import (
 func TestDisposableLiveAccessOwnerExpiryAfterPurchaseWait(t *testing.T) {
 	for _, expire := range []bool{false, true} {
 		t.Run(map[bool]string{false: "current", true: "owner_expired"}[expire], func(t *testing.T) {
-			f := newFinanceFixture(t)
+			f := newFinanceBaseFixture(t)
 			sa, instructor := f.actor(t, "super_admin"), f.actor(t, "instructor")
 			if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 				t.Fatal(err)
@@ -53,13 +53,12 @@ func TestDisposableLiveAccessOwnerExpiryAfterPurchaseWait(t *testing.T) {
 			f.request.BatchID = apply(catalog.Change{Kind: "batch_create", Batch: batch})
 			f.request.PolicyVersionID = apply(catalog.Change{Kind: "policy_create", Policy: catalog.PolicyVersion{Terms: "Local test policy", ApprovalRef: "synthetic"}})
 			f.request.PriceVersionID = apply(catalog.Change{Kind: "price_create", BatchID: f.request.BatchID, Price: catalog.PriceVersion{TotalPaise: 11800, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "synthetic"}})
-			apply(catalog.Change{Kind: "assignment_create", Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: course}, StartsAt: start.Add(-time.Hour), ExpiresAt: &until}})
+			apply(catalog.Change{Kind: "assignment_create", Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: course}, StartsAt: start.Add(-3 * time.Hour), ExpiresAt: &until}})
 			batch.PriceVersionID, batch.PolicyVersionID = &f.request.PriceVersionID, &f.request.PolicyVersionID
 			apply(catalog.Change{Kind: "batch_edit", BatchID: f.request.BatchID, Batch: batch})
 			apply(catalog.Change{Kind: "course_publication", Published: true})
 			apply(catalog.Change{Kind: "batch_publication", BatchID: f.request.BatchID, Published: true})
-			f.captured(t)
-			s := db.NewLiveStore(f.pool, f.accounts, f.store, &testEvidence{records: map[string]string{}}, db.LiveOptions{ProviderAccountID: "local-account"})
+			s := db.NewLiveStore(f.pool, f.accounts, f.store, f.liveJournal, db.LiveOptions{ProviderAccountID: "local-account"})
 			ready := func(account, user string) string {
 				id, key := uuid.NewString(), uuid.NewString()
 				if _, err := s.ChangeHost(f.ctx, sa, key, id, scheduling.HostChange{AccountID: account, ProviderUserID: user, Label: "Local host", Enabled: true, Reason: "Synthetic access fixture"}); err != nil {
@@ -86,10 +85,15 @@ func TestDisposableLiveAccessOwnerExpiryAfterPurchaseWait(t *testing.T) {
 				t.Fatal("dispatch", won, err)
 			}
 			no, approval, cloud := false, 1, "cloud"
-			meeting := live.MeetingSnapshot{ID: "12345678901", UUID: "local-occurrence", OwnerID: work.ProviderOwnerID, Topic: work.Proposal.Title, Correlation: work.CorrelationID, Status: "waiting", Timezone: "UTC", Type: 2, StartsAt: start, DurationMinutes: 60, ObservedAt: time.Now().UTC(), Settings: live.MeetingSettings{UsePMI: &no, JoinBeforeHost: &no, ApprovalType: &approval, AutoRecording: &cloud, AlternativeHosts: []string{work.ProviderInstructorID}, RegistrantNotifications: &no, RegistrantConfirmation: &no, AlternativeHostNotifications: &no}}
+			meeting := live.MeetingSnapshot{ID: "12345678901", UUID: "local-occurrence", OwnerID: work.ProviderOwnerID, Topic: work.Proposal.Title, Correlation: work.CorrelationID, Status: "waiting", Timezone: "UTC", Type: 2, StartsAt: start, DurationMinutes: 60, ObservedAt: time.Now().UTC(), Settings: live.MeetingSettings{UsePMI: &no, JoinBeforeHost: &no, ApprovalType: &approval, AutoRecording: &cloud, AlternativeHosts: []string{work.ProviderInstructorEmail}, RegistrantNotifications: &no, RegistrantConfirmation: &no, AlternativeHostNotifications: &no}}
 			if err = s.RecordScheduleResult(f.ctx, change.OperationID, scheduling.Result{Outcome: "scheduled", Meeting: meeting, ObservedAt: meeting.ObservedAt}); err != nil {
 				t.Fatal(err)
 			}
+			f.quotes, err = db.NewDefaultQuoteRepository(f.store, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.captured(t)
 			if id, e := db.LiveAccessAccountForTest(f.ctx, s, f.session, change.OperationID); e != nil || id != f.session.Account.ID {
 				t.Fatal("purchased positive", id, e)
 			}

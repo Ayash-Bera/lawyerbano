@@ -15,6 +15,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/live"
 	"github.com/Ayash-Bera/lawyerbano/internal/media"
+	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -136,6 +137,46 @@ func mediaPublicationAt(ctx context.Context, tx pgx.Tx, id string) (mediaPublica
 		return body, op, media.ErrRecovery
 	}
 	return body, op, nil
+}
+
+func mediaPublicationOriginal(o liveOperation) (mediaPublicationBody, bool, error) {
+	var body mediaPublicationBody
+	var intent liveIntent
+	var result liveResult
+	if o.State != "confirmed" || (o.Kind != "media_visibility" && o.Kind != "media_remove") || o.ResourceKind != "recording" ||
+		recovery.DecodeCanonical(o.Intent, &intent, 128<<10) != nil || recovery.DecodeCanonical(intent.Request, &body, 64<<10) != nil ||
+		validateMediaPublicationBody(body) != nil || body.OperationID != o.ID || body.RecordingID != o.ResourceID || o.Epoch != int64(body.Epoch) ||
+		recovery.DecodeCanonical(o.Result, &result, 128<<10) != nil || (result.Error == "") == (len(result.Data) == 0) {
+		return body, false, identity.ErrRecoveryUnavailable
+	}
+	if _, err := operationAuthority(o); err != nil {
+		return body, false, identity.ErrRecoveryUnavailable
+	}
+	kind, err := media.OperationKind(body.Change.Action)
+	if err != nil || kind != o.Kind || result.Error != "" && result.Error != "operation_aborted" && liveCode(liveCodeError(result.Error)) != result.Error ||
+		result.Error == "" && !bytes.Equal(result.Data, intent.Request) {
+		return body, false, identity.ErrRecoveryUnavailable
+	}
+	return body, result.Error == "", nil
+}
+
+func mediaPublicationOriginalAt(ctx context.Context, tx pgx.Tx, o liveOperation) error {
+	body, succeeded, err := mediaPublicationOriginal(o)
+	if err != nil {
+		return err
+	}
+	if !succeeded {
+		var exists bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.media_publications WHERE operation_id=$1)", o.ID).Scan(&exists); err != nil || exists {
+			return identity.ErrRecoveryUnavailable
+		}
+		return nil
+	}
+	retained, original, err := mediaPublicationAt(ctx, tx, o.ID)
+	if err != nil || !reflect.DeepEqual(body, retained) || original.ActorID != o.ActorID || !bytes.Equal(original.Intent, o.Intent) || !bytes.Equal(original.Result, o.Result) {
+		return identity.ErrRecoveryUnavailable
+	}
+	return nil
 }
 
 func validateMediaPublicationBody(body mediaPublicationBody) error {

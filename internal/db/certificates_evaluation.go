@@ -170,6 +170,17 @@ func (s *CertificateStore) EvaluateTask(parent context.Context, m jobs.Message) 
 	build := func(ctx context.Context, tx pgx.Tx) (any, error) {
 		v := certificateEvaluation{FinalizationID: f.ID, Tasks: []certificateChild{}}
 		if task.Body.EnrollmentID == "" {
+			if s.counted {
+				root, err := s.countedRootForTaskAt(ctx, tx, task.ID)
+				if err != nil {
+					return nil, err
+				}
+				g, err := decodeConfirmedCertificateCommandGraph(root)
+				if err != nil {
+					return nil, err
+				}
+				return certificateCapacityPage(g, task.Body)
+			}
 			rows, err := tx.Query(ctx, "SELECT order_id FROM app.purchase_enrollments WHERE batch_id=$1 AND ($2='' OR order_id>nullif($2,'')::uuid) ORDER BY order_id LIMIT 21", task.BatchID, task.Body.After)
 			if err != nil {
 				return nil, err
@@ -255,6 +266,9 @@ func (s *CertificateStore) EvaluateTask(parent context.Context, m jobs.Message) 
 			return nil, certificates.ErrUnavailable
 		}
 		v.IssueID = uuid.NewString()
+		if s.counted {
+			v.IssueID = certificateTaskID(operation, "issue", certificates.CertificateType)
+		}
 		v.NameRevision = student.Revision
 		v.Approval = f.Approval
 		serial := make([]byte, 16)
@@ -318,37 +332,7 @@ func (s *CertificateStore) EvaluateTask(parent context.Context, m jobs.Message) 
 		return certificateResult{Receipt: certificates.Receipt{OperationID: o.ID, ResourceID: v.FamilyID, Revision: v.Revision, State: "confirmed"}, Data: in.Candidate}, nil
 	}
 	confirm := func(ctx context.Context, tx pgx.Tx, o certificateOperation, in certificateIntent) (certificateResult, error) {
-		var v certificateEvaluation
-		if certificateDecode(in.Candidate, &v) != nil {
-			return certificateResult{}, certificates.ErrRecovery
-		}
-		if v.Acceptance != nil {
-			if v.Acceptance.Outcome.Status == certificates.NotQualifying && v.OldStatus == "valid" {
-				if err := certificateSetStatus(ctx, tx, v.PreviousID, v.FamilyID, o.ID, "revoked", "eligibility_changed", f.ID); err != nil {
-					return certificateResult{}, err
-				}
-				if err := certificateNotification(ctx, tx, v.PreviousID, o.ID, v.Acceptance.Enrollment.StudentID, "revoked"); err != nil {
-					return certificateResult{}, err
-				}
-			}
-			head := v.PreviousID
-			if v.IssueID != "" {
-				head = v.IssueID
-			}
-			tag, err := tx.Exec(ctx, "UPDATE app.certificate_families SET revision=$2,head_id=nullif($3,'')::uuid,pending_operation=NULL WHERE id=$1 AND revision=$4 AND pending_operation=$5", v.FamilyID, v.Revision, head, v.ExpectedRevision, o.ID)
-			if err != nil {
-				return certificateResult{}, err
-			}
-			if tag.RowsAffected() != 1 {
-				return certificateResult{}, certificates.ErrConflict
-			}
-		}
-		for _, child := range v.Tasks {
-			if err := insertCertificateTask(ctx, tx, child.ID, o.ID, o.ActorID, o.BatchID, child.Kind, child.Body); err != nil {
-				return certificateResult{}, err
-			}
-		}
-		return certificateResult{}, nil
+		return certificateResult{}, s.confirmAppliedCertificateAt(ctx, tx, o, in)
 	}
 	ctx = certificateFenceContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if check == nil {

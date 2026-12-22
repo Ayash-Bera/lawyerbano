@@ -72,6 +72,11 @@ func certificateReadLiveHistoryAt(ctx context.Context, tx pgx.Tx) (liveHistory, 
 		if err := validateCertificateReadLiveOriginal(o); err != nil {
 			return liveHistory{}, err
 		}
+		if o.Kind == "media_visibility" || o.Kind == "media_remove" {
+			if err := mediaPublicationOriginalAt(ctx, tx, o); err != nil {
+				return liveHistory{}, err
+			}
+		}
 	}
 	return h, ctx.Err()
 }
@@ -91,10 +96,16 @@ func validateCertificateReadLiveOriginal(o liveOperation) error {
 	if result.Error != "" && result.Error != "operation_aborted" && liveCode(liveCodeError(result.Error)) != result.Error {
 		return identity.ErrRecoveryUnavailable
 	}
+	if o.Kind == "media_visibility" || o.Kind == "media_remove" {
+		_, _, err := mediaPublicationOriginal(o)
+		return err
+	}
 	return nil
 }
 func commandLiveKind(kind string) bool {
 	switch kind {
+	case "media_visibility", "media_remove":
+		return true
 	case "host_change", "host_facts", "host_readiness", "teaching_change", "schedule_change", "schedule_dispatch", "schedule_result", "registration_request", "registration_dispatch", "registration_result", "participant_binding", "removal_request", "removal_evidence", "permit_issue", "permit_consume", "webhook", "webhook_apply", "live_recording", "recording_alert", "attendance_capacity", "attendance_episode", "attendance_restart", "attendance_page", "attendance_seal", "attendance_publish", "attendance_review", "attendance_correction", "attendance_command", "media_source_capacity", "media_source_admission", "media_source_file", "media_plan", "media_task_plan", "media_dispatch", "media_result", "media_readback", "media_probe_preparation", "media_probe_evidence":
 		return true
 	}
@@ -144,7 +155,7 @@ func decodeCommandCertificateLegacyIntent(raw []byte) (certificateIntent, error)
 
 func validateCommandCertificateOriginal(o certificateOperation) error {
 	switch o.Kind {
-	case "finalize", "evaluate", "render_reserve", "render", "revoke", "reissue", "correct_name":
+	case "finalize", "evaluate", "render_reserve", "render", "revoke", "reissue", "correct_name", "command_close", "command_fence":
 	default:
 		return identity.ErrRecoveryUnavailable
 	}
@@ -200,6 +211,14 @@ func commandCertificateHistoryAt(ctx context.Context, tx pgx.Tx) (certificateHis
 		return certificateHistory{}, err
 	}
 	rows.Close()
+	counted, err := certificateCountedHistoryAt(ctx, tx)
+	if err != nil {
+		return certificateHistory{}, err
+	}
+	h.Counted = &counted
+	if err = validateCertificateCountedHistory(h); err != nil {
+		return certificateHistory{}, err
+	}
 	if err = validateCertificateReadHistory(h); err != nil {
 		return certificateHistory{}, err
 	}
@@ -216,6 +235,22 @@ func validateCertificateReadHistory(h certificateHistory) error {
 			return identity.ErrRecoveryUnavailable
 		}
 		previous = o.ID
+	}
+	for _, o := range h.Operations {
+		in, err := decodeCommandCertificateIntent(o)
+		if err != nil {
+			return err
+		}
+		if in.CapacityV2 == nil {
+			continue
+		}
+		if in.CapacityV2.Component == "domain" {
+			if _, err = certificateCapacityDomainOriginal(h, o); err != nil {
+				return err
+			}
+		} else if err = validateCertificateTerminalOriginal(h, o); err != nil {
+			return err
+		}
 	}
 	return nil
 }

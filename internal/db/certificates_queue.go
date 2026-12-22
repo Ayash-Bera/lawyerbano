@@ -214,7 +214,7 @@ func (s *CertificateStore) Next(ctx context.Context) (*jobs.Message, error) {
 	var selected, own string
 	var selectedMessage int64
 	err := withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT t.id,q.msg_id,coalesce((SELECT o.id::text FROM app.certificate_operations o WHERE o.task_id=t.id AND o.state<>'confirmed' LIMIT 1),'') FROM app.certificate_tasks t JOIN pgmq.q_lawyerbano_jobs q ON q.msg_id=t.msg_id WHERE q.vt<=clock_timestamp() AND t.state IN('pending','running','complete') ORDER BY (q.msg_id<=$1),q.msg_id LIMIT 1`, s.queueCursor.Load()).Scan(&selected, &selectedMessage, &own)
+		err := tx.QueryRow(ctx, `SELECT task_id,msg_id,own_operation FROM app.peek_certificate_job($1)`, s.queueCursor.Load()).Scan(&selected, &selectedMessage, &own)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
 	"github.com/Ayash-Bera/lawyerbano/internal/models"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func localAccountDatabase(raw, role string) bool {
@@ -57,6 +58,42 @@ func newLocalAccountHandler(t *testing.T, settled *atomic.Bool) http.Handler {
 		}
 		pool.Close()
 	})
+	ownerConn, err := pgx.Connect(ctx, owner)
+	if err != nil {
+		t.Fatal("local fixture owner connection failed")
+	}
+	t.Cleanup(func() {
+		if settled != nil && !settled.Load() {
+			t.Log("local fixture owner cleanup withheld: settlement debt")
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := ownerConn.Close(cleanup); err != nil {
+			t.Error("close local fixture owner", err)
+		}
+	})
+	var fixtureHeld bool
+	if err := ownerConn.QueryRow(ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&fixtureHeld); err != nil {
+		t.Fatal("local fixture recovery state unavailable")
+	}
+	t.Cleanup(func() {
+		if settled != nil && !settled.Load() {
+			t.Log("local fixture recovery cleanup withheld: settlement debt")
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := ownerConn.Exec(cleanup, "TRUNCATE app.accounts,app.identity_security,app.security_operations CASCADE"); err != nil {
+			t.Error("isolate local account fixture", err)
+		}
+		if _, err := ownerConn.Exec(cleanup, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", fixtureHeld); err != nil {
+			t.Error("restore local fixture recovery hold", err)
+		}
+	})
+	if _, err := ownerConn.Exec(ctx, "UPDATE app.recovery_barrier SET held=false WHERE singleton"); err != nil {
+		t.Fatal("local fixture recovery bootstrap failed")
+	}
 	journalDir, err := os.MkdirTemp("", "lawyerbano-local-account-journal-")
 	if err != nil {
 		t.Fatal("local fixture journal directory unavailable")
@@ -148,41 +185,46 @@ func TestLocalAccountHTTPJourney(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	start := request("GET", "/auth/login?return_to=/account&screen_hint=signup", "")
-	if start.Code != 303 || len(start.Result().Cookies()) != 1 {
-		t.Fatal("login did not start a browser-bound transaction")
+	begin := func() (*http.Cookie, *url.URL) {
+		t.Helper()
+		start := request("GET", "/auth/login?return_to=/account&screen_hint=signup", "")
+		if start.Code != 303 || len(start.Result().Cookies()) != 1 {
+			t.Fatal("login did not start a browser-bound transaction")
+		}
+		transaction := start.Result().Cookies()[0]
+		address, err := url.Parse(start.Header().Get("Location"))
+		if err != nil || address.Scheme+"://"+address.Host != localAccountAPI || address.Path != "/__test/authorize" {
+			t.Fatal("unexpected local authorization target")
+		}
+		page := request("GET", address.RequestURI(), "")
+		if page.Code != 200 {
+			t.Fatal("local authorization page unavailable")
+		}
+		marker := `name="ticket" value="`
+		_, rest, found := strings.Cut(page.Body.String(), marker)
+		if !found {
+			t.Fatal("local authorization ticket absent")
+		}
+		ticket, _, found := strings.Cut(rest, `"`)
+		if !found {
+			t.Fatal("invalid local authorization ticket")
+		}
+		form := url.Values{"ticket": {ticket}}.Encode()
+		r := httptest.NewRequest("POST", localAccountAPI+"/__test/authorize", strings.NewReader(form))
+		r.Header.Set("Origin", localAccountAPI)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authorize := httptest.NewRecorder()
+		h.ServeHTTP(authorize, r)
+		if authorize.Code != 303 {
+			t.Fatal("synthetic authorization did not continue")
+		}
+		callback, err := url.Parse(authorize.Header().Get("Location"))
+		if err != nil || callback.Scheme+"://"+callback.Host != localAccountAPI || callback.Path != "/auth/callback" {
+			t.Fatal("invalid callback target")
+		}
+		return transaction, callback
 	}
-	transaction := start.Result().Cookies()[0]
-	address, err := url.Parse(start.Header().Get("Location"))
-	if err != nil || address.Scheme+"://"+address.Host != localAccountAPI || address.Path != "/__test/authorize" {
-		t.Fatal("unexpected local authorization target")
-	}
-	page := request("GET", address.RequestURI(), "")
-	if page.Code != 200 {
-		t.Fatal("local authorization page unavailable")
-	}
-	marker := `name="ticket" value="`
-	_, rest, found := strings.Cut(page.Body.String(), marker)
-	if !found {
-		t.Fatal("local authorization ticket absent")
-	}
-	ticket, _, found := strings.Cut(rest, `"`)
-	if !found {
-		t.Fatal("invalid local authorization ticket")
-	}
-	form := url.Values{"ticket": {ticket}}.Encode()
-	r := httptest.NewRequest("POST", localAccountAPI+"/__test/authorize", strings.NewReader(form))
-	r.Header.Set("Origin", localAccountAPI)
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	authorize := httptest.NewRecorder()
-	h.ServeHTTP(authorize, r)
-	if authorize.Code != 303 {
-		t.Fatal("synthetic authorization did not continue")
-	}
-	callback, err := url.Parse(authorize.Header().Get("Location"))
-	if err != nil || callback.Scheme+"://"+callback.Host != localAccountAPI || callback.Path != "/auth/callback" {
-		t.Fatal("invalid callback target")
-	}
+	transaction, callback := begin()
 	wrongState := *callback
 	wrongQuery := wrongState.Query()
 	wrongQuery.Set("state", "invalid")
@@ -197,6 +239,7 @@ func TestLocalAccountHTTPJourney(t *testing.T) {
 			}
 		}
 	}
+	transaction, callback = begin()
 	completed := request("GET", callback.RequestURI(), "", transaction)
 	if completed.Code != 303 || !strings.HasPrefix(completed.Header().Get("Location"), localAccountFrontend+"/account/complete-profile") {
 		t.Fatal("real callback did not reach profile continuation")

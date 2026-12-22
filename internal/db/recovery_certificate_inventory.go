@@ -20,8 +20,13 @@ func decodeCommandCertificateIntent(o certificateOperation) (certificateIntent, 
 	if !command && !graph && !reference {
 		return decodeCommandCertificateLegacyIntent(o.Intent)
 	}
-	// References require a complete-history node resolver before inventory admission.
-	if reference || !command || !graph {
+	if reference {
+		if command || graph {
+			return certificateIntent{}, identity.ErrRecoveryUnavailable
+		}
+		return decodeCertificateCommandIntent(o)
+	}
+	if !command || !graph {
 		return certificateIntent{}, identity.ErrRecoveryUnavailable
 	}
 	switch o.Kind {

@@ -149,6 +149,13 @@ type financeFixture struct {
 
 func newFinanceFixture(t *testing.T) financeFixture {
 	t.Helper()
+	f := newFinanceBaseFixture(t)
+	f.request = f.offerBatch(t, "", time.Time{})
+	return f
+}
+
+func newFinanceBaseFixture(t *testing.T) financeFixture {
+	t.Helper()
 	ownerURL, runtimeURL := os.Getenv("TEST_MIGRATION_DATABASE_URL"), os.Getenv("TEST_DATABASE_URL")
 	if ownerURL == "" || runtimeURL == "" {
 		t.Skip("disposable database variables are not set")
@@ -220,7 +227,6 @@ func newFinanceFixture(t *testing.T) financeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.request = f.offerBatch(t, "", time.Time{})
 	return f
 }
 
@@ -345,7 +351,12 @@ func (f financeFixture) offerBatch(t *testing.T, course string, start time.Time)
 }
 
 func TestDisposableFinanceAdditionalOffers(t *testing.T) {
-	f := newFinanceFixture(t)
+	f := newFinanceBaseFixture(t)
+	var courses, hosts, operations int
+	if err := f.owner.QueryRow(f.ctx, "SELECT (SELECT count(*) FROM app.courses),(SELECT count(*) FROM app.host_accounts),(SELECT count(*) FROM app.live_operations)").Scan(&courses, &hosts, &operations); err != nil || courses != 0 || hosts != 0 || operations != 0 {
+		t.Fatal("base fixture contains unused offer history", courses, hosts, operations, err)
+	}
+	f.request = f.offerBatch(t, "", time.Time{})
 	original := f.request
 	var course string
 	if err := f.owner.QueryRow(f.ctx, "SELECT course_id FROM app.batches WHERE id=$1", original.BatchID).Scan(&course); err != nil {
