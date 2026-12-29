@@ -28,12 +28,13 @@ func TestDisposablePGMQBootstrapPrivileges(t *testing.T) {
 	}
 	for _, queue := range []string{"lawyerbano_jobs", "lawyerbano_notifications", "live_media_ingest", "attendance_reports"} {
 		var tables int
-		var adminOwned, ownerTrigger bool
+		var adminOwned, ownerTrigger, ownerSequence bool
 		err := f.owner.QueryRow(f.ctx, `SELECT count(*),bool_and(c.relowner=(SELECT extowner FROM pg_extension WHERE extname='pgmq')),
- bool_or(CASE WHEN c.relkind='S' THEN false ELSE has_table_privilege('lawyerbano_owner',c.oid,'TRIGGER') END)
- FROM pg_class c WHERE c.relnamespace='pgmq'::regnamespace AND c.relname=ANY($1::text[])`, []string{"q_" + queue, "a_" + queue, "q_" + queue + "_msg_id_seq"}).Scan(&tables, &adminOwned, &ownerTrigger)
-		if err != nil || tables != 3 || !adminOwned || ownerTrigger {
-			t.Fatal("queue infrastructure ownership", queue, tables, adminOwned, ownerTrigger, err)
+ bool_or(CASE WHEN c.relkind='S' THEN false ELSE has_table_privilege('lawyerbano_owner',c.oid,'TRIGGER') END),
+ bool_or(CASE WHEN c.relkind='S' THEN has_sequence_privilege('lawyerbano_owner',c.oid,'USAGE,SELECT,UPDATE') ELSE false END)
+ FROM pg_class c WHERE c.relnamespace='pgmq'::regnamespace AND c.relname=ANY($1::text[])`, []string{"q_" + queue, "a_" + queue, "q_" + queue + "_msg_id_seq"}).Scan(&tables, &adminOwned, &ownerTrigger, &ownerSequence)
+		if err != nil || tables != 3 || !adminOwned || ownerTrigger || ownerSequence {
+			t.Fatal("queue infrastructure ownership", queue, tables, adminOwned, ownerTrigger, ownerSequence, err)
 		}
 	}
 	for _, statement := range []string{
@@ -45,6 +46,9 @@ func TestDisposablePGMQBootstrapPrivileges(t *testing.T) {
 		"CREATE TABLE pgmq.forbidden(id integer)",
 		"ALTER TABLE pgmq.q_lawyerbano_jobs ADD COLUMN forbidden text",
 		"DELETE FROM pgmq.meta WHERE false",
+		"SELECT nextval('pgmq.q_lawyerbano_jobs_msg_id_seq')",
+		"SELECT last_value FROM pgmq.q_lawyerbano_jobs_msg_id_seq",
+		"SELECT setval('pgmq.q_lawyerbano_jobs_msg_id_seq',1)",
 		"CREATE OR REPLACE FUNCTION lawyerbano_bootstrap.create_queue(text) RETURNS void LANGUAGE sql AS 'SELECT pg_catalog.pg_sleep(0)'",
 	} {
 		_, err := f.owner.Exec(f.ctx, statement)

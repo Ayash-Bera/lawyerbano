@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"net/url"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
 	"github.com/Ayash-Bera/lawyerbano/internal/notifications"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func newNotificationFixture(t *testing.T) financeFixture {
@@ -26,6 +29,38 @@ func newNotificationFixture(t *testing.T) financeFixture {
 		}
 	})
 	return f
+}
+
+func notificationArchiveTrigger(t *testing.T, f financeFixture, name string) {
+	t.Helper()
+	address, err := url.Parse(os.Getenv("TEST_MIGRATION_DATABASE_URL"))
+	if err != nil || address.Hostname() != "127.0.0.1" || address.Path != "/lawyerbano_test" || address.User.Username() != "lawyerbano_owner" {
+		t.Fatal("requires isolated disposable database")
+	}
+	address.User = url.UserPassword("postgres", "local-admin-only")
+	admin, err := pgx.Connect(f.ctx, address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := admin.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	trigger := pgx.Identifier{name}.Sanitize()
+	function := pgx.Identifier{"app", name}.Sanitize()
+	if _, err := admin.Exec(f.ctx, "CREATE TRIGGER "+trigger+" BEFORE INSERT ON pgmq.a_lawyerbano_notifications FOR EACH ROW EXECUTE FUNCTION "+function+"()"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := admin.Exec(ctx, "DROP TRIGGER "+trigger+" ON pgmq.a_lawyerbano_notifications"); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 func TestDisposableNotificationsPurchaseProjectionAndReplay(t *testing.T) {

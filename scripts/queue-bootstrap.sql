@@ -33,8 +33,7 @@ BEGIN
  END IF;
  EXECUTE format('REVOKE ALL ON pgmq.%I,pgmq.%I FROM PUBLIC,lawyerbano_runtime,lawyerbano_app',q,a);
  EXECUTE format('GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON pgmq.%I,pgmq.%I TO lawyerbano_owner',q,a);
- EXECUTE format('REVOKE ALL ON SEQUENCE pgmq.%I FROM PUBLIC,lawyerbano_runtime,lawyerbano_app',seq);
- EXECUTE format('GRANT USAGE,SELECT ON SEQUENCE pgmq.%I TO lawyerbano_owner',seq);
+ EXECUTE format('REVOKE ALL ON SEQUENCE pgmq.%I FROM PUBLIC,lawyerbano_runtime,lawyerbano_app,lawyerbano_owner',seq);
 END $$;
 CREATE FUNCTION lawyerbano_bootstrap.drop_queue(queue_name text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$

@@ -189,14 +189,15 @@ func TestDisposableNotificationsCompletedArchiveFinalFence(t *testing.T) {
 			} else {
 				effect = "UPDATE app.purchase_outbox SET payload=convert_to('{}','UTF8') WHERE kind='purchase_notification';"
 			}
-			if _, err := f.owner.Exec(f.ctx, "CREATE FUNCTION app.notification_test_archive_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+effect+" RETURN NEW; END $$; CREATE TRIGGER notification_test_archive_wait BEFORE INSERT ON pgmq.a_lawyerbano_notifications FOR EACH ROW EXECUTE FUNCTION app.notification_test_archive_wait()"); err != nil {
+			if _, err := f.owner.Exec(f.ctx, "CREATE FUNCTION app.notification_test_archive_wait() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "+effect+" RETURN NEW; END $$"); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() {
-				if _, err := f.owner.Exec(f.ctx, "DROP TRIGGER notification_test_archive_wait ON pgmq.a_lawyerbano_notifications; DROP FUNCTION app.notification_test_archive_wait()"); err != nil {
+				if _, err := f.owner.Exec(f.ctx, "DROP FUNCTION app.notification_test_archive_wait()"); err != nil {
 					t.Error(err)
 				}
 			})
+			notificationArchiveTrigger(t, f, "notification_test_archive_wait")
 			if err := s.Archive(f.ctx, m); err == nil {
 				t.Fatal("invalid final proof archived after write wait")
 			}

@@ -317,14 +317,15 @@ func TestDisposableNotificationsTerminalArchiveFinalFence(t *testing.T) {
 					}
 					effect += " IF NOT FOUND THEN RAISE EXCEPTION 'source corruption fixture missed'; END IF;"
 				}
-				if _, err := f.owner.Exec(f.ctx, "CREATE SEQUENCE app.notification_test_archive_seen; CREATE FUNCTION app.notification_test_terminal_archive() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('app.notification_test_archive_seen'); "+effect+" PERFORM nextval('app.notification_test_archive_seen'); RETURN NEW; END $$; CREATE TRIGGER notification_test_terminal_archive BEFORE INSERT ON pgmq.a_lawyerbano_notifications FOR EACH ROW EXECUTE FUNCTION app.notification_test_terminal_archive()"); err != nil {
+				if _, err := f.owner.Exec(f.ctx, "CREATE SEQUENCE app.notification_test_archive_seen; CREATE FUNCTION app.notification_test_terminal_archive() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('app.notification_test_archive_seen'); "+effect+" PERFORM nextval('app.notification_test_archive_seen'); RETURN NEW; END $$"); err != nil {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() {
-					if _, err := f.owner.Exec(f.ctx, "DROP TRIGGER notification_test_terminal_archive ON pgmq.a_lawyerbano_notifications; DROP FUNCTION app.notification_test_terminal_archive(); DROP SEQUENCE app.notification_test_archive_seen"); err != nil {
+					if _, err := f.owner.Exec(f.ctx, "DROP FUNCTION app.notification_test_terminal_archive(); DROP SEQUENCE app.notification_test_archive_seen"); err != nil {
 						t.Error(err)
 					}
 				})
+				notificationArchiveTrigger(t, f, "notification_test_terminal_archive")
 				err := s.Fail(f.ctx, m, "retry_exhausted", true)
 				if mode == "lease" && !errors.Is(err, notifications.ErrConflict) || mode != "lease" && !errors.Is(err, notifications.ErrUnavailable) && !errors.Is(err, identity.ErrRecoveryUnavailable) {
 					t.Error("unexpected final proof result", err)

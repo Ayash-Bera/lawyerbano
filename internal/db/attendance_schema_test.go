@@ -2,8 +2,11 @@ package db
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestDisposableAttendanceSchema(t *testing.T) {
@@ -70,5 +73,30 @@ func TestDisposableAttendanceSchema(t *testing.T) {
  WHERE attrelid='pgmq.q_attendance_reports'::regclass AND attname='last_read_at'
  AND atttypid='timestamptz'::regtype AND NOT attnotnull AND NOT attisdropped)`).Scan(&timestamp); err != nil || !timestamp {
 		t.Fatal("recreated attendance queue timestamp", timestamp, err)
+	}
+	var message int64
+	if err := tx.QueryRow(f.ctx, `SELECT pgmq.send('attendance_reports','{"kind":"retained_fixture"}'::jsonb)`).Scan(&message); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := tx.Begin(f.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := migrations.ReadFile("migrations/000036_attendance.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = guard.Exec(f.ctx, string(raw))
+	var rejected *pgconn.PgError
+	blocked := errors.As(err, &rejected) && rejected.Code == "P0001" && rejected.Message == "attendance history requires explicit retention disposition before rollback"
+	if err := guard.Rollback(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !blocked {
+		t.Fatal("retained attendance history did not block rollback", err)
+	}
+	var retained bool
+	if err := tx.QueryRow(f.ctx, "SELECT EXISTS(SELECT 1 FROM pgmq.q_attendance_reports WHERE msg_id=$1)", message).Scan(&retained); err != nil || !retained {
+		t.Fatal("refused rollback lost attendance queue history", retained, err)
 	}
 }
