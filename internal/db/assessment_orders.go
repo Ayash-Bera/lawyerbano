@@ -41,7 +41,7 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 	var snapshot []byte
 	var change string
 	c, st := &v.Created, &v.State
-	err := tx.QueryRow(ctx, `SELECT id,account_id,attempt_id,merchant_context,receipt,snapshot,created_at,expires_at,coalesce(provider_order_id,''),dispatch_state,status,coalesce(payment_id,''),refunded_paise,revision,change_operation_id FROM app.assessment_orders WHERE id=$1 FOR UPDATE`, id).Scan(&c.ID, &c.AccountID, &c.AttemptID, &c.Merchant, &c.Receipt, &snapshot, &c.CreatedAt, &c.ExpiresAt, &st.ProviderOrderID, &st.Dispatch, &st.Status, &st.PaymentID, &st.RefundedPaise, &st.Revision, &change)
+	err := tx.QueryRow(ctx, `SELECT id,account_id,coalesce(attempt_id::text,''),merchant_context,receipt,snapshot,created_at,expires_at,coalesce(provider_order_id,''),dispatch_state,status,coalesce(payment_id,''),refunded_paise,revision,change_operation_id FROM app.assessment_orders WHERE id=$1 FOR UPDATE`, id).Scan(&c.ID, &c.AccountID, &c.AttemptID, &c.Merchant, &c.Receipt, &snapshot, &c.CreatedAt, &c.ExpiresAt, &st.ProviderOrderID, &st.Dispatch, &st.Status, &st.PaymentID, &st.RefundedPaise, &st.Revision, &change)
 	if err != nil {
 		return v, assessmentMissing(err)
 	}
@@ -101,6 +101,7 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 			return v, checkout.ErrRecovery
 		}
 	}
+	failed := expected.Observation != nil && expected.Observation.Payment.Status == "failed"
 	expected.Observation = nil
 	if !sameRecoveryHistory(expected, *st) || change != latest {
 		return v, checkout.ErrRecovery
@@ -135,17 +136,37 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 	if err = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&v.View.ServerNow); err != nil {
 		return v, err
 	}
+	v.View.PaymentState = st.Status
+	switch {
+	case st.Status == "revoked" && st.RefundedPaise > 0:
+		v.View.PaymentState = "refunded"
+	case st.Status == "pending" && !v.View.ServerNow.Before(c.ExpiresAt):
+		v.View.PaymentState = "expired"
+	case st.Status == "pending" && failed:
+		v.View.PaymentState = "failed"
+	case st.Status == "pending" && st.Dispatch == "unknown" && st.ProviderOrderID == "":
+		v.View.PaymentState = "processing"
+	}
 	if st.Status == "pending" && st.ProviderOrderID != "" && v.View.ServerNow.Before(c.ExpiresAt) {
 		v.View.Checkout = &checkout.CheckoutParameters{KeyID: s.payments.options.KeyID, ProviderOrderID: st.ProviderOrderID, AmountPaise: c.Choice.TotalPaise, Currency: c.Choice.Currency, ExpiresAt: c.ExpiresAt}
 	}
 	return v, nil
 }
 func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session, key string, in assessments.CreateOrder) (out assessments.Order, err error) {
-	if !canonicalID(key) || !canonicalID(in.ChoiceID) || !canonicalID(in.AttemptID) || !in.AcceptTerms {
+	if !canonicalID(key) || !canonicalID(in.ChoiceID) || !in.AcceptTerms {
 		return out, assessments.ErrValidation
 	}
-	_, err = s.change(ctx, session, key, "assessment_order", key, in, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
+	data, err := s.change(ctx, session, key, "assessment_order", key, in, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
 		if e := s.payments.student(ctx, tx, session, true); e != nil {
+			return nil, e
+		}
+		var existing string
+		e := tx.QueryRow(ctx, "SELECT id::text FROM app.assessment_orders WHERE account_id=$1 AND choice_id=$2 ORDER BY created_at,id LIMIT 1", session.Account.ID, in.ChoiceID).Scan(&existing)
+		if e == nil {
+			prior, e := s.orderAt(ctx, tx, existing)
+			return prior.Created, e
+		}
+		if !errors.Is(e, pgx.ErrNoRows) {
 			return nil, e
 		}
 		c, e := s.choiceAt(ctx, tx, in.ChoiceID, true)
@@ -155,18 +176,7 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 		if c.TotalPaise > s.payments.options.MaximumPaise {
 			return nil, assessments.ErrValidation
 		}
-		a, e := s.attemptAt(ctx, tx, in.AttemptID)
-		if e != nil {
-			return nil, e
-		}
-		if a.Owner != session.Account.ID || a.View.Result == nil || !a.View.Result.Passed {
-			return nil, assessments.ErrConflict
-		}
-		included := false
 		for _, i := range c.Items {
-			if i.OfferID == a.View.OfferID {
-				included = true
-			}
 			var exists bool
 			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.assessment_order_items i JOIN app.assessment_orders o ON o.id=i.order_id WHERE o.account_id=$1 AND i.offer_id=$2)`, session.Account.ID, i.OfferID).Scan(&exists); e != nil {
 				return nil, e
@@ -175,15 +185,12 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 				return nil, checkout.ErrPurchaseExists
 			}
 		}
-		if !included {
-			return nil, assessments.ErrValidation
-		}
-		created := assessmentOrderCreated{ID: key, AccountID: session.Account.ID, AttemptID: in.AttemptID, Merchant: s.payments.options.MerchantContext, Receipt: "a_" + strings.ReplaceAll(key, "-", ""), Choice: c}
+		created := assessmentOrderCreated{ID: key, AccountID: session.Account.ID, Merchant: s.payments.options.MerchantContext, Receipt: "a_" + strings.ReplaceAll(key, "-", ""), Choice: c}
 		if e = tx.QueryRow(ctx, "SELECT clock_timestamp(),epoch FROM app.recovery_barrier WHERE singleton").Scan(&created.CreatedAt, &created.Epoch); e != nil {
 			return nil, e
 		}
 		created.ExpiresAt = created.CreatedAt.Add(20 * time.Minute)
-		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_orders(id,account_id,choice_id,attempt_id,snapshot,merchant_context,receipt,created_at,expires_at,change_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$1)`, key, session.Account.ID, c.ID, in.AttemptID, assessmentText(c), created.Merchant, created.Receipt, created.CreatedAt, created.ExpiresAt)
+		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_orders(id,account_id,choice_id,snapshot,merchant_context,receipt,created_at,expires_at,change_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$1)`, key, session.Account.ID, c.ID, assessmentText(c), created.Merchant, created.Receipt, created.CreatedAt, created.ExpiresAt)
 		if e != nil {
 			return nil, e
 		}
@@ -197,7 +204,36 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 	if err != nil {
 		return out, err
 	}
-	return s.Order(ctx, session, key)
+	var created assessmentOrderCreated
+	if json.Unmarshal(data, &created) != nil || !canonicalID(created.ID) {
+		return out, checkout.ErrRecovery
+	}
+	return s.Order(ctx, session, created.ID)
+}
+func (s *AssessmentStore) Orders(ctx context.Context, session identity.Session) (out []assessments.Order, err error) {
+	out = []assessments.Order{}
+	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if e := s.actor(ctx, tx, session, false); e != nil {
+			return e
+		}
+		rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_orders WHERE account_id=$1 ORDER BY created_at DESC,id LIMIT 100", session.Account.ID)
+		if e != nil {
+			return e
+		}
+		ids, e := pgx.CollectRows(rows, pgx.RowTo[string])
+		if e != nil {
+			return e
+		}
+		for _, id := range ids {
+			v, e := s.orderAt(ctx, tx, id)
+			if e != nil {
+				return e
+			}
+			out = append(out, v.View)
+		}
+		return nil
+	})
+	return
 }
 func (s *AssessmentStore) Order(ctx context.Context, session identity.Session, id string) (out assessments.Order, err error) {
 	if !canonicalID(id) {
@@ -260,7 +296,7 @@ func (s *AssessmentStore) Claim(ctx context.Context, session identity.Session, i
 		if _, e = s.choiceAt(ctx, tx, v.Created.Choice.ID, true); e != nil {
 			return nil, e
 		}
-		if v.State.Dispatch != "prepared" || !v.View.ServerNow.Before(v.Created.ExpiresAt) {
+		if v.State.Status != "pending" || v.State.Dispatch != "prepared" || !v.View.ServerNow.Before(v.Created.ExpiresAt) {
 			return nil, assessments.ErrConflict
 		}
 		v.State.Dispatch = "unknown"

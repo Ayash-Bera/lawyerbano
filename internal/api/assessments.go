@@ -3,12 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"html/template"
 	"io"
 	"mime"
 	"net"
@@ -51,6 +47,15 @@ func decodeAssessmentDraft(w http.ResponseWriter, r *http.Request, out any) bool
 	return true
 }
 func assessmentError(w http.ResponseWriter, r *http.Request, e error) {
+	if errors.Is(e, assessments.ErrAccess) {
+		failure(w, r, 403, "assessment_access_denied", "Confirmed paid access is required for this assessment.", nil)
+		return
+	}
+	if errors.Is(e, assessments.ErrLegacy) {
+		failure(w, r, 409, "assessment_legacy_attempt", "Start a new assessment using your account purchase.", nil)
+		return
+	}
+
 	if errors.Is(e, assessments.ErrRateLimited) {
 		w.Header().Set("Retry-After", "60")
 		failure(w, r, 429, "rate_limited", "Try again later.", nil)
@@ -68,37 +73,6 @@ func assessmentResult(w http.ResponseWriter, r *http.Request, key string, v any,
 		return
 	}
 	respond(w, r, 200, map[string]any{key: v})
-}
-func assessmentBrowser(w http.ResponseWriter, r *http.Request, create, secure bool) ([]byte, bool) {
-	const name = "lb_assessment"
-	cookie, e := r.Cookie(name)
-	token := ""
-	if e == nil {
-		token = cookie.Value
-		raw, err := base64.RawURLEncoding.DecodeString(token)
-		if err != nil || len(raw) != 32 {
-			token = ""
-		}
-	}
-	if token == "" {
-		if !create {
-			assessmentError(w, r, assessments.ErrNotFound)
-			return nil, false
-		}
-		raw := make([]byte, 32)
-		if _, e = rand.Read(raw); e != nil {
-			assessmentError(w, r, assessments.ErrUnavailable)
-			return nil, false
-		}
-		token = base64.RawURLEncoding.EncodeToString(raw)
-		sameSite := http.SameSiteLaxMode
-		if secure {
-			sameSite = http.SameSiteNoneMode
-		}
-		http.SetCookie(w, &http.Cookie{Name: name, Value: token, Path: "/", HttpOnly: true, Secure: secure, SameSite: sameSite, MaxAge: 30 * 24 * 60 * 60})
-	}
-	hash := sha256.Sum256([]byte(token))
-	return hash[:], true
 }
 func MountAssessments(router chi.Router, account *IdentityOptions, o *AssessmentOptions, origins []string) {
 	if o == nil {
@@ -172,60 +146,27 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 			v, e := o.Repository.Choices(r.Context(), chi.URLParam(r, "id"))
 			assessmentResult(w, r, "choices", v, e)
 		})
-		r.With(origin).Post("/v1/assessment-attempts", func(w http.ResponseWriter, r *http.Request) {
-			key, ok := purchaseKey(w, r)
-			if !ok {
-				return
-			}
-			var in assessments.Start
-			if !decodeIdentityBody(w, r, &in) {
-				return
-			}
-			browser, ok := assessmentBrowser(w, r, true, o.Secure)
-			if !ok {
-				return
-			}
-			v, e := o.Repository.Start(r.Context(), browser, key, in)
-			assessmentResult(w, r, "attempt", v, e)
-		})
-		r.Get("/v1/assessment-attempts/{id}", func(w http.ResponseWriter, r *http.Request) {
-			browser, ok := assessmentBrowser(w, r, false, o.Secure)
-			if !ok {
-				return
-			}
-			v, e := o.Repository.Attempt(r.Context(), browser, chi.URLParam(r, "id"))
-			assessmentResult(w, r, "attempt", v, e)
-		})
-		r.With(origin).Put("/v1/assessment-attempts/{id}/answers", func(w http.ResponseWriter, r *http.Request) {
-			var in assessments.Save
-			if !decodeAssessmentDraft(w, r, &in) {
-				return
-			}
-			browser, ok := assessmentBrowser(w, r, false, o.Secure)
-			if !ok {
-				return
-			}
-			v, e := o.Repository.Save(r.Context(), browser, chi.URLParam(r, "id"), in)
-			assessmentResult(w, r, "attempt", v, e)
-		})
-		r.With(origin).Post("/v1/assessment-attempts/{id}/submit", func(w http.ResponseWriter, r *http.Request) {
-			var in assessments.Submit
-			if !decodeIdentityBody(w, r, &in) {
-				return
-			}
-			browser, ok := assessmentBrowser(w, r, false, o.Secure)
-			if !ok {
-				return
-			}
-			v, e := o.Repository.Submit(r.Context(), browser, chi.URLParam(r, "id"), in)
-			assessmentResult(w, r, "attempt", v, e)
-		})
 		r.Get("/v1/assessment-certificates/{id}/verification", func(w http.ResponseWriter, r *http.Request) {
 			v, e := o.Repository.PublicCertificate(r.Context(), chi.URLParam(r, "id"))
 			assessmentResult(w, r, "certificate", v, e)
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(productAuth(account, o.Repository))
+			r.Get("/v1/assessment-attempts/{id}", func(w http.ResponseWriter, r *http.Request) {
+				v, e := o.Repository.Attempt(r.Context(), productSession(r), chi.URLParam(r, "id"))
+				assessmentResult(w, r, "attempt", v, e)
+			})
+
+			r.Get("/v1/me/assessment-orders", func(w http.ResponseWriter, r *http.Request) {
+				v, e := o.Repository.Orders(r.Context(), productSession(r))
+				if !o.PaymentsEnabled {
+					for i := range v {
+						v[i].Checkout = nil
+					}
+				}
+				assessmentResult(w, r, "orders", v, e)
+			})
+
 			r.Get("/v1/assessment-orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 				v, e := o.Repository.Order(r.Context(), productSession(r), chi.URLParam(r, "id"))
 				if !o.PaymentsEnabled {
@@ -252,7 +193,7 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 					return
 				}
 				var body bytes.Buffer
-				if e = assessmentCertificateTemplate.Execute(&body, v); e != nil {
+				if e = assessmentCertificateTemplate.Execute(&body, assessmentCertificateData(v, account.FrontendOrigin)); e != nil {
 					assessmentError(w, r, assessments.ErrUnavailable)
 					return
 				}
@@ -263,6 +204,35 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 			})
 			r.Group(func(r chi.Router) {
 				r.Use(origin, productMutation(account))
+				r.Post("/v1/assessment-attempts", func(w http.ResponseWriter, r *http.Request) {
+					key, ok := purchaseKey(w, r)
+					if !ok {
+						return
+					}
+					var in assessments.Start
+					if !decodeIdentityBody(w, r, &in) {
+						return
+					}
+					v, e := o.Repository.Start(r.Context(), productSession(r), key, in)
+					assessmentResult(w, r, "attempt", v, e)
+				})
+				r.Put("/v1/assessment-attempts/{id}/answers", func(w http.ResponseWriter, r *http.Request) {
+					var in assessments.Save
+					if !decodeAssessmentDraft(w, r, &in) {
+						return
+					}
+					v, e := o.Repository.Save(r.Context(), productSession(r), chi.URLParam(r, "id"), in)
+					assessmentResult(w, r, "attempt", v, e)
+				})
+				r.Post("/v1/assessment-attempts/{id}/submit", func(w http.ResponseWriter, r *http.Request) {
+					var in assessments.Submit
+					if !decodeIdentityBody(w, r, &in) {
+						return
+					}
+					v, e := o.Repository.Submit(r.Context(), productSession(r), chi.URLParam(r, "id"), in)
+					assessmentResult(w, r, "attempt", v, e)
+				})
+
 				empty := func(w http.ResponseWriter, r *http.Request) bool {
 					var in struct{}
 					return decodeIdentityBody(w, r, &in)
@@ -272,11 +242,7 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 					if !ok || !empty(w, r) {
 						return
 					}
-					browser, ok := assessmentBrowser(w, r, false, o.Secure)
-					if !ok {
-						return
-					}
-					v, e := o.Repository.Bind(r.Context(), productSession(r), browser, chi.URLParam(r, "id"), key)
+					v, e := o.Repository.Bind(r.Context(), productSession(r), chi.URLParam(r, "id"), key)
 					assessmentResult(w, r, "attempt", v, e)
 				})
 				orderResult := func(w http.ResponseWriter, r *http.Request, v assessments.Order, e error) {
@@ -367,5 +333,3 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 		})
 	})
 }
-
-var assessmentCertificateTemplate = template.Must(template.New("certificate").Parse(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Training certificate</title><style>body{font:20px Georgia,serif;max-width:850px;margin:80px auto;padding:40px;border:3px solid #192937}h1{font-size:40px}small{font-size:14px}</style><h1>LawyerBano training certificate</h1><p>{{.Name}} has passed the assessment for <strong>{{.Title}}</strong>.</p><p>Issued {{.IssuedAt.Format "2 January 2006"}}</p><p>Certificate ID: {{.ID}}</p><p>Operator: Doctem Infra LLP</p><small>This training certificate is not a degree or a licence to practise law and makes no claim of BCI or university recognition. Current status is available through LawyerBano public certificate verification.</small></html>`))

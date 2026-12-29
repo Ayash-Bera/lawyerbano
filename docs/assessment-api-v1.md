@@ -1,5 +1,7 @@
 # Assessment and bundle API v1
 
+Historical contract for migration 052. New clients use [paid-access contract v2](assessment-api-v2.md); the HTTP route prefix remains `/v1`.
+
 These routes extend the Go API. Course checkout, batch enrollment and attendance certificates retain their existing contracts. No offer, question, price or pass policy is published by a migration. All timestamps are UTC RFC3339; money is integer paise. Responses retain `{request_id,data}` or `{request_id,error:{code,message}}`.
 
 ## Journey and ownership

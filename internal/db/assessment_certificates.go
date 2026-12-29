@@ -11,7 +11,7 @@ import (
 )
 
 func (s *AssessmentStore) passedAt(ctx context.Context, tx pgx.Tx, account, offer string) (*assessmentAttempt, error) {
-	rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 ORDER BY started_at,id LIMIT 21", account, offer)
+	rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 AND access_order_id IS NOT NULL ORDER BY started_at,id LIMIT 21", account, offer)
 	if e != nil {
 		return nil, e
 	}
@@ -48,24 +48,39 @@ func (s *AssessmentStore) entitlementsAt(ctx context.Context, tx pgx.Tx, account
 		if e != nil {
 			return out, e
 		}
-		if o.View.Status == "pending" {
-			continue
-		}
 		for _, item := range o.Created.Choice.Items {
-			a, e := s.passedAt(ctx, tx, account, item.OfferID)
-			if e != nil {
-				return out, e
-			}
-			state := "held"
+			state := o.View.PaymentState
 			if o.View.Status == "paid" {
 				state = "active"
 			}
-			if o.View.Status == "revoked" {
-				state = "revoked"
+			entry := assessments.Entitlement{OfferID: item.OfferID, Title: item.Title, OrderID: id, State: state}
+			if state == "active" {
+				a, e := s.passedAt(ctx, tx, account, item.OfferID)
+				if e != nil {
+					return out, e
+				}
+				entry.Passed = a != nil
+				var latest *string
+				if e = tx.QueryRow(ctx, "SELECT (SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 AND access_order_id=$3 ORDER BY started_at DESC,id LIMIT 1)", account, item.OfferID, id).Scan(&latest); e != nil {
+					return out, e
+				}
+				if latest != nil {
+					a, e := s.attemptAt(ctx, tx, *latest)
+					if e != nil {
+						return out, e
+					}
+					entry.AttemptID = &a.View.ID
+				}
 			}
-			entry := assessments.Entitlement{OfferID: item.OfferID, Title: item.Title, OrderID: id, State: state, Passed: a != nil}
 			if e = tx.QueryRow(ctx, "SELECT (SELECT id::text FROM app.assessment_certificates WHERE account_id=$1 AND offer_id=$2)", account, item.OfferID).Scan(&entry.CertificateID); e != nil {
 				return out, e
+			}
+			if entry.CertificateID != nil {
+				c, _, e := s.certificateAt(ctx, tx, *entry.CertificateID)
+				if e != nil {
+					return out, e
+				}
+				entry.Passed = c.Status == "valid"
 			}
 			out = append(out, entry)
 		}
@@ -104,7 +119,7 @@ func (s *AssessmentStore) certificateAt(ctx context.Context, tx pgx.Tx, id strin
 	if e != nil {
 		return out, "", e
 	}
-	if a.Owner != c.AccountID || a.View.OfferID != c.OfferID || a.View.Result == nil || !a.View.Result.Passed || a.View.Name != c.Name {
+	if (a.AccessOrder != "" && a.AccessOrder != c.OrderID) || a.Owner != c.AccountID || a.View.OfferID != c.OfferID || a.View.Result == nil || !a.View.Result.Passed || a.View.Name != c.Name {
 		return out, "", checkout.ErrRecovery
 	}
 	o, e := s.orderAt(ctx, tx, c.OrderID)
@@ -153,7 +168,7 @@ func (s *AssessmentStore) Issue(ctx context.Context, session identity.Session, o
 			return nil, e
 		}
 		for _, i := range items {
-			if i.OfferID == offer && i.State == "active" {
+			if i.OfferID == offer && i.State == "active" && a.AccessOrder == i.OrderID {
 				if i.CertificateID != nil {
 					return nil, assessments.ErrConflict
 				}

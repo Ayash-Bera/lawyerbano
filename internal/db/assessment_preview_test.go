@@ -30,6 +30,10 @@ func TestAssessmentPreview(t *testing.T) {
 	f := newAssessmentFixture(t)
 	limiter := db.NewStore(f.pool, []byte("nonproduction-preview-rate-key-91"))
 	handler := api.New(api.Options{Origins: []string{origin}, Ready: f.pool.Ping, Assessments: &api.AssessmentOptions{Repository: f.api, RateLimiter: limiter}})
+	stop := make(chan struct{})
+	if os.Getenv("TEST_ASSESSMENT_PREVIEW_PAID") == "1" {
+		handler = assessmentPaidPreview(t, f, origin, addr, stop)
+	}
 	listener, e := net.Listen("tcp", addr)
 	if e != nil {
 		t.Fatal(e)
@@ -41,8 +45,23 @@ func TestAssessmentPreview(t *testing.T) {
 		_ = server.Shutdown(ctx)
 	})
 	fmt.Printf("NONPRODUCTION assessment preview http://%s offers %s %s\n", addr, f.offers[0].ID, f.offers[1].ID)
-	fmt.Println("Real assessment routes and disposable Postgres; private identity/payment routes remain unavailable. Fixture journal only, no production provider calls.")
-	if e = server.Serve(listener); e != nil && e != http.ErrServerClosed {
+	fmt.Println("Real assessment routes and disposable Postgres. Fixture journal only, no production provider calls.")
+	if os.Getenv("TEST_ASSESSMENT_PREVIEW_PAID") == "1" {
+		fmt.Println("Paid preview enabled: local identity/payment fixtures only. Session navigation /__test/session/learner; metadata /__test/fixture. No live payment acceptance.")
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case e = <-done:
+	case <-stop:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+		e = <-done
+	}
+	if e != nil && e != http.ErrServerClosed {
 		t.Fatal(e)
 	}
 }

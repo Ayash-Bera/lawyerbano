@@ -24,6 +24,9 @@ func (s *Service) Create(ctx context.Context, session identity.Session, key stri
 	if e != nil {
 		return o, e
 	}
+	if o.Status != "pending" || !o.ServerNow.Before(o.ExpiresAt) {
+		return o, nil
+	}
 	w, e := s.repository.Work(ctx, o.ID)
 	if e != nil {
 		return o, e

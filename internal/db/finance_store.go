@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
@@ -91,7 +92,7 @@ func financeCode(err error) string {
 	for _, v := range []struct {
 		err  error
 		code string
-	}{{checkout.ErrNotFound, "not_found"}, {checkout.ErrConflict, "operation_conflict"}, {checkout.ErrQuoteExpired, "quote_expired"}, {checkout.ErrOfferChanged, "offer_changed"}, {checkout.ErrPurchaseExists, "purchase_exists"}, {checkout.ErrUnavailable, "checkout_unavailable"}, {checkout.ErrValidation, "validation"}} {
+	}{{assessments.ErrAccess, "assessment_access_denied"}, {assessments.ErrLegacy, "assessment_legacy_attempt"}, {assessments.ErrLimit, "attempt_limit"}, {checkout.ErrNotFound, "not_found"}, {checkout.ErrConflict, "operation_conflict"}, {checkout.ErrQuoteExpired, "quote_expired"}, {checkout.ErrOfferChanged, "offer_changed"}, {checkout.ErrPurchaseExists, "purchase_exists"}, {checkout.ErrUnavailable, "checkout_unavailable"}, {checkout.ErrValidation, "validation"}} {
 		if errors.Is(err, v.err) {
 			return v.code
 		}
@@ -102,6 +103,12 @@ func financeError(code string) error {
 	switch code {
 	case "":
 		return nil
+	case "assessment_access_denied":
+		return assessments.ErrAccess
+	case "assessment_legacy_attempt":
+		return assessments.ErrLegacy
+	case "attempt_limit":
+		return assessments.ErrLimit
 	case "not_found":
 		return checkout.ErrNotFound
 	case "refund_state_conflict":

@@ -1,6 +1,9 @@
 #!/usr/bin/env fish
 set -l root (path resolve (path dirname (status filename))/..)
 cd $root; or exit 1
+argparse 'paid' -- $argv; or exit 1
+set -l paid 0
+if set -q _flag_paid; set paid 1; end
 set -l address 127.0.0.1:19191
 set -l origin http://127.0.0.1:3000
 if test (count $argv) -ge 1; set origin $argv[1]; end
@@ -27,4 +30,4 @@ for attempt in (seq 1 60)
 end
 if test $ready != true; echo 'disposable preview database unavailable' >&2; exit 1; end
 set -l port (docker port $container 5432/tcp | string split :)[-1]
-env TEST_MIGRATION_DATABASE_URL="postgres://lawyerbano_owner:local-owner-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" TEST_DATABASE_URL="postgres://lawyerbano_app:local-runtime-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" TEST_ASSESSMENT_PREVIEW_ADDR=$address TEST_ASSESSMENT_PREVIEW_ORIGIN=$origin go test -count=1 -timeout=2h ./internal/db -run '^TestAssessmentPreview$' -v
+env TEST_MIGRATION_DATABASE_URL="postgres://lawyerbano_owner:local-owner-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" TEST_DATABASE_URL="postgres://lawyerbano_app:local-runtime-only@127.0.0.1:$port/lawyerbano_test?sslmode=disable" TEST_ASSESSMENT_PREVIEW_ADDR=$address TEST_ASSESSMENT_PREVIEW_ORIGIN=$origin TEST_ASSESSMENT_PREVIEW_PAID=$paid go test -count=1 -timeout=2h ./internal/db -run '^TestAssessmentPreview$' -v
