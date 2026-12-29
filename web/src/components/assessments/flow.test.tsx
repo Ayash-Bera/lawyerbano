@@ -251,9 +251,9 @@ it("keeps unknown staff drafts locked and never publishes them as a side effect"
   expect(posted[0].path).toBe("/v1/staff/assessment-drafts");
 });
 
-it("recovers a saved legacy checkout with its original request body and key", async () => {
+it.each([false, true])("recovers a saved checkout with its original request body and key (legacy=%s)", async legacy => {
   const order = assessmentOrderFixture();
-  const request = { key: order.id, input: { choice_id: order.choice.id, attempt_id: assessmentIds.attempt, accept_terms: true } };
+  const request = { key: legacy ? order.id : assessmentIds.second, input: { choice_id: order.choice.id, ...(legacy ? { attempt_id: assessmentIds.attempt } : {}), accept_terms: true } };
   const storageKey = `lb:assessment:v1:order:${sessionFixture().account.id}:${order.id}`;
   sessionStorage.setItem(storageKey, JSON.stringify(request));
   const posted: { body: unknown; key: string | null }[] = [];
