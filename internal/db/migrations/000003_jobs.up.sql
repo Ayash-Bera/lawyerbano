@@ -1,6 +1,4 @@
-SELECT pgmq.create('lawyerbano_jobs');
--- PGMQ 1.5.1 omits the timestamp used by application queue readers.
-ALTER TABLE pgmq.q_lawyerbano_jobs ADD COLUMN IF NOT EXISTS last_read_at timestamptz;
+SELECT lawyerbano_bootstrap.create_queue('lawyerbano_jobs');
 CREATE FUNCTION app.enqueue_rate_cleanup() RETURNS bigint
 LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
  SELECT pgmq.send('lawyerbano_jobs',jsonb_build_object('kind','prune_rate_windows','operation_key','rate-cleanup:'||to_char(now() AT TIME ZONE 'UTC','YYYY-MM-DD-HH24')));

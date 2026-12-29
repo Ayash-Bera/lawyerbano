@@ -9,7 +9,7 @@ func TestDisposablePGMQJobsRecreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
-	if _, err = tx.Exec(f.ctx, "DROP SCHEMA app CASCADE; SELECT pgmq.drop_queue('lawyerbano_jobs')"); err != nil {
+	if _, err = tx.Exec(f.ctx, "DROP SCHEMA app CASCADE; SELECT lawyerbano_bootstrap.drop_queue('lawyerbano_jobs')"); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{

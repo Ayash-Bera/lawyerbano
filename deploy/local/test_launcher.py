@@ -18,6 +18,11 @@ spec.loader.exec_module(launcher)
 
 
 class LauncherTests(unittest.TestCase):
+    def test_database_initializers_match_reviewed_pins(self):
+        source = Path(__file__).resolve().parents[2]
+        launcher.pinned(source / "scripts/local-init.sql", launcher.INIT_SHA256)
+        launcher.pinned(source / "scripts/queue-bootstrap.sql", launcher.BOOTSTRAP_SHA256)
+
     def example(self, runtime_host="127.0.0.1", owner="lawyerbano_owner"):
         directory = Path(tempfile.mkdtemp(prefix="lawyerbano-local-fixture-"))
         path = directory / "example"
@@ -145,6 +150,12 @@ class LauncherTests(unittest.TestCase):
                 launcher.main()
         child.assert_not_called()
         self.assertEqual([args[1] for args, _ in calls], ["image", "create", "start", "exec", "stop"])
+        create = calls[1][0]
+        mounts = [create[i + 1] for i, value in enumerate(create) if value == "--mount"]
+        self.assertEqual(mounts, [
+            f"type=bind,src={source}/scripts/local-init.sql,dst=/docker-entrypoint-initdb.d/00-init.sql,readonly",
+            f"type=bind,src={source}/scripts/queue-bootstrap.sql,dst=/docker-entrypoint-initdb.d/01-queue-bootstrap.sql,readonly",
+        ])
         self.assertTrue(calls[-1][1])
 
     def test_unsettled_seed_never_stops_the_owned_database(self):

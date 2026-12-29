@@ -20,7 +20,8 @@ import urllib.parse
 import urllib.request
 
 IMAGE = "ghcr.io/pgmq/pg18-pgmq@sha256:bfb3537068ce453609744518ece92b178ac89dff53747d47ca6fab91c2fc66a6"
-INIT_SHA256 = "0596d3c87f49ec0aeec1b2f8cf983527e6376e11767fc838ee931ccf6ccd0c8f"
+INIT_SHA256 = "715f49180556c59feeb965db4f73427e780513517bb5cb50472733e1f3e9de31"
+BOOTSTRAP_SHA256 = "b80a6889a12bf66de974076f67016281b1434a3a1f14d4b84460d396ea526ba1"
 EXAMPLE_SHA256 = "cd47568d14b888079080084bc4115640e3d8ee785958bbbbd1c2ebc4a80cf35d"
 DOCKER = "/usr/bin/docker"
 API_PORT = 48187
@@ -230,9 +231,11 @@ def main():
     source = args.source.resolve(strict=True)
     example = source / ".env.example"
     init = source / "scripts/local-init.sql"
+    bootstrap = source / "scripts/queue-bootstrap.sql"
     pinned(example, EXAMPLE_SHA256)
     pinned(init, INIT_SHA256)
-    if "," in str(init):
+    pinned(bootstrap, BOOTSTRAP_SHA256)
+    if any("," in str(path) for path in (init, bootstrap)):
         raise LauncherError("The initializer path cannot contain a comma")
     port = APP_DB_PORT if args.phase == "app" else TEST_DB_PORT
     database = "lawyerbano" if args.phase == "app" else "lawyerbano_test"
@@ -277,7 +280,8 @@ def main():
                   "--label", "ao.session=lawyerbano-28", "--label", f"lawyerbano.task={task}",
                   "--memory", "1g", "--cpuset-cpus", "6,7", "--publish", f"127.0.0.1:{port}:5432",
                   "--env", "POSTGRES_PASSWORD", "--env", f"POSTGRES_DB={database}",
-                  "--mount", f"type=bind,src={init},dst=/docker-entrypoint-initdb.d/local-init.sql,readonly", IMAGE]
+                  "--mount", f"type=bind,src={init},dst=/docker-entrypoint-initdb.d/00-init.sql,readonly",
+                  "--mount", f"type=bind,src={bootstrap},dst=/docker-entrypoint-initdb.d/01-queue-bootstrap.sql,readonly", IMAGE]
         rc, output = command(create, env)
         if rc or not re.fullmatch(rb"[0-9a-f]{64}\s*", output):
             raise CustodyError("Container creation failed or identity was ambiguous; inspect settlement")

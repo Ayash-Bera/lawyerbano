@@ -132,8 +132,7 @@ DO $$ DECLARE t text; BEGIN
 END $$;
 GRANT UPDATE(state,outcome_operation_id,hold_code) ON app.media_ingest_steps TO lawyerbano_runtime;
 
-SELECT pgmq.create('live_media_ingest');
-REVOKE ALL ON pgmq.q_live_media_ingest,pgmq.a_live_media_ingest FROM PUBLIC,lawyerbano_runtime;
+SELECT lawyerbano_bootstrap.create_queue('live_media_ingest');
 
 CREATE FUNCTION app.enqueue_source_step(p_step_id uuid) RETURNS bigint
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$

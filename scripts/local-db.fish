@@ -7,7 +7,7 @@ set -l image ghcr.io/pgmq/pg18-pgmq@sha256:bfb3537068ce453609744518ece92b178ac89
 if test (count $argv) != 1; echo 'Usage: fish scripts/local-db.fish start|stop'; exit 1; end
 switch $argv[1]
  case start
-  docker run --detach --rm --name $container --label ao.session=$label -e POSTGRES_PASSWORD=local-admin-only -e POSTGRES_DB=lawyerbano -p 127.0.0.1:55433:5432 -v $root/scripts/local-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro $image; or exit 1
+  docker run --detach --rm --name $container --label ao.session=$label -e POSTGRES_PASSWORD=local-admin-only -e POSTGRES_DB=lawyerbano -p 127.0.0.1:55433:5432 -v $root/scripts/local-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro -v $root/scripts/queue-bootstrap.sql:/docker-entrypoint-initdb.d/01-queue-bootstrap.sql:ro $image; or exit 1
   for attempt in (seq 1 60)
    if docker exec $container pg_isready -U lawyerbano_owner -d lawyerbano >/dev/null 2>&1
     if docker logs $container 2>&1 | string match -q '*PostgreSQL init process complete*'; echo 'Local database ready on127.0.0.1:55433'; exit 0; end

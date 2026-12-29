@@ -13,13 +13,14 @@ listens on `http://127.0.0.1:48187`. Development CORS allows that frontend.
   granted. A denied socket is an error, not a reason to change its permissions.
 - The locally cached PostgreSQL 18 and PGMQ image pinned in the launcher. The
   launcher uses `--pull=never` and never installs dependencies or pulls images.
-- A source checkout containing the exact tracked `.env.example` and
-  `scripts/local-init.sql` pinned by the launcher. Only the tracked local example
+- A source checkout containing the exact tracked `.env.example`,
+  `scripts/local-init.sql` and `scripts/queue-bootstrap.sql` pinned by the launcher. Only the tracked local example
   is read for the two example connection strings; real environment files and
   inherited provider configuration are not loaded. Child processes run from a
   new private working directory, so application dotenv loading cannot pick up an
-  unrelated working-directory file. The existing initializer is mounted
-  read-only and is not copied or changed.
+  unrelated working-directory file. Both initializers are mounted read-only,
+  with roles and the administrator-owned extension created before the restricted
+  queue lifecycle helpers.
 - API and seed executables built from the reviewed application source, with
   their SHA-256 digests recorded separately. The launcher checks both digests.
   Build them only in an admitted resource slot, with an existing offline module

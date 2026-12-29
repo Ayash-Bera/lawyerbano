@@ -14,7 +14,7 @@ end
 set -l container lawyerbano-assessment-preview-(random)
 set -l label local-lawyerbano
 if set -q AO_SESSION_ID; set label $AO_SESSION_ID; end
-docker run --detach --rm --name $container --label ao.session=$label -e POSTGRES_PASSWORD=local-admin-only -e POSTGRES_DB=lawyerbano_test -p 127.0.0.1::5432 -v $root/scripts/local-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro ghcr.io/pgmq/pg18-pgmq@sha256:bfb3537068ce453609744518ece92b178ac89dff53747d47ca6fab91c2fc66a6 >/dev/null; or exit 1
+docker run --detach --rm --name $container --label ao.session=$label -e POSTGRES_PASSWORD=local-admin-only -e POSTGRES_DB=lawyerbano_test -p 127.0.0.1::5432 -v $root/scripts/local-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro -v $root/scripts/queue-bootstrap.sql:/docker-entrypoint-initdb.d/01-queue-bootstrap.sql:ro ghcr.io/pgmq/pg18-pgmq@sha256:bfb3537068ce453609744518ece92b178ac89dff53747d47ca6fab91c2fc66a6 >/dev/null; or exit 1
 function cleanup_assessment_preview --on-event fish_exit --inherit-variable container
  docker rm -f $container >/dev/null 2>&1
 end

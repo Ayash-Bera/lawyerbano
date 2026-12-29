@@ -119,7 +119,7 @@ GRANT INSERT ON app.notification_sources,app.notification_work,app.notification_
 GRANT UPDATE(revision,promotions_in_app,consent_epoch,updated_at) ON app.notification_preferences TO lawyerbano_runtime;
 GRANT UPDATE(state,reason,generation,failures,holds,next_at) ON app.notification_work TO lawyerbano_runtime;
 
-SELECT pgmq.create('lawyerbano_notifications');
+SELECT lawyerbano_bootstrap.create_queue('lawyerbano_notifications');
 CREATE FUNCTION app.enqueue_notification(work uuid) RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE w app.notification_work; queued bigint;
 BEGIN

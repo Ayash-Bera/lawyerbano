@@ -195,9 +195,7 @@ END $$;
 GRANT UPDATE(class_id,class_revision,manifest_id,operation_id,publication_revision,disposition,review_revision) ON app.attendance_class_heads TO lawyerbano_runtime;
 GRANT UPDATE(evaluation_id,revision,review_revision,pending_review) ON app.attendance_heads TO lawyerbano_runtime;
 
-SELECT pgmq.create('attendance_reports');
-ALTER TABLE pgmq.q_attendance_reports ADD COLUMN IF NOT EXISTS last_read_at timestamptz;
-REVOKE ALL ON pgmq.q_attendance_reports,pgmq.a_attendance_reports FROM PUBLIC,lawyerbano_runtime;
+SELECT lawyerbano_bootstrap.create_queue('attendance_reports');
 
 CREATE FUNCTION app.read_attendance_job() RETURNS TABLE(msg_id bigint,read_count integer,message jsonb)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$

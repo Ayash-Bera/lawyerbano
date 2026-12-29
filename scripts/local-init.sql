@@ -5,9 +5,4 @@ CREATE ROLE lawyerbano_owner LOGIN PASSWORD 'local-owner-only' NOSUPERUSER NOCRE
 SELECT format('GRANT CREATE ON DATABASE %I TO lawyerbano_owner', current_database()) \gexec
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE,CREATE ON SCHEMA public TO lawyerbano_owner;
-SET ROLE lawyerbano_owner;
 CREATE EXTENSION pgmq;
-RESET ROLE;
-REVOKE ALL ON SCHEMA pgmq FROM PUBLIC;
-GRANT USAGE,CREATE ON SCHEMA pgmq TO lawyerbano_owner;
-GRANT SELECT,INSERT,UPDATE,DELETE ON pgmq.meta TO lawyerbano_owner;

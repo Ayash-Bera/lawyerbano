@@ -22,7 +22,7 @@ if set -q _flag_pg17
  docker build --build-arg AO_SESSION_ID=$label -t $image - < $root/scripts/pgmq-1.5.1.Dockerfile; or exit 1
 end
 # Frequent unpaced checkpoints limit accumulated fixture churn before restore cleanup.
-docker run --detach --rm --name $container --label ao.session=$label -e POSTGRES_PASSWORD=local-admin-only -e POSTGRES_DB=lawyerbano_test -p 127.0.0.1::5432 -v $root/scripts/local-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro $image postgres -c checkpoint_timeout=30s -c checkpoint_completion_target=0 >/dev/null; or exit 1
+docker run --detach --rm --name $container --label ao.session=$label -e POSTGRES_PASSWORD=local-admin-only -e POSTGRES_DB=lawyerbano_test -p 127.0.0.1::5432 -v $root/scripts/local-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro -v $root/scripts/queue-bootstrap.sql:/docker-entrypoint-initdb.d/01-queue-bootstrap.sql:ro $image postgres -c checkpoint_timeout=30s -c checkpoint_completion_target=0 >/dev/null; or exit 1
 function cleanup_test_db --on-event fish_exit --inherit-variable container
  docker rm -f $container >/dev/null 2>&1
 end
@@ -40,12 +40,12 @@ if not string match -rq "$version_pattern" -- "$settings"
  exit 1
 end
 echo "disposable database settings (version|checkpoint_timeout|checkpoint_completion_target|fsync|full_page_writes|synchronous_commit): $settings"
-set -l extension (docker exec $container psql -XAt -U postgres -d lawyerbano_test -c "SELECT extversion,pg_get_userbyid(extowner),extowner<>(SELECT datdba FROM pg_database WHERE datname=current_database()) FROM pg_extension WHERE extname='pgmq'"); or exit 1
-if test "$extension" != "$extension_version|lawyerbano_owner|t"
+set -l extension (docker exec $container psql -XAt -U postgres -d lawyerbano_test -c "SELECT extversion,pg_get_userbyid(extowner),extowner=(SELECT datdba FROM pg_database WHERE datname=current_database()) FROM pg_extension WHERE extname='pgmq'"); or exit 1
+if test "$extension" != "$extension_version|postgres|t"
  echo 'unexpected disposable extension version or ownership' >&2
  exit 1
 end
-echo "disposable extension (version|owner|database owner differs): $extension"
+echo "disposable extension (version|owner|database owner matches): $extension"
 set -l port (docker port $container 5432/tcp | string split :)[-1]
 set -l checks -count=1 -race -timeout=45m
 if set -q _flag_run; set -a checks -run $_flag_run -v; end
