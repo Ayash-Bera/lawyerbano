@@ -9,6 +9,7 @@ import { SessionProvider } from "../session-provider";
 import { AttemptRunner } from "./attempt";
 import { AssessmentOfferPage } from "./offer";
 import { AssessmentResultPage } from "./result";
+import { AssessmentCheckoutPage } from "./checkout";
 import { AssessmentAdmin } from "./admin";
 import { assessmentAttemptFixture, assessmentChoiceFixture, assessmentIds, assessmentOfferFixture, assessmentOrderFixture } from "../../../tests/assessment-fixture";
 import { jsonReply, sessionFixture } from "../../../tests/session-fixture";
@@ -137,6 +138,25 @@ it("keeps unknown staff drafts locked and never publishes them as a side effect"
   expect(posted).toHaveLength(2);
   expect(posted[1]).toEqual(posted[0]);
   expect(posted[0].path).toBe("/v1/staff/assessment-drafts");
+});
+
+it("preserves the original payment lock until a status check completes", async () => {
+  const order = assessmentOrderFixture();
+  const openedKey = `lb:assessment:v1:opened:${sessionFixture().account.id}:${order.id}`;
+  sessionStorage.setItem(openedKey, "true");
+  let pending = true;
+  setup(<AssessmentCheckoutPage id={order.id} />, url => {
+    if (url.pathname.endsWith("/reconcile")) return jsonReply({ order }, pending ? 202 : 200);
+    if (url.pathname.endsWith(order.id)) return jsonReply({ order });
+  }, true);
+  await userEvent.click(await screen.findByRole("button", { name: "Check payment status" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The order check is still pending");
+  expect(sessionStorage.getItem(openedKey)).toBe("true");
+  expect(screen.queryByText("Payment confirmed.")).not.toBeInTheDocument();
+  pending = false;
+  await userEvent.click(screen.getByRole("button", { name: "Check payment status" }));
+  await waitFor(() => expect(sessionStorage.getItem(openedKey)).toBeNull());
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("denies assessment publication controls to an ordinary admin", async () => {

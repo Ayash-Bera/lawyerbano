@@ -455,9 +455,11 @@ export function createApiClient(origin = configuredApiOrigin()) {
     assessments: createAssessmentsClient({
       request: async (path, schema, init) => {
         const createsOrder = path === "/v1/assessment-orders" && init?.method === "POST";
-        const result = await requestWithStatus(path, schema, init, createsOrder);
-        if (result.status === 202 && !z.object({ order: z.object({ status: z.literal("pending"), checkout: z.null() }) }).safeParse(result.data).success)
-          throw new ApiError("invalid_response", result.status);
+        const orderAction = /^\/v1\/assessment-orders\/([^/]+)\/(?:verify|reconcile)$/.exec(path);
+        const checksOrder = init?.method === "POST" && !!orderAction && canonicalIdSchema.safeParse(orderAction[1]).success;
+        const result = await requestWithStatus(path, schema, init, createsOrder || checksOrder);
+        if (result.status === 202 && (!createsOrder || !z.object({ order: z.object({ status: z.literal("pending"), checkout: z.null() }) }).safeParse(result.data).success))
+          throw new ApiError("operation_pending", result.status);
         return result.data;
       },
       mutation,

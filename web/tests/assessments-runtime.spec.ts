@@ -115,4 +115,5 @@ test("the real deadline finalizes saved answers without a client submission", as
   await expect(page.locator(".assessment-score > strong")).toHaveText(`${attempt.result.score} / ${attempt.result.total}`);
   expect(attempt.answers).toHaveLength(1);
   expect(submissions).toBe(0);
+  await capture(page, "/tmp/lawyerbano-assessment-expired.png");
 });

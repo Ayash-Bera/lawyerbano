@@ -14,6 +14,7 @@ export function AssessmentLoading({ children = "Loading your assessment..." }: {
 export function AssessmentError({ error, retry, readOnly = false }: { error: unknown; retry?: () => void; readOnly?: boolean }) {
   const code = error instanceof ApiError ? error.code : "unavailable";
   const message = code === "attempt_limit" ? "The attempt limit or waiting period for this assessment has been reached. Review the published rules before trying again."
+    : code === "operation_pending" ? "The order check is still pending. Keep this order and check its status again before opening another payment."
     : code === "storage_unavailable" ? "This tab could not read or save a recovery reference. Keep this page open and restore browser storage before continuing with the existing request."
     : code === "not_found" ? "This record is not available in this browser or account. Check the link and use the browser where you started."
     : code === "validation" ? "The request could not be accepted. Check your details and the published assessment rules."
