@@ -196,6 +196,7 @@ GRANT UPDATE(class_id,class_revision,manifest_id,operation_id,publication_revisi
 GRANT UPDATE(evaluation_id,revision,review_revision,pending_review) ON app.attendance_heads TO lawyerbano_runtime;
 
 SELECT pgmq.create('attendance_reports');
+ALTER TABLE pgmq.q_attendance_reports ADD COLUMN IF NOT EXISTS last_read_at timestamptz;
 REVOKE ALL ON pgmq.q_attendance_reports,pgmq.a_attendance_reports FROM PUBLIC,lawyerbano_runtime;
 
 CREATE FUNCTION app.read_attendance_job() RETURNS TABLE(msg_id bigint,read_count integer,message jsonb)
@@ -281,6 +282,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog AS $$
  JOIN app.attendance_tasks t ON t.id=s.task_id JOIN app.attendance_scans scan ON scan.id=t.scan_id
  JOIN app.attendance_episodes episode ON episode.id=t.episode_id
  WHERE q.msg_id=$1 AND q.read_ct=$2 AND $2 BETWEEN 1 AND 5 AND t.id=$3
+ AND q.last_read_at IS NOT NULL
  AND q.vt>clock_timestamp() AND s.state IN('pending','working')
  AND q.message=jsonb_build_object('kind','attendance_page','operation_key',$3::text)
  AND NOT EXISTS(SELECT 1 FROM app.recovery_barrier WHERE held);

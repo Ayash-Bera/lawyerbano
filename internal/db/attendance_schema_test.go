@@ -65,4 +65,10 @@ func TestDisposableAttendanceSchema(t *testing.T) {
 			t.Fatal(path, err)
 		}
 	}
+	var timestamp bool
+	if err = tx.QueryRow(f.ctx, `SELECT EXISTS(SELECT 1 FROM pg_attribute
+ WHERE attrelid='pgmq.q_attendance_reports'::regclass AND attname='last_read_at'
+ AND atttypid='timestamptz'::regtype AND NOT attnotnull AND NOT attisdropped)`).Scan(&timestamp); err != nil || !timestamp {
+		t.Fatal("recreated attendance queue timestamp", timestamp, err)
+	}
 }

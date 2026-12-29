@@ -2,10 +2,12 @@ CREATE ROLE lawyerbano_runtime NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYP
 CREATE ROLE lawyerbano_app LOGIN PASSWORD 'local-runtime-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
 GRANT lawyerbano_runtime TO lawyerbano_app;
 CREATE ROLE lawyerbano_owner LOGIN PASSWORD 'local-owner-only' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-SELECT format('ALTER DATABASE %I OWNER TO lawyerbano_owner', current_database()) \gexec
+SELECT format('GRANT CREATE ON DATABASE %I TO lawyerbano_owner', current_database()) \gexec
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 GRANT USAGE,CREATE ON SCHEMA public TO lawyerbano_owner;
+SET ROLE lawyerbano_owner;
 CREATE EXTENSION pgmq;
+RESET ROLE;
 REVOKE ALL ON SCHEMA pgmq FROM PUBLIC;
 GRANT USAGE,CREATE ON SCHEMA pgmq TO lawyerbano_owner;
 GRANT SELECT,INSERT,UPDATE,DELETE ON pgmq.meta TO lawyerbano_owner;
