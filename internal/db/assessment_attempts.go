@@ -182,6 +182,7 @@ func (s *AssessmentStore) attemptUsageAt(ctx context.Context, tx pgx.Tx, account
 	if err != nil {
 		return out, err
 	}
+	var legacyFunding map[string]bool
 	for _, id := range ids {
 		a, e := s.attemptAt(ctx, tx, id)
 		if e != nil {
@@ -197,6 +198,17 @@ func (s *AssessmentStore) attemptUsageAt(ctx context.Context, tx pgx.Tx, account
 		if o.SubjectID != subject {
 			continue
 		}
+		if a.AccessOrder == "" {
+			if legacyFunding == nil {
+				legacyFunding, e = s.legacyFundingAt(ctx, tx, account)
+				if e != nil {
+					return out, e
+				}
+			}
+			if !legacyFunding[a.View.OfferID] {
+				continue
+			}
+		}
 		out.Count++
 		if a.View.StartedAt.After(out.Latest) {
 			out.Latest = a.View.StartedAt
@@ -204,6 +216,34 @@ func (s *AssessmentStore) attemptUsageAt(ctx context.Context, tx pgx.Tx, account
 		out.Active = out.Active || (a.View.Status == "in_progress" && a.View.ServerNow.Before(a.View.DeadlineAt))
 	}
 	return out, nil
+}
+
+func (s *AssessmentStore) legacyFundingAt(ctx context.Context, tx pgx.Tx, account string) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, "SELECT id::text FROM app.assessment_orders WHERE account_id=$1 AND attempt_id IS NOT NULL ORDER BY id", account)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	funded := map[string]bool{}
+	for _, id := range ids {
+		o, e := s.orderAt(ctx, tx, id)
+		if e != nil {
+			return nil, e
+		}
+		if o.Created.AccountID != account || o.Created.AttemptID == "" {
+			return nil, checkout.ErrRecovery
+		}
+		// Revocation removes access, but does not erase attempts already funded.
+		if o.WasPaid {
+			for _, item := range o.Created.Choice.Items {
+				funded[item.OfferID] = true
+			}
+		}
+	}
+	return funded, nil
 }
 
 func assessmentCompletionKey(id string) string {

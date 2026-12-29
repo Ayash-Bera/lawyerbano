@@ -34,6 +34,7 @@ type assessmentStoredOrder struct {
 	View       assessments.Order
 	CapturedBy time.Time
 	Ambiguous  bool
+	WasPaid    bool
 }
 
 func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (assessmentStoredOrder, error) {
@@ -85,6 +86,7 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 		if json.Unmarshal(result.Data, &state) != nil || state.OrderID != id || state.Revision < 2 {
 			return v, checkout.ErrRecovery
 		}
+		v.WasPaid = v.WasPaid || state.Status == "paid"
 		if observed := state.Observation; observed != nil && observed.Payment.Captured && (observed.Payment.Status == "captured" || observed.Payment.Status == "refunded") {
 			if st.PaymentID != "" && observed.Payment.ID != st.PaymentID {
 				v.Ambiguous = true

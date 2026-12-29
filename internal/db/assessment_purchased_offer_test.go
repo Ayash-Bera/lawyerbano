@@ -70,7 +70,7 @@ func TestAssessmentLegacyUsageAndExhaustedCheckout(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	f.capture(t, o)
+	_, captured := f.capture(t, o)
 	for i := 0; i < 2; i++ {
 		a, session := f.start(t, f.offers[0].ID)
 		if _, e = f.api.Submit(f.ctx, session, a.ID, assessments.Submit{Revision: a.Revision}); e != nil {
@@ -115,6 +115,72 @@ func TestAssessmentLegacyUsageAndExhaustedCheckout(t *testing.T) {
 		t.Fatal("original paid order recovery", reused, e)
 	}
 	f.start(t, f.offers[1].ID)
+	if e = f.api.Revoke(f.ctx, f.staff, o.ID, uuid.NewString(), assessments.Revocation{Reason: "Disposable revocation preserves consumed usage"}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: choice.ID, AcceptTerms: true}); !errors.Is(e, assessments.ErrLimit) {
+		t.Fatal("revocation reset funded usage", e)
+	}
+	captured.Payment.AmountRefundedPaise, captured.ProcessedRefundPaise = 100, 100
+	captured.Refunds = []payments.ProviderRefund{{ID: "legacy_usage_refund", PaymentID: captured.Payment.ID, Status: "processed", Total: payments.Money{AmountPaise: 100, Currency: "INR"}}}
+	if e = f.api.Observe(f.ctx, o.ID, captured); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: choice.ID, AcceptTerms: true}); !errors.Is(e, assessments.ErrLimit) {
+		t.Fatal("refund reset funded usage", e)
+	}
+}
+
+func TestAssessmentUnfundedLegacyAllowance(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		name := "unpaid bound"
+		if pending {
+			name = "pending legacy order"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newAssessmentFixture(t)
+			for i := 0; i < 3; i++ {
+				if i == 0 && pending {
+					if _, _, e := db.SeedLegacyAssessmentForTest(f.ctx, f.api, f.session, f.offers[0].ID, f.choice.ID); e != nil {
+						t.Fatal(e)
+					}
+				} else if _, e := db.SeedLegacyBoundAssessmentForTest(f.ctx, f.api, f.session, f.offers[0].ID); e != nil {
+					t.Fatal(e)
+				}
+			}
+			offer := f.offers[0]
+			if pending {
+				offer.ID, offer.Version = uuid.NewString(), 2
+				if e := f.api.Draft(f.ctx, f.staff, uuid.NewString(), assessments.Draft{Offer: &offer}); e != nil {
+					t.Fatal(e)
+				}
+				if e := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: offer.ID, Published: true, ApprovalRef: "disposable later version"}); e != nil {
+					t.Fatal(e)
+				}
+			}
+			choice := assessments.Choice{ID: uuid.NewString(), Version: 1, Title: "NONPRODUCTION unpaid history", Kind: "single", Currency: "INR", TotalPaise: 300, Items: []assessments.Item{{OfferID: offer.ID, Title: offer.Title, AmountPaise: 300}}, Terms: "Disposable fixture", Nonproduction: true}
+			if e := f.api.Draft(f.ctx, f.staff, uuid.NewString(), assessments.Draft{Choice: &choice}); e != nil {
+				t.Fatal(e)
+			}
+			if e := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "choice", ID: choice.ID, Published: true, ApprovalRef: "disposable later version"}); e != nil {
+				t.Fatal(e)
+			}
+			o, e := f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: choice.ID, AcceptTerms: true})
+			if e != nil {
+				t.Fatal("unfunded legacy blocked purchase", e)
+			}
+			f.capture(t, o)
+			for i := 0; i < 3; i++ {
+				a, session := f.start(t, offer.ID)
+				if _, e := f.api.Submit(f.ctx, session, a.ID, assessments.Submit{Revision: a.Revision}); e != nil {
+					t.Fatal(e)
+				}
+			}
+			if _, e = f.api.Start(f.ctx, f.session, uuid.NewString(), assessments.Start{OfferID: offer.ID, Name: "Fourth paid attempt"}); !errors.Is(e, assessments.ErrLimit) {
+				t.Fatal("paid allowance not bounded", e)
+			}
+		})
+	}
 }
 
 func TestAssessmentNewOrderRequiresPaidAttemptPass(t *testing.T) {

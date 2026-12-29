@@ -67,10 +67,25 @@ func assessmentPaidPreview(t *testing.T, f assessmentFixture, origin, address st
 				return
 			}
 			http.SetCookie(w, cookie)
-			http.Redirect(w, r, origin+"/assessments", 303)
+			http.Redirect(w, r, origin+"/", 303)
 		case r.Method == "GET" && r.URL.Path == "/__test/fixture":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"nonproduction": true, "offers": f.offers, "choice": f.choice, "session_expires_at": f.session.AccessExpiresAt, "provider": "local fixture, no real payment"})
+		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/offer/withdraw/"):
+			id := strings.TrimPrefix(r.URL.Path, "/__test/offer/withdraw/")
+			found := false
+			for _, offer := range f.offers {
+				found = found || (offer.ID == id && offer.Nonproduction)
+			}
+			if !found {
+				http.NotFound(w, r)
+				return
+			}
+			if e := f.api.Publish(r.Context(), f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: id, Published: false, ApprovalRef: "nonproduction browser withdrawal"}); e != nil {
+				http.Error(w, "Fixture withdrawal unavailable", 503)
+				return
+			}
+			w.WriteHeader(204)
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/payment/"):
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/__test/payment/"), "/")
 			if len(parts) != 2 || !assessments.ID(parts[1]) {
@@ -164,7 +179,7 @@ func TestAssessmentPaidPreviewRoutes(t *testing.T) {
 		t.Fatal("guest preview questions", w.Code)
 	}
 	w := request("GET", "/__test/session/learner", "")
-	if w.Code != 303 || len(w.Result().Cookies()) != 1 {
+	if w.Code != 303 || len(w.Result().Cookies()) != 1 || w.Header().Get("Location") != origin+"/" {
 		t.Fatal("fixture navigation", w.Code)
 	}
 	cookie = w.Result().Cookies()[0]
@@ -187,8 +202,22 @@ func TestAssessmentPaidPreviewRoutes(t *testing.T) {
 	if w = request("POST", "/__test/payment/capture/"+order.Data.Order.ID, ""); w.Code != 200 {
 		t.Fatal("fixture observation", w.Code, w.Body.String())
 	}
-	if e := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: f.offers[0].ID, Published: false, ApprovalRef: "preview withdrawal proof"}); e != nil {
-		t.Fatal(e)
+	withdraw := "/__test/offer/withdraw/" + f.offers[0].ID
+	bad := httptest.NewRequest("POST", "http://"+address+withdraw, nil)
+	bad.Header.Set("Origin", "http://external.test")
+	denied := httptest.NewRecorder()
+	handler.ServeHTTP(denied, bad)
+	if denied.Code != 403 {
+		t.Fatal("foreign withdrawal control", denied.Code)
+	}
+	if w = request("POST", "/__test/offer/withdraw/"+uuid.NewString(), ""); w.Code != 404 {
+		t.Fatal("unknown fixture withdrawal", w.Code)
+	}
+	if w = request("GET", "/v1/assessment-offers/"+f.offers[0].ID, ""); w.Code != 200 {
+		t.Fatal("denied withdrawal changed publication", w.Code)
+	}
+	if w = request("POST", withdraw, ""); w.Code != 204 {
+		t.Fatal("fixture withdrawal", w.Code, w.Body.String())
 	}
 	if w = request("GET", "/v1/assessment-offers/"+f.offers[0].ID, ""); w.Code != 404 {
 		t.Fatal("withdrawn public route", w.Code)

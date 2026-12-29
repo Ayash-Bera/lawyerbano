@@ -14,7 +14,7 @@ func (s *AssessmentStore) passedAt(ctx context.Context, tx pgx.Tx, account, offe
 	if order.Created.AccountID != account || order.View.Status != "paid" {
 		return nil, assessments.ErrAccess
 	}
-	rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 ORDER BY started_at,id LIMIT 21", account, offer)
+	rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 AND (access_order_id=$3 OR (access_order_id IS NULL AND $4)) ORDER BY started_at,id LIMIT 21", account, offer, order.Created.ID, order.Created.AttemptID != "")
 	if e != nil {
 		return nil, e
 	}

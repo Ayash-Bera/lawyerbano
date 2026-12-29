@@ -24,7 +24,7 @@ This command validates only. It reads no credentials, makes no network/database 
 
 Question order is the stored bank order. All questions have equal weight. An offer uses its whole bank, with integer comparison `correct * 100 >= question_count * pass_percent`. There is no random subset, fractional score rounding or public key response. IDs and request keys must be generated once and retained privately for retries; never regenerate IDs during an interrupted import.
 
-Current product inputs are Basic Lawyer Test, 20 questions, 1800 seconds, 70 percent (14 correct), INR 999 (99900 paise); and Advanced Lawyer Test, 30 questions, 3600 seconds, 70 percent (21 correct), INR 1500 (150000 paise). Each includes three total account/subject attempts with `max_attempts:3`, `retake_delay_seconds:0`, no additional retake fee and the certificate after a pass. These inputs do not supply approved full terms, tax wording or publication references. Do not invent those fields or add fees. Prior subject usage counts across versions; purchase is rejected when the selected allowance is exhausted.
+Current product inputs are Basic Lawyer Test, 20 questions, 1800 seconds, 70 percent (14 correct), INR 999 (99900 paise); and Advanced Lawyer Test, 30 questions, 3600 seconds, 70 percent (21 correct), INR 1500 (150000 paise). Each includes three total account/subject attempts with `max_attempts:3`, `retake_delay_seconds:0`, no additional retake fee and the certificate after a pass. These inputs do not supply approved full terms, tax wording or publication references. Do not invent those fields or add fees. Prior funded subject usage counts across versions; purchase is rejected when the selected allowance is exhausted.
 
 ## Authorized runtime sequence
 
