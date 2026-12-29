@@ -21,7 +21,7 @@ export function AssessmentError({ error, retry, readOnly = false }: { error: unk
     : code === "quote_expired" ? "The payment window has expired. Check this order for its current status."
     : error instanceof ApiError && (error.status === 401 || error.status === 403) ? "This action needs the original browser session and an eligible, verified account. Check your account before continuing."
     : readOnly ? "We cannot load this information right now. Please try again when the connection is available."
-    : "We could not confirm the latest state. Your browser has not confirmed a new result, payment or certificate. Retry the same request when the connection is available.";
+    : "We could not confirm the latest update. Keep the current request and check its saved state when the connection is available.";
   return <div role="alert" className="assessment-error"><p>{message}</p>{retry && <Button className="mt-4" variant="outline" onClick={retry}>Try again</Button>}</div>;
 }
 
