@@ -210,6 +210,7 @@ it("requires a purchase choice and terms before an assessment, then preserves an
     }
   }, true);
   const option = await screen.findByRole("radio");
+  expect(screen.getByRole("link", { name: "refund policy" })).toHaveAttribute("href", "/assessments/policies#refunds");
   expect(option).not.toBeChecked();
   expect(screen.queryByRole("button", { name: "Start assessment" })).not.toBeInTheDocument();
   const checkout = screen.getByRole("button", { name: "Continue to checkout" });

@@ -36,7 +36,7 @@ export function AssessmentShell({ children }: { children: ReactNode }) {
     <footer className="assessment-footer">
       <div className="assessment-container">
         <div className="assessment-footer-top"><div><p className="assessment-wordmark">LawyerBano<span>.</span></p><p>Legal knowledge. Thoughtfully assessed.</p></div><a href="https://lawyerbano.com/">About LawyerBano <ArrowUpRight size={16} /></a></div>
-        <div className="assessment-footer-bottom"><p>© {new Date().getFullYear()} LawyerBano<br />Operated by Doctem Infra LLP</p><nav aria-label="Assessment policies"><Link href="/policies/terms">Terms</Link><Link href="/policies/privacy">Privacy</Link><Link href="/policies/refunds">Refunds</Link><Link href="/policies/digital-delivery">Delivery</Link><Link href="/support">Help &amp; support</Link></nav></div>
+        <div className="assessment-footer-bottom"><p>© {new Date().getFullYear()} LawyerBano<br />Operated by Doctem Infra LLP</p><nav aria-label="Assessment policies"><Link href="/assessments/policies#terms">Terms</Link><Link href="/policies/privacy">Privacy</Link><Link href="/assessments/policies#refunds">Refunds</Link><Link href="/assessments/policies#delivery">Delivery</Link><Link href="/support">Help &amp; support</Link></nav></div>
       </div>
     </footer>
   </div>;

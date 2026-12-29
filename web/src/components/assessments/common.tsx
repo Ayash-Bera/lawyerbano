@@ -62,7 +62,7 @@ export function ChoiceSummary({ choice }: { choice: AssessmentChoice }) {
     <PreviewNotice preview={choice.nonproduction} /><h2>{choice.title}</h2>
     <ul>{choice.items.map(item => <li key={item.offer_id}><span>{item.title}</span><strong>{rupees(item.amount_paise)}</strong></li>)}</ul>
     <p className="assessment-total"><span>Order total</span><strong>{rupees(choice.total_paise)}</strong></p>
-    <p className="text-xs text-muted-foreground">One-time payment in INR. Access to every listed assessment is included. Each certificate is included after its own assessment requirements are met, with no second certificate charge.</p>
+    <p className="text-xs text-muted-foreground">One-time payment in INR, including any applicable tax. Access to every listed assessment is included. Each certificate is included after its own assessment requirements are met, with no second certificate charge.</p>
     <details className="mt-5 text-sm"><summary>Published offer terms</summary><p className="mt-3 whitespace-pre-wrap">{choice.terms}</p></details>
   </div>;
 }
