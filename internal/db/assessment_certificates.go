@@ -10,8 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func (s *AssessmentStore) passedAt(ctx context.Context, tx pgx.Tx, account, offer string) (*assessmentAttempt, error) {
-	rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 ORDER BY started_at,id LIMIT 21", account, offer)
+func (s *AssessmentStore) passedAt(ctx context.Context, tx pgx.Tx, account, offer string, order assessmentStoredOrder) (*assessmentAttempt, error) {
+	if order.Created.AccountID != account || order.View.Status != "paid" {
+		return nil, assessments.ErrAccess
+	}
+	rows, e := tx.Query(ctx, "SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 AND (access_order_id=$3 OR (access_order_id IS NULL AND $4)) ORDER BY started_at,id LIMIT 21", account, offer, order.Created.ID, order.Created.AttemptID != "")
 	if e != nil {
 		return nil, e
 	}
@@ -27,7 +30,11 @@ func (s *AssessmentStore) passedAt(ctx context.Context, tx pgx.Tx, account, offe
 		if e != nil {
 			return nil, e
 		}
-		if a.View.Result != nil && a.View.Result.Passed {
+		if a.Owner != account || a.View.OfferID != offer {
+			return nil, checkout.ErrRecovery
+		}
+		eligible := a.AccessOrder == order.Created.ID || (a.AccessOrder == "" && order.Created.AttemptID != "")
+		if eligible && a.View.Result != nil && a.View.Result.Passed {
 			return &a, nil
 		}
 	}
@@ -48,24 +55,39 @@ func (s *AssessmentStore) entitlementsAt(ctx context.Context, tx pgx.Tx, account
 		if e != nil {
 			return out, e
 		}
-		if o.View.Status == "pending" {
-			continue
-		}
 		for _, item := range o.Created.Choice.Items {
-			a, e := s.passedAt(ctx, tx, account, item.OfferID)
-			if e != nil {
-				return out, e
-			}
-			state := "held"
+			state := o.View.PaymentState
 			if o.View.Status == "paid" {
 				state = "active"
 			}
-			if o.View.Status == "revoked" {
-				state = "revoked"
+			entry := assessments.Entitlement{OfferID: item.OfferID, Title: item.Title, OrderID: id, State: state}
+			if state == "active" {
+				a, e := s.passedAt(ctx, tx, account, item.OfferID, o)
+				if e != nil {
+					return out, e
+				}
+				entry.Passed = a != nil
+				var latest *string
+				if e = tx.QueryRow(ctx, "SELECT (SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 AND offer_id=$2 AND access_order_id=$3 ORDER BY started_at DESC,id LIMIT 1)", account, item.OfferID, id).Scan(&latest); e != nil {
+					return out, e
+				}
+				if latest != nil {
+					a, e := s.attemptAt(ctx, tx, *latest)
+					if e != nil {
+						return out, e
+					}
+					entry.AttemptID = &a.View.ID
+				}
 			}
-			entry := assessments.Entitlement{OfferID: item.OfferID, Title: item.Title, OrderID: id, State: state, Passed: a != nil}
 			if e = tx.QueryRow(ctx, "SELECT (SELECT id::text FROM app.assessment_certificates WHERE account_id=$1 AND offer_id=$2)", account, item.OfferID).Scan(&entry.CertificateID); e != nil {
 				return out, e
+			}
+			if entry.CertificateID != nil {
+				c, _, e := s.certificateAt(ctx, tx, *entry.CertificateID)
+				if e != nil {
+					return out, e
+				}
+				entry.Passed = c.Status == "valid"
 			}
 			out = append(out, entry)
 		}
@@ -104,7 +126,7 @@ func (s *AssessmentStore) certificateAt(ctx context.Context, tx pgx.Tx, id strin
 	if e != nil {
 		return out, "", e
 	}
-	if a.Owner != c.AccountID || a.View.OfferID != c.OfferID || a.View.Result == nil || !a.View.Result.Passed || a.View.Name != c.Name {
+	if (a.AccessOrder != "" && a.AccessOrder != c.OrderID) || a.Owner != c.AccountID || a.View.OfferID != c.OfferID || a.View.Result == nil || !a.View.Result.Passed || a.View.Name != c.Name {
 		return out, "", checkout.ErrRecovery
 	}
 	o, e := s.orderAt(ctx, tx, c.OrderID)
@@ -141,19 +163,23 @@ func (s *AssessmentStore) Issue(ctx context.Context, session identity.Session, o
 		return out, assessments.ErrValidation
 	}
 	_, err = s.change(ctx, session, key, "assessment_issue", "", struct{ OfferID string }{offer}, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		a, e := s.passedAt(ctx, tx, session.Account.ID, offer)
-		if e != nil {
-			return nil, e
-		}
-		if a == nil {
-			return nil, assessments.ErrConflict
-		}
 		items, e := s.entitlementsAt(ctx, tx, session.Account.ID)
 		if e != nil {
 			return nil, e
 		}
 		for _, i := range items {
 			if i.OfferID == offer && i.State == "active" {
+				o, e := s.orderAt(ctx, tx, i.OrderID)
+				if e != nil {
+					return nil, e
+				}
+				a, e := s.passedAt(ctx, tx, session.Account.ID, offer, o)
+				if e != nil {
+					return nil, e
+				}
+				if a == nil {
+					continue
+				}
 				if i.CertificateID != nil {
 					return nil, assessments.ErrConflict
 				}

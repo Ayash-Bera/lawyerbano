@@ -28,11 +28,12 @@ func TestAssessmentPublicationAndAccountLimits(t *testing.T) {
 	if e := production.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: f.offers[0].ID, Published: true, ApprovalRef: "not-commercial-approval"}); !errors.Is(e, assessments.ErrValidation) {
 		t.Fatal("production fixture publication", e)
 	}
+	f.paid(t)
 	a, b := f.start(t, f.offers[0].ID)
 	for n := 1; n < 4; n++ {
 		if n > 1 {
 			var e error
-			a, e = f.api.Start(f.ctx, b, uuid.NewString(), assessments.Start{OfferID: f.offers[0].ID, Name: "Same browser"})
+			a, e = f.api.Start(f.ctx, b, uuid.NewString(), assessments.Start{OfferID: f.offers[0].ID, Name: "Same account"})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -42,17 +43,7 @@ func TestAssessmentPublicationAndAccountLimits(t *testing.T) {
 		}
 	}
 	if _, e := f.api.Start(f.ctx, b, uuid.NewString(), assessments.Start{OfferID: f.offers[0].ID, Name: "Fourth"}); !errors.Is(e, assessments.ErrLimit) {
-		t.Fatal("browser limit", e)
-	}
-	for n := 0; n < 3; n++ {
-		f.pass(t, f.offers[0].ID)
-	}
-	a, b = f.start(t, f.offers[0].ID)
-	if _, e := f.api.Submit(f.ctx, b, a.ID, assessments.Submit{Revision: a.Revision}); e != nil {
-		t.Fatal(e)
-	}
-	if _, e := f.api.Bind(f.ctx, f.session, b, a.ID, uuid.NewString()); !errors.Is(e, assessments.ErrConflict) {
-		t.Fatal("account limit after cookie replacement", e)
+		t.Fatal("account limit", e)
 	}
 	if e := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: f.offers[0].ID, Published: false, ApprovalRef: "withdrawn fixture"}); e != nil {
 		t.Fatal(e)
@@ -107,8 +98,7 @@ func TestAssessmentPaymentEventsAndLateEvidence(t *testing.T) {
 
 func TestAssessmentLateCaptureAndResultTamper(t *testing.T) {
 	f := newAssessmentFixture(t)
-	a := f.pass(t, f.offers[0].ID)
-	o, e := f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: f.choice.ID, AttemptID: a.ID, AcceptTerms: true})
+	o, e := f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: f.choice.ID, AcceptTerms: true})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -128,28 +118,26 @@ func TestAssessmentLateCaptureAndResultTamper(t *testing.T) {
 	if e != nil || held.Status != "held" {
 		t.Fatal("late capture granted", held, e)
 	}
-	if _, e = f.api.Issue(f.ctx, f.session, a.OfferID, uuid.NewString()); !errors.Is(e, assessments.ErrConflict) {
+	if _, e = f.api.Issue(f.ctx, f.session, f.offers[0].ID, uuid.NewString()); !errors.Is(e, assessments.ErrConflict) {
 		t.Fatal("held payment certificate", e)
 	}
-	if _, e = f.owner.Exec(f.ctx, `UPDATE app.assessment_attempts SET result='{"score":0,"total":3,"passed":true}' WHERE id=$1`, a.ID); e != nil {
-		t.Fatal(e)
+	if _, e = f.api.Start(f.ctx, f.session, uuid.NewString(), assessments.Start{OfferID: f.offers[0].ID, Name: "Held learner"}); !errors.Is(e, assessments.ErrAccess) {
+		t.Fatal("held payment released questions", e)
 	}
-	if _, e = f.api.Entitlements(f.ctx, f.session); !errors.Is(e, checkout.ErrRecovery) {
-		t.Fatal("forged score", e)
+	if _, e = f.api.PurchasedOffer(f.ctx, f.session, f.offers[0].ID); !errors.Is(e, assessments.ErrAccess) {
+		t.Fatal("held payment released metadata", e)
 	}
+
 }
 
 func TestAssessmentJournalRetryAndSchemaBoundary(t *testing.T) {
 	f := newAssessmentFixture(t)
+	f.paid(t)
 	a, b := f.start(t, f.offers[0].ID)
-	if _, e := f.api.Submit(f.ctx, b, a.ID, assessments.Submit{Revision: a.Revision}); e != nil {
-		t.Fatal(e)
-	}
-	key := uuid.NewString()
 	f.journal.mu.Lock()
 	f.journal.failStage = "applied"
 	f.journal.mu.Unlock()
-	if _, e := f.api.Bind(f.ctx, f.session, b, a.ID, key); !errors.Is(e, checkout.ErrPending) {
+	if _, e := f.api.Submit(f.ctx, b, a.ID, assessments.Submit{Revision: a.Revision}); !errors.Is(e, checkout.ErrPending) {
 		t.Fatal("missing receipt", e)
 	}
 	if _, e := f.api.Attempt(f.ctx, b, a.ID); e == nil {
@@ -158,8 +146,8 @@ func TestAssessmentJournalRetryAndSchemaBoundary(t *testing.T) {
 	f.journal.mu.Lock()
 	f.journal.failStage = ""
 	f.journal.mu.Unlock()
-	if _, e := f.api.Bind(f.ctx, f.session, b, a.ID, key); e != nil {
-		t.Fatal("binding original retry", e)
+	if _, e := f.api.Attempt(f.ctx, b, a.ID); e != nil {
+		t.Fatal("completion refresh retry", e)
 	}
 	for _, table := range []string{"assessment_banks", "assessment_offers", "assessment_choices", "assessment_publications", "assessment_attempts", "assessment_orders", "assessment_order_items", "assessment_certificates", "assessment_revocations"} {
 		var rls bool
@@ -190,6 +178,9 @@ type assessmentFixture struct {
 }
 
 func newAssessmentFixture(t *testing.T) assessmentFixture {
+	return newAssessmentDurationFixture(t, 120)
+}
+func newAssessmentDurationFixture(t *testing.T, duration int) assessmentFixture {
 	t.Helper()
 	f := newFinanceBaseFixture(t)
 	staff := f.actor(t, "super_admin")
@@ -202,7 +193,7 @@ func newAssessmentFixture(t *testing.T) assessmentFixture {
 		if e := a.api.Draft(f.ctx, staff, uuid.NewString(), assessments.Draft{Bank: &b}); e != nil {
 			t.Fatal("bank", e)
 		}
-		o := assessments.Offer{ID: uuid.NewString(), SubjectID: b.SubjectID, Version: 1, Title: title, Summary: "Original disposable practice fixture. Not a commercial course.", BankID: b.ID, QuestionCount: 3, DurationSeconds: 120, PassPercent: 67, MaxAttempts: 3, Terms: "Nonproduction test only", Nonproduction: true}
+		o := assessments.Offer{ID: uuid.NewString(), SubjectID: b.SubjectID, Version: 1, Title: title, Summary: "Original disposable practice fixture. Not a commercial course.", BankID: b.ID, QuestionCount: 3, DurationSeconds: duration, PassPercent: 67, MaxAttempts: 3, Terms: "Nonproduction test only", Nonproduction: true}
 		if e := a.api.Draft(f.ctx, staff, uuid.NewString(), assessments.Draft{Offer: &o}); e != nil {
 			t.Fatal("offer", e)
 		}
@@ -229,14 +220,13 @@ func newAssessmentFixture(t *testing.T) assessmentFixture {
 	}
 	return a
 }
-func (f assessmentFixture) start(t *testing.T, offer string) (assessments.Attempt, []byte) {
+func (f assessmentFixture) start(t *testing.T, offer string) (assessments.Attempt, identity.Session) {
 	t.Helper()
-	hash := sha256.Sum256([]byte(uuid.NewString()))
-	a, e := f.api.Start(f.ctx, hash[:], uuid.NewString(), assessments.Start{OfferID: offer, Name: "Practice Learner"})
+	a, e := f.api.Start(f.ctx, f.session, uuid.NewString(), assessments.Start{OfferID: offer, Name: "Practice Learner"})
 	if e != nil {
 		t.Fatal(e)
 	}
-	return a, hash[:]
+	return a, f.session
 }
 func (f assessmentFixture) pass(t *testing.T, offer string) assessments.Attempt {
 	t.Helper()
@@ -250,20 +240,19 @@ func (f assessmentFixture) pass(t *testing.T, offer string) assessments.Attempt 
 		t.Fatal(a, e)
 	}
 	key := uuid.NewString()
-	a, e = f.api.Bind(f.ctx, f.session, b, a.ID, key)
+	a, e = f.api.Bind(f.ctx, f.session, a.ID, key)
 	if e != nil {
 		t.Fatal("bind", e)
 	}
-	if _, e = f.api.Bind(f.ctx, f.session, b, a.ID, key); e != nil {
+	if _, e = f.api.Bind(f.ctx, f.session, a.ID, key); e != nil {
 		t.Fatal("bind replay", e)
 	}
 	return a
 }
 func (f assessmentFixture) paid(t *testing.T) (assessments.Order, payments.VerifiedObservation) {
 	t.Helper()
-	a := f.pass(t, f.offers[0].ID)
 	id := uuid.NewString()
-	in := assessments.CreateOrder{ChoiceID: f.choice.ID, AttemptID: a.ID, AcceptTerms: true}
+	in := assessments.CreateOrder{ChoiceID: f.choice.ID, AcceptTerms: true}
 	o, e := f.api.Prepare(f.ctx, f.session, id, in)
 	if e != nil {
 		t.Fatal("prepare", e)
@@ -271,6 +260,11 @@ func (f assessmentFixture) paid(t *testing.T) (assessments.Order, payments.Verif
 	if _, e = f.api.Prepare(f.ctx, f.session, id, in); e != nil {
 		t.Fatal("order replay", e)
 	}
+	return f.capture(t, o)
+}
+func (f assessmentFixture) capture(t *testing.T, o assessments.Order) (assessments.Order, payments.VerifiedObservation) {
+	t.Helper()
+	id := o.ID
 	w, claimed, e := f.api.Claim(f.ctx, f.session, id)
 	if e != nil || !claimed {
 		t.Fatal("claim", e, claimed)
@@ -294,10 +288,11 @@ func (f assessmentFixture) paid(t *testing.T) (assessments.Order, payments.Verif
 }
 func TestAssessmentSavedDeadlineAndConcurrentSubmit(t *testing.T) {
 	f := newAssessmentFixture(t)
+	f.paid(t)
 	a, b := f.start(t, f.offers[0].ID)
-	wrong := sha256.Sum256([]byte("wrong"))
-	if _, e := f.api.Attempt(f.ctx, wrong[:], a.ID); !errors.Is(e, assessments.ErrNotFound) {
-		t.Fatal("cookie isolation", e)
+	wrong := f.actor(t, "student")
+	if _, e := f.api.Attempt(f.ctx, wrong, a.ID); !errors.Is(e, assessments.ErrNotFound) {
+		t.Fatal("account isolation", e)
 	}
 	in := assessments.Save{Revision: a.Revision, Answers: []assessments.Answer{{QuestionID: "q1", OptionID: "a"}}}
 	saved, e := f.api.Save(f.ctx, b, a.ID, in)
@@ -335,19 +330,13 @@ func TestAssessmentSavedDeadlineAndConcurrentSubmit(t *testing.T) {
 	if _, e = f.api.Save(f.ctx, b, a.ID, assessments.Save{Revision: saved.Revision + 1, Answers: []assessments.Answer{}}); !errors.Is(e, assessments.ErrConflict) {
 		t.Fatal("final mutation", e)
 	}
-	a, b = f.start(t, f.offers[0].ID)
-	if _, e = f.owner.Exec(f.ctx, "UPDATE app.assessment_attempts SET started_at=started_at-interval '3 minutes',deadline_at=deadline_at-interval '3 minutes' WHERE id=$1", a.ID); e != nil {
-		t.Fatal(e)
-	}
-	timed, e := f.api.Save(f.ctx, b, a.ID, assessments.Save{Revision: a.Revision, Answers: []assessments.Answer{{QuestionID: "q1", OptionID: "a"}}})
-	if e != nil || timed.Status != "timed_out" || timed.Result.Score != 0 {
-		t.Fatal("deadline", timed, e)
-	}
+
 }
 func TestAssessmentBundlePerItemAndRefund(t *testing.T) {
 	f := newAssessmentFixture(t)
 	other := f.actor(t, "student")
 	o, v := f.paid(t)
+	f.pass(t, f.offers[0].ID)
 	if _, e := f.api.Order(f.ctx, other, o.ID); !errors.Is(e, assessments.ErrNotFound) {
 		t.Fatal("order ownership", e)
 	}

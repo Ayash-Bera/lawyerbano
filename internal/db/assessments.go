@@ -218,6 +218,51 @@ func (s *AssessmentStore) Offer(ctx context.Context, id string) (out assessments
 	})
 	return
 }
+func (s *AssessmentStore) PurchasedOffer(ctx context.Context, session identity.Session, id string) (out assessments.Offer, err error) {
+	if !canonicalID(id) {
+		return out, assessments.ErrValidation
+	}
+	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if e := s.actor(ctx, tx, session, false); e != nil {
+			return e
+		}
+		var e error
+		out, _, e = s.paidOfferAt(ctx, tx, session.Account.ID, id)
+		return e
+	})
+	return
+}
+
+func (s *AssessmentStore) paidOfferAt(ctx context.Context, tx pgx.Tx, account, id string) (assessments.Offer, string, error) {
+	var out assessments.Offer
+	rows, err := tx.Query(ctx, `SELECT o.id::text FROM app.assessment_orders o JOIN app.assessment_order_items i ON i.order_id=o.id WHERE o.account_id=$1 AND i.offer_id=$2 ORDER BY o.created_at,o.id`, account, id)
+	if err != nil {
+		return out, "", err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return out, "", err
+	}
+	for _, order := range ids {
+		v, e := s.orderAt(ctx, tx, order)
+		if e != nil {
+			return out, "", e
+		}
+		if v.Created.AccountID != account {
+			return out, "", checkout.ErrRecovery
+		}
+		if v.View.Status != "paid" {
+			continue
+		}
+		out, e = s.offerAt(ctx, tx, id, false)
+		if e == nil && out.Nonproduction && s.production {
+			e = assessments.ErrNotFound
+		}
+		return out, order, e
+	}
+	return out, "", assessments.ErrAccess
+}
+
 func (s *AssessmentStore) Choices(ctx context.Context, id string) ([]assessments.Choice, error) {
 	out := []assessments.Choice{}
 	if !canonicalID(id) {
@@ -255,16 +300,7 @@ func (s *AssessmentStore) Choices(ctx context.Context, id string) ([]assessments
 	return out, err
 }
 func (s *AssessmentStore) Draft(ctx context.Context, session identity.Session, key string, d assessments.Draft) error {
-	count := 0
-	for _, v := range []bool{d.Bank != nil, d.Offer != nil, d.Choice != nil} {
-		if v {
-			count++
-		}
-	}
-	if count != 1 {
-		return assessments.ErrValidation
-	}
-	if d.Bank != nil && d.Bank.Validate() != nil || d.Offer != nil && d.Offer.Validate() != nil || d.Choice != nil && d.Choice.Validate() != nil {
+	if d.Validate() != nil {
 		return assessments.ErrValidation
 	}
 	_, err := s.change(ctx, session, key, "assessment_draft", "", d, true, func(ctx context.Context, tx pgx.Tx) (any, error) {
@@ -297,7 +333,7 @@ func (s *AssessmentStore) Draft(ctx context.Context, session identity.Session, k
 	return err
 }
 func (s *AssessmentStore) Publish(ctx context.Context, session identity.Session, key string, p assessments.Publication) error {
-	if !canonicalID(p.ID) || (p.Kind != "offer" && p.Kind != "choice") || len(p.ApprovalRef) < 1 || len(p.ApprovalRef) > 500 {
+	if p.Validate() != nil {
 		return assessments.ErrValidation
 	}
 	_, err := s.change(ctx, session, key, "assessment_publish", "", p, true, func(ctx context.Context, tx pgx.Tx) (any, error) {

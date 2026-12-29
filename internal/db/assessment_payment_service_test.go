@@ -16,10 +16,12 @@ import (
 type assessmentProvider struct {
 	checkout.Provider
 	order     payments.ProviderOrder
+	orderID   string
 	payment   payments.ProviderPayment
 	calls     int
 	unsent    bool
 	badRefund bool
+	refunds   []payments.ProviderRefund
 }
 
 func (p *assessmentProvider) CreateOrder(_ context.Context, in payments.CreateOrderRequest) (payments.ProviderOrder, error) {
@@ -29,6 +31,9 @@ func (p *assessmentProvider) CreateOrder(_ context.Context, in payments.CreateOr
 		return payments.ProviderOrder{}, &payments.ProviderError{Kind: payments.Unsent}
 	}
 	p.order = payments.ProviderOrder{ID: "order_fixture_service", Receipt: in.Receipt, MerchantContext: "acc_test:test", Total: in.Total}
+	if p.orderID != "" {
+		p.order.ID = p.orderID
+	}
 	return payments.ProviderOrder{}, &payments.ProviderError{Kind: payments.OutcomeUnknown}
 }
 func (p *assessmentProvider) FindOrdersByReceipt(context.Context, payments.ReceiptQuery) (payments.OrderPage, error) {
@@ -50,7 +55,7 @@ func (p *assessmentProvider) ListPaymentRefunds(context.Context, string, payment
 	if p.badRefund {
 		return payments.RefundPage{Items: []payments.ProviderRefund{{ID: "invalid-refund", PaymentID: "different-payment", Status: "processed", Total: payments.Money{AmountPaise: 100, Currency: "INR"}}}, Complete: true}, nil
 	}
-	return payments.RefundPage{Items: []payments.ProviderRefund{}, Complete: true}, nil
+	return payments.RefundPage{Items: p.refunds, Complete: true}, nil
 }
 func (p *assessmentProvider) ListOrderPayments(context.Context, string, payments.PageQuery) (payments.PaymentPage, error) {
 	return payments.PaymentPage{Items: []payments.ProviderPayment{p.payment}, Complete: true}, nil
@@ -58,11 +63,10 @@ func (p *assessmentProvider) ListOrderPayments(context.Context, string, payments
 
 func TestAssessmentProviderRecoveryAndVerification(t *testing.T) {
 	f := newAssessmentFixture(t)
-	a := f.pass(t, f.offers[0].ID)
 	provider := &assessmentProvider{}
 	service := assessments.NewService(f.api, provider)
 	id := uuid.NewString()
-	in := assessments.CreateOrder{ChoiceID: f.choice.ID, AttemptID: a.ID, AcceptTerms: true}
+	in := assessments.CreateOrder{ChoiceID: f.choice.ID, AcceptTerms: true}
 	o, e := service.Create(f.ctx, f.session, id, in)
 	if e != nil || o.Checkout == nil || provider.calls != 1 {
 		t.Fatal("recover created order after transport ambiguity", o, e)
@@ -135,22 +139,20 @@ func TestAssessmentRefundReadRecoveryPreservesCapture(t *testing.T) {
 func TestAssessmentUnsentRetryAndWithdrawnDispatch(t *testing.T) {
 	t.Run("profile", func(t *testing.T) {
 		f := newAssessmentFixture(t)
-		a := f.pass(t, f.offers[0].ID)
 		if _, e := f.owner.Exec(f.ctx, "UPDATE app.accounts SET phone='' WHERE id=$1", f.session.Account.ID); e != nil {
 			t.Fatal(e)
 		}
-		_, e := f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: f.choice.ID, AttemptID: a.ID, AcceptTerms: true})
+		_, e := f.api.Prepare(f.ctx, f.session, uuid.NewString(), assessments.CreateOrder{ChoiceID: f.choice.ID, AcceptTerms: true})
 		if !errors.Is(e, identity.ErrForbidden) {
 			t.Fatal("incomplete account profile reached checkout", e)
 		}
 	})
 	t.Run("unsent", func(t *testing.T) {
 		f := newAssessmentFixture(t)
-		a := f.pass(t, f.offers[0].ID)
 		provider := &assessmentProvider{unsent: true}
 		service := assessments.NewService(f.api, provider)
 		id := uuid.NewString()
-		in := assessments.CreateOrder{ChoiceID: f.choice.ID, AttemptID: a.ID, AcceptTerms: true}
+		in := assessments.CreateOrder{ChoiceID: f.choice.ID, AcceptTerms: true}
 		if _, e := service.Create(f.ctx, f.session, id, in); !errors.Is(e, checkout.ErrPaymentUnavailable) {
 			t.Fatal("unsent", e)
 		}
@@ -164,9 +166,8 @@ func TestAssessmentUnsentRetryAndWithdrawnDispatch(t *testing.T) {
 	})
 	t.Run("withdrawn", func(t *testing.T) {
 		f2 := newAssessmentFixture(t)
-		a := f2.pass(t, f2.offers[0].ID)
 		id := uuid.NewString()
-		in := assessments.CreateOrder{ChoiceID: f2.choice.ID, AttemptID: a.ID, AcceptTerms: true}
+		in := assessments.CreateOrder{ChoiceID: f2.choice.ID, AcceptTerms: true}
 		var e error
 		if _, e = f2.api.Prepare(f2.ctx, f2.session, id, in); e != nil {
 			t.Fatal(e)

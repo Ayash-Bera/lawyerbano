@@ -17,6 +17,8 @@ var (
 	ErrUnavailable = checkout.ErrUnavailable
 	ErrLimit       = errors.New("assessment attempt limit")
 	ErrRateLimited = errors.New("assessment rate limit")
+	ErrAccess      = errors.New("assessment paid access required")
+	ErrLegacy      = errors.New("legacy assessment attempt")
 )
 
 type Option struct {
@@ -118,17 +120,18 @@ type Attempt struct {
 }
 type CreateOrder struct {
 	ChoiceID    string `json:"choice_id"`
-	AttemptID   string `json:"attempt_id"`
+	AttemptID   string `json:"attempt_id,omitempty"`
 	AcceptTerms bool   `json:"accept_terms"`
 }
 type Order struct {
-	ID        string                       `json:"id"`
-	Choice    Choice                       `json:"choice"`
-	Status    string                       `json:"status"`
-	CreatedAt time.Time                    `json:"created_at"`
-	ExpiresAt time.Time                    `json:"expires_at"`
-	ServerNow time.Time                    `json:"server_now"`
-	Checkout  *checkout.CheckoutParameters `json:"checkout"`
+	ID           string                       `json:"id"`
+	Choice       Choice                       `json:"choice"`
+	Status       string                       `json:"status"`
+	PaymentState string                       `json:"payment_state"`
+	CreatedAt    time.Time                    `json:"created_at"`
+	ExpiresAt    time.Time                    `json:"expires_at"`
+	ServerNow    time.Time                    `json:"server_now"`
+	Checkout     *checkout.CheckoutParameters `json:"checkout"`
 }
 type PaymentWork struct {
 	Order                                                   Order
@@ -142,6 +145,7 @@ type Entitlement struct {
 	State         string  `json:"state"`
 	Passed        bool    `json:"passed"`
 	CertificateID *string `json:"certificate_id"`
+	AttemptID     *string `json:"attempt_id"`
 }
 type Certificate struct {
 	ID               string    `json:"id"`
@@ -161,16 +165,18 @@ type Catalogue interface {
 type Repository interface {
 	Catalogue
 	Offer(context.Context, string) (Offer, error)
+	PurchasedOffer(context.Context, identity.Session, string) (Offer, error)
 	Choices(context.Context, string) ([]Choice, error)
 	Draft(context.Context, identity.Session, string, Draft) error
 	Publish(context.Context, identity.Session, string, Publication) error
-	Start(context.Context, []byte, string, Start) (Attempt, error)
-	Attempt(context.Context, []byte, string) (Attempt, error)
-	Save(context.Context, []byte, string, Save) (Attempt, error)
-	Submit(context.Context, []byte, string, Submit) (Attempt, error)
-	Bind(context.Context, identity.Session, []byte, string, string) (Attempt, error)
+	Start(context.Context, identity.Session, string, Start) (Attempt, error)
+	Attempt(context.Context, identity.Session, string) (Attempt, error)
+	Save(context.Context, identity.Session, string, Save) (Attempt, error)
+	Submit(context.Context, identity.Session, string, Submit) (Attempt, error)
+	Bind(context.Context, identity.Session, string, string) (Attempt, error)
 	Prepare(context.Context, identity.Session, string, CreateOrder) (Order, error)
 	Order(context.Context, identity.Session, string) (Order, error)
+	Orders(context.Context, identity.Session) ([]Order, error)
 	Work(context.Context, string) (PaymentWork, error)
 	Claim(context.Context, identity.Session, string) (PaymentWork, bool, error)
 	AuthorizePayment(context.Context, identity.Session, string) (PaymentWork, error)

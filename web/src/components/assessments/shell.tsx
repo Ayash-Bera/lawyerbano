@@ -36,23 +36,10 @@ export function AssessmentShell({ children }: { children: ReactNode }) {
     <footer className="assessment-footer">
       <div className="assessment-container">
         <div className="assessment-footer-top"><div><p className="assessment-wordmark">LawyerBano<span>.</span></p><p>Legal knowledge. Thoughtfully assessed.</p></div><a href="https://lawyerbano.com/">About LawyerBano <ArrowUpRight size={16} /></a></div>
-        <div className="assessment-footer-bottom"><p>© {new Date().getFullYear()} LawyerBano</p><nav aria-label="Assessment policies"><Link href="/policies/terms">Terms</Link><Link href="/policies/privacy">Privacy</Link><Link href="/policies/refunds">Refunds</Link><Link href="/policies/digital-delivery">Delivery</Link><Link href="/support">Help &amp; support</Link></nav></div>
+        <div className="assessment-footer-bottom"><p>© {new Date().getFullYear()} LawyerBano<br />Operated by Doctem Infra LLP</p><nav aria-label="Assessment policies"><Link href="/assessments/policies#terms">Terms</Link><Link href="/policies/privacy">Privacy</Link><Link href="/assessments/policies#refunds">Refunds</Link><Link href="/assessments/policies#delivery">Delivery</Link><Link href="/support">Help &amp; support</Link></nav></div>
       </div>
     </footer>
   </div>;
 }
 
-export function SampleCertificate({ name = "Your name", title = "Your assessment subject", compact = false }: { name?: string; title?: string; compact?: boolean }) {
-  return <figure className={`assessment-certificate${compact ? " assessment-certificate-compact" : ""}`} aria-label="Personalized sample certificate, not an issued credential">
-    <div className="assessment-certificate-frame">
-      <div className="assessment-certificate-top"><span>LAWYERBANO</span><span>PREVIEW ONLY</span></div>
-      <p className="assessment-certificate-eyebrow">Certificate of assessment</p>
-      <p className="assessment-certificate-name">{name.trim() || "Your name"}</p>
-      <p className="assessment-certificate-subject">{title}</p>
-      <div className="assessment-certificate-rule" />
-      <p className="assessment-certificate-note">A sample of your future record.<br />Issued only after the published requirements are met.</p>
-      <div className="assessment-certificate-bottom"><span>LB</span><p>SAMPLE<br /><small>No credential has been issued</small></p></div>
-    </div>
-    <figcaption>Sample design. This is not a certificate or proof of qualification.</figcaption>
-  </figure>;
-}
+export { SampleCertificate } from "./certificate";

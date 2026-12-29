@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { ApiError } from "./api";
 import { canonicalIdSchema } from "./identifiers";
-import { assessmentOrderInputSchema, assessmentStartSchema } from "./assessments-contract";
+import { assessmentOrderInputSchema, assessmentOrderRecoveryInputSchema, assessmentStartSchema } from "./assessments-contract";
 
 export const startRecoverySchema = z.object({ key: canonicalIdSchema, input: assessmentStartSchema });
 export const orderRecoverySchema = z.object({ key: canonicalIdSchema, input: assessmentOrderInputSchema });
+export const checkoutRecoverySchema = z.object({ key: canonicalIdSchema, input: assessmentOrderRecoveryInputSchema });
 export const recentAttemptSchema = z.object({ id: canonicalIdSchema, offer_id: canonicalIdSchema });
 
 export function readRecovery<T>(key: string, schema: z.ZodType<T>): T | null {

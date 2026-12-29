@@ -8,7 +8,7 @@ import (
 
 func TestAssessmentReturnPaths(t *testing.T) {
 	id := "12345678-abcd-4123-8123-123456789abc"
-	for _, p := range []string{"/assessments/attempts/" + id + "/result", "/assessments/checkout/" + id, "/assessments/certificates"} {
+	for _, p := range []string{"/assessments/" + id, "/assessments/attempts/" + id, "/assessments/attempts/" + id + "/result", "/assessments/checkout/" + id, "/assessments/certificates"} {
 		if !allowedReturnPath(p) || !allowedReturnPath(ProfileContinuation(p)) {
 			t.Fatal("safe continuation", p)
 		}
@@ -18,7 +18,7 @@ func TestAssessmentReturnPaths(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range []string{"/assessments/attempts/00000000-0000-0000-0000-000000000000/result", "/assessments/attempts/" + id, "/assessments/checkout/" + id + "/result"} {
+	for _, p := range []string{"/assessments/attempts/00000000-0000-0000-0000-000000000000/result", "/assessments/00000000-0000-0000-0000-000000000000", "/assessments/attempts/00000000-0000-0000-0000-000000000000", "/assessments/checkout/" + id + "/result", "/assessments/" + id + "/result", "/assessments/attempts/" + id + "/answers"} {
 		if allowedReturnPath(p) {
 			t.Fatal(p)
 		}

@@ -24,7 +24,7 @@ export const assessmentAttemptSchema = z.object({
   id, offer_id: id, name: text, profile: z.string().optional(), status: z.enum(["in_progress", "submitted", "timed_out"]),
   revision: count.positive(), questions: z.array(z.object({ id: text.max(80), prompt: text, options: z.array(z.object({ id: text.max(80), text })).min(2).max(8) }).strict()).min(1).max(100),
   answers: z.array(assessmentAnswerSchema), started_at: time, deadline_at: time, server_now: time,
-  result: z.object({ score: count, total: count.positive(), passed: z.boolean() }).nullable(), bound: z.boolean(),
+  result: z.object({ score: count, total: count.positive(), passed: z.boolean() }).nullable(), bound: z.literal(true),
 }).refine(value => {
   const questions = new Map(value.questions.map(question => [question.id, question]));
   return Date.parse(value.deadline_at) > Date.parse(value.started_at)
@@ -37,13 +37,17 @@ export const assessmentAttemptSchema = z.object({
 }, "Invalid assessment snapshot");
 export const assessmentOrderSchema = z.object({
   id, choice: assessmentChoiceSchema, status: z.enum(["pending", "paid", "held", "revoked"]),
+  payment_state: z.enum(["pending", "paid", "held", "revoked", "refunded", "expired", "failed", "processing"]),
   created_at: time, expires_at: time, server_now: time,
   checkout: z.object({ key_id: text, provider_order_id: text, amount_paise: money.positive(), currency: z.literal("INR"), expires_at: time }).nullable(),
 }).refine(value => !value.checkout || (value.status === "pending" && value.checkout.amount_paise === value.choice.total_paise
-  && value.checkout.currency === value.choice.currency && Date.parse(value.checkout.expires_at) <= Date.parse(value.expires_at)), "Checkout does not match the order");
-export const assessmentEntitlementSchema = z.object({ offer_id: id, title: text, order_id: id, state: z.enum(["active", "held", "revoked"]), passed: z.boolean(), certificate_id: id.nullable() });
+  && value.checkout.currency === value.choice.currency && Date.parse(value.checkout.expires_at) <= Date.parse(value.expires_at)), "Checkout does not match the order")
+  .refine(value => value.status === "pending" ? ["pending", "expired", "failed", "processing"].includes(value.payment_state)
+    : value.status === "revoked" ? ["revoked", "refunded"].includes(value.payment_state) : value.payment_state === value.status, "Payment state does not match the order");
+export const assessmentEntitlementSchema = z.object({ offer_id: id, title: text, order_id: id, state: z.enum(["active", "held", "revoked", "refunded", "pending", "expired", "failed", "processing"]), passed: z.boolean(), certificate_id: id.nullable(), attempt_id: id.nullable() });
 export const assessmentCertificateSchema = z.object({ id, offer_id: id, title: text, name: text.optional(), issued_at: time, status: z.enum(["valid", "revoked", "held"]), verification_path: text });
-export const assessmentOrderInputSchema = z.object({ choice_id: id, attempt_id: id, accept_terms: z.literal(true) });
+export const assessmentOrderInputSchema = z.object({ choice_id: id, accept_terms: z.literal(true) }).strict();
+export const assessmentOrderRecoveryInputSchema = assessmentOrderInputSchema.extend({ attempt_id: id.optional() });
 
 export type AssessmentOffer = z.infer<typeof assessmentOfferSchema>;
 export type AssessmentChoice = z.infer<typeof assessmentChoiceSchema>;
@@ -52,7 +56,9 @@ export type AssessmentAnswer = z.infer<typeof assessmentAnswerSchema>;
 export type AssessmentStart = z.infer<typeof assessmentStartSchema>;
 export type AssessmentOrder = z.infer<typeof assessmentOrderSchema>;
 export type AssessmentOrderInput = z.infer<typeof assessmentOrderInputSchema>;
+export type AssessmentOrderRecoveryInput = z.infer<typeof assessmentOrderRecoveryInputSchema>;
 export type AssessmentCertificate = z.infer<typeof assessmentCertificateSchema>;
+export type AssessmentEntitlement = z.infer<typeof assessmentEntitlementSchema>;
 
 export function assessmentRemainingSeconds(attempt: Pick<AssessmentAttempt, "deadline_at" | "server_now">, elapsedMilliseconds: number) {
   return Math.max(0, Math.ceil((Date.parse(attempt.deadline_at) - Date.parse(attempt.server_now) - Math.max(0, elapsedMilliseconds)) / 1000));

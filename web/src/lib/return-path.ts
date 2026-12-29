@@ -11,8 +11,8 @@ function paymentDestination(value: string): boolean {
 
 function assessmentDestination(value: string): boolean {
   if (value === "/assessments/certificates") return true;
-  const match = /^\/assessments\/(?:attempts\/([^/]+)\/result|checkout\/([^/]+))$/.exec(value);
-  return !!match && isCanonicalId(match[1] ?? match[2]);
+  const match = /^\/assessments\/(?:attempts\/([^/]+)(?:\/result)?|checkout\/([^/]+)|([^/]+))$/.exec(value);
+  return !!match && isCanonicalId(match[1] ?? match[2] ?? match[3]);
 }
 
 export function safeReturnPath(value?: unknown): string {

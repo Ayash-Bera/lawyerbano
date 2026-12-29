@@ -6,17 +6,18 @@ import { useQuery } from "@tanstack/react-query";
 import { FileCheck2, Download, ArrowUpRight } from "lucide-react";
 import { canonicalIdSchema, isCanonicalId } from "@/lib/identifiers";
 import { readRecovery, writeRecovery } from "@/lib/assessment-recovery";
-import type { AssessmentCertificate } from "@/lib/assessments-contract";
+import type { AssessmentCertificate, AssessmentEntitlement } from "@/lib/assessments-contract";
 import Link from "../document-policy-link";
 import { SessionGate } from "../account";
 import { useSession } from "../session-provider";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { AssessmentBack, AssessmentError, AssessmentLoading, TrainingNotice } from "./common";
+import { CertificatePresentation } from "./certificate";
 
 export function AssessmentCertificatesPage() {
   const { state } = useSession();
-  return <div className="assessment-container assessment-page"><AssessmentBack /><p className="assessment-kicker">Your learning record</p><h1>My certificates.</h1><p className="assessment-lead">See your purchased subjects and the current status of each certificate.</p><div className="mt-8"><SessionGate roles={["student"]} returnTo="/assessments/certificates"><CertificateHistory key={state.status === "authenticated" ? `${state.me.account.id}:${state.me.account.revision}` : "signed-out"} /></SessionGate></div></div>;
+  return <div className="assessment-container assessment-page"><AssessmentBack /><p className="assessment-kicker">Your learning record</p><h1>My certificates.</h1><p className="assessment-lead">Your purchased assessments and included certificates, together in one place.</p><div className="mt-8"><SessionGate roles={["student"]} returnTo="/assessments/certificates"><CertificateHistory key={state.status === "authenticated" ? `${state.me.account.id}:${state.me.account.revision}` : "signed-out"} /></SessionGate></div></div>;
 }
 
 function CertificateHistory() {
@@ -63,14 +64,14 @@ function CertificateHistory() {
   }
   if (records.isFetching) return <AssessmentLoading>Checking your certificate eligibility...</AssessmentLoading>;
   if (records.isError) return <AssessmentError error={records.error} retry={() => void records.refetch()} />;
-  if (!records.data?.entitlements.length && !records.data?.certificates.length) return <div className="assessment-empty"><FileCheck2 className="mx-auto" size={32} /><h2>Your record starts here.</h2><p>No purchased assessment subjects or issued certificates are listed for this account yet. Connected assessment results remain subject to each offer’s requirements.</p><Link href="/" className="assessment-primary-link mt-6">Explore assessments</Link></div>;
+  if (!records.data?.entitlements.length && !records.data?.certificates.length) return <div className="assessment-empty"><FileCheck2 className="mx-auto" size={32} /><h2>Your record starts here.</h2><p>No purchased assessment subjects or issued certificates are listed for this account yet. Choose a subject to review its requirements and purchase options.</p><Link href="/" className="assessment-primary-link mt-6">Explore assessments</Link></div>;
   return <div className="assessment-stack">
     {message && <p className="assessment-notice" role="status">{message}</p>}{error !== undefined && <AssessmentError error={error} />}
     <div className="assessment-section-heading"><h2>Your subjects</h2><Button variant="outline" disabled={!!busy} onClick={() => void records.refetch()}>Refresh records</Button></div>
-    {records.data?.entitlements.map(item => <article key={`${item.order_id}:${item.offer_id}`} className="assessment-card assessment-record"><div><span className="assessment-status-badge">{item.state === "active" ? item.passed ? "Assessment passed" : "Assessment required" : item.state === "held" ? "Under review" : "Access revoked"}</span><h3 className="mt-4">{item.title}</h3><p className="text-sm text-muted-foreground mt-3">{item.state !== "active" ? "Certificate access is unavailable while this entitlement is inactive." : item.certificate_id ? "A certificate record has been issued. Check its current status below." : item.passed ? "Your connected result meets the assessment requirement. Request a certificate to check current eligibility." : "Pass this subject’s assessment and connect its result to this account."}</p><Link className="assessment-text-link inline-block mt-4" href={`/assessments/checkout/${item.order_id}`}>View order</Link></div><div>{item.state === "active" && !item.passed && <Link className="assessment-primary-link" href={`/assessments/${item.offer_id}`}>Take assessment</Link>}{item.state === "active" && item.passed && !item.certificate_id && <Button disabled={!!busy} onClick={() => void issue(item.offer_id)}>{busy === item.offer_id ? "Checking eligibility..." : "Request certificate"}</Button>}</div></article>)}
+    {records.data?.entitlements.map(item => <article key={`${item.order_id}:${item.offer_id}`} className="assessment-card assessment-record"><div><span className="assessment-status-badge">{entitlementLabel(item)}</span><h3 className="mt-4">{item.title}</h3><p className="text-sm text-muted-foreground mt-3">{item.state !== "active" ? "Assessment access and certificate downloads are unavailable until this purchase is active. Check its order status below." : item.certificate_id ? "A certificate record has been issued. Check its current status below." : item.passed ? "You met the assessment requirement. Your certificate is included in your purchase; request it to confirm current eligibility." : "Your purchase includes this assessment and its certificate. Complete the assessment and meet its requirements to request the certificate."}</p><Link className="assessment-text-link inline-block mt-4" href={`/assessments/checkout/${item.order_id}`}>View order</Link></div><div>{item.state === "active" && !item.passed && <Link className="assessment-primary-link" href={`/assessments/${item.offer_id}`}>Take assessment</Link>}{item.state === "active" && item.passed && !item.certificate_id && <Button disabled={!!busy} onClick={() => void issue(item.offer_id)}>{busy === item.offer_id ? "Checking eligibility..." : "Request certificate"}</Button>}</div></article>)}
     <h2 className="text-4xl mt-6">Issued certificates</h2>
     {!records.data?.certificates.length && <p className="assessment-notice">No certificates have been issued yet. Complete each subject’s requirements above.</p>}
-    {records.data?.certificates.map(certificate => <article key={certificate.id} className="assessment-card assessment-record"><div><p className={`assessment-status-badge ${certificate.status === "valid" ? "assessment-valid" : ""}`}>{statusName(certificate.status)}</p><h3 className="mt-4">{certificate.title}</h3><p className="text-sm text-muted-foreground mt-3">Issued {date(certificate.issued_at)}{certificate.name ? ` to ${certificate.name}` : ""}</p><p className="text-xs text-muted-foreground mt-2">Reference: {certificate.id}</p></div><div className="assessment-stack">{certificate.status === "valid" && <Button disabled={!!busy} onClick={() => void download(certificate)}><Download size={16} />{busy === certificate.id ? "Checking download..." : "Download certificate"}</Button>}<Link className="assessment-text-link inline-flex gap-2 items-center" href={`/assessments/verify/${certificate.id}`}>View public verification <ArrowUpRight size={15} /></Link></div></article>)}
+    {records.data?.certificates.map(certificate => <article key={certificate.id} className="assessment-card assessment-record"><div><p className={`assessment-status-badge ${certificate.status === "valid" ? "assessment-valid" : ""}`}>{statusName(certificate.status)}</p><h3 className="mt-4">{certificate.title}</h3><p className="text-sm text-muted-foreground mt-3">Issued {date(certificate.issued_at)}{certificate.name ? ` to ${certificate.name}` : ""}</p><p className="text-xs text-muted-foreground mt-2">Reference: {certificate.id}</p></div><div className="assessment-stack">{certificate.status === "valid" && <Button disabled={!!busy} onClick={() => void download(certificate)}><Download size={16} />{busy === certificate.id ? "Checking download..." : "Download certificate"}</Button>}<Link className="assessment-text-link inline-flex gap-2 items-center" href={`/assessments/verify/${certificate.id}`}>View public verification <ArrowUpRight size={15} /></Link></div>{certificate.name && <details className="assessment-record-preview"><summary>Preview issued certificate</summary><CertificatePresentation certificate={certificate} /></details>}</article>)}
     <TrainingNotice />
   </div>;
 }
@@ -90,3 +91,9 @@ export function AssessmentVerifyPage({ id }: { id?: string }) {
 
 function date(value: string) { return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Kolkata" }).format(new Date(value)); }
 function statusName(value: AssessmentCertificate["status"]) { return value === "valid" ? "Valid certificate" : value === "held" ? "Under review" : "Revoked certificate"; }
+
+function entitlementLabel(item: AssessmentEntitlement) {
+  if (item.state === "active") return item.passed ? "Assessment passed" : "Purchased access";
+  const labels = { held: "Under review", revoked: "Access revoked", refunded: "Refunded", pending: "Payment pending", expired: "Payment window ended", failed: "Payment failed", processing: "Payment processing" };
+  return labels[item.state];
+}
