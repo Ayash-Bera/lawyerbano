@@ -7,14 +7,11 @@ test("mobile navigation supports keyboard focus and closes on navigation", async
   await page.goto("/");
   await page.evaluate(() => document.fonts.ready);
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "Law, taught by",
+    "Put your legal",
   );
   await expect(
-    page.getByText("For the work beyond the textbook", { exact: true }),
+    page.getByText("Read each offer’s requirements before you begin.", { exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("status", { name: "Loading courses" }),
-  ).not.toBeVisible();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
@@ -25,26 +22,26 @@ test("mobile navigation supports keyboard focus and closes on navigation", async
     fullPage: true,
     animations: "disabled",
   });
-  const menu = page.getByRole("button", { name: "Open menu" });
+  const menu = page.getByRole("button", { name: "Open navigation" });
   await menu.focus();
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator(":focus")).toHaveCount(1);
+  const navigation = page.getByRole("navigation", { name: "Mobile assessment navigation" });
+  await expect(navigation).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(navigation.getByRole("link", { name: "Assessments", exact: true })).toBeFocused();
   await page.screenshot({
     path: "/tmp/lawyerbano-mobile-menu.png",
     animations: "disabled",
   });
   await page.keyboard.press("Escape");
-  await expect(dialog).not.toBeVisible();
+  await expect(navigation).not.toBeVisible();
   await expect(menu).toBeFocused();
   await menu.click();
-  await dialog.getByRole("link", { name: "Courses", exact: true }).click();
-  await expect(page).toHaveURL(/\/#courses$/);
-  await expect(dialog).not.toBeVisible();
-  await expect(page.getByRole("heading", { level: 2, name: "The work behind the argument." })).toBeVisible();
+  await navigation.getByRole("link", { name: "Verify a certificate", exact: true }).click();
+  await expect(page).toHaveURL(/\/assessments\/verify$/);
+  await expect(navigation).not.toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toContainText(
-    "those who practise it.",
+    "Verify a certificate.",
   );
   expect(
     await page.evaluate(

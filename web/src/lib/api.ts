@@ -8,6 +8,8 @@ import { createCourseworkClient } from "./coursework-api";
 import { createTeachingClient } from "./teaching-client";
 import { createAttendanceClient } from "./attendance";
 import { createCertificatesClient } from "./certificates-api";
+import { createAssessmentsClient } from "./assessments-api";
+import { createAssessmentAdminClient } from "./assessment-admin-api";
 import { createOperationsClient } from "./operations-client";
 import {
   accountSummarySchema,
@@ -449,6 +451,40 @@ export function createApiClient(origin = configuredApiOrigin()) {
     return data;
   }
   return {
+    assessmentAdmin: createAssessmentAdminClient({ request, mutation }),
+    assessments: createAssessmentsClient({
+      request: async (path, schema, init) => {
+        const createsOrder = path === "/v1/assessment-orders" && init?.method === "POST";
+        const result = await requestWithStatus(path, schema, init, createsOrder);
+        if (result.status === 202 && !z.object({ order: z.object({ status: z.literal("pending"), checkout: z.null() }) }).safeParse(result.data).success)
+          throw new ApiError("invalid_response", result.status);
+        return result.data;
+      },
+      mutation,
+      document: async (path) => {
+        let response: Response;
+        try {
+          response = await fetch(endpoint(path), { credentials: "include", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(8000), headers: { Accept: "text/html" } });
+        } catch { throw new ApiError("unreachable"); }
+        if (!response.ok) throw new ApiError("download_unavailable", response.status);
+        if (response.headers.get("Content-Type")?.split(";")[0] !== "text/html") throw new ApiError("invalid_response");
+        const reader = response.body?.getReader();
+        if (!reader) throw new ApiError("invalid_response");
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            size += chunk.value.byteLength;
+            if (size > 1024 * 1024) throw new ApiError("invalid_response");
+            chunks.push(new Uint8Array(chunk.value));
+          }
+        } finally { await reader.cancel(); reader.releaseLock(); }
+        if (!size) throw new ApiError("invalid_response");
+        return new Blob(chunks, { type: "text/html" });
+      },
+    }),
     discussions: createDiscussionClient({ request, mutation }),
     announcements: createAnnouncementClient({ request, mutation }),
     followup: createFollowupClient({ request, mutation }),

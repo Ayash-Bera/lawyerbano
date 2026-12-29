@@ -3,9 +3,16 @@ import { isCanonicalId } from "./identifiers";
 function paymentDestination(value: string): boolean {
   const order = /^\/orders\/([^/]+)(?:\/(?:refunds|documents))?$/.exec(value);
   return (
+    assessmentDestination(value) ||
     (value.startsWith("/checkout?batch=") && isCanonicalId(value.slice(16))) ||
     (!!order && isCanonicalId(order[1]))
   );
+}
+
+function assessmentDestination(value: string): boolean {
+  if (value === "/assessments/certificates") return true;
+  const match = /^\/assessments\/(?:attempts\/([^/]+)\/result|checkout\/([^/]+))$/.exec(value);
+  return !!match && isCanonicalId(match[1] ?? match[2]);
 }
 
 export function safeReturnPath(value?: unknown): string {

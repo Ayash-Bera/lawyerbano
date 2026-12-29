@@ -1,6 +1,6 @@
 export const siteConfig = {
   name: "LawyerBano",
-  operator: "A unit of Docteem Infra LLP",
+  operator: "A unit of Doctem Infra LLP",
   description: "Practical legal learning for working advocates. Explore the skills behind drafting, disputes and everyday legal practice.",
   hero: {
     title: "Law, taught by",

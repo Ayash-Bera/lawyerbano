@@ -7,6 +7,7 @@ import { SessionGate, RequestError, roleNames, SignOutButton } from "./account";
 import { useSession } from "./session-provider";
 import { StaffList, StaffPermissions, UnavailableFeature } from "./staff";
 import { CatalogueAdmin } from "./catalogue-admin";
+import { AssessmentAdmin } from "./assessments/admin";
 import { StaffRefunds } from "./finance-refunds";
 import { FinanceReports, Disputes } from "./finance-reports";
 import { Documents } from "./finance-documents";
@@ -141,6 +142,7 @@ export function WorkspaceShell({
           >
             <NotificationNavigationLink />
             <AttendanceNavigationLink space={role} />
+            {role === "staff" && state.status === "authenticated" && state.me.account.role === "super_admin" && <Link href="/staff/assessments" aria-current={current === "/assessments" ? "page" : undefined}>Assessment catalogue</Link>}
             {role === "staff" && state.status === "authenticated" && state.me.account.role === "super_admin" && <OperationsNavigationLink current={current === "/operations"} />}
             {role === "staff" && state.status === "authenticated" && state.me.account.role !== "instructor" && <TeachingNavigationLink />}
             {role === "instructor" && (
@@ -243,6 +245,8 @@ export function WorkspaceShell({
                 : section[0] === "leads" ? ["super_admin", "admin", "instructor"] : ["super_admin", "admin"]}>
                 <WorkspaceFollowup view={section[0]} />
               </SessionGate>
+            ) : role === "staff" && current === "/assessments" ? (
+              <AssessmentAdmin />
             ) : role === "staff" && current === "/permissions" ? (
               <StaffPermissions />
             ) : role === "staff" &&

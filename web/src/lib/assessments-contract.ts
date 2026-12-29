@@ -1,0 +1,59 @@
+import { z } from "zod";
+import { canonicalIdSchema as id } from "./identifiers";
+import { MAX_PAISE } from "./catalogue-money";
+
+const text = z.string().trim().min(1);
+const time = z.iso.datetime({ offset: true });
+const count = z.number().int().safe().nonnegative();
+const money = count.max(MAX_PAISE);
+export const assessmentOfferSchema = z.object({
+  id, subject_id: id, version: count.positive(), title: text, summary: z.string(), bank_id: id,
+  question_count: count.positive(), duration_seconds: count.positive(), pass_percent: count.min(1).max(100),
+  max_attempts: count.positive(), retake_delay_seconds: count, terms: text, nonproduction: z.boolean(),
+});
+export const assessmentChoiceSchema = z.object({
+  id, version: count.positive(), title: text, kind: z.enum(["single", "bundle"]), currency: z.literal("INR"),
+  total_paise: money.positive(), items: z.array(z.object({ offer_id: id, title: text, amount_paise: money })).min(1),
+  terms: text, nonproduction: z.boolean(),
+}).refine(value => value.items.reduce((sum, item) => sum + BigInt(item.amount_paise), BigInt(0)) === BigInt(value.total_paise)
+  && new Set(value.items.map(item => item.offer_id)).size === value.items.length
+  && (value.kind !== "single" || value.items.length === 1), "Invalid itemized total");
+export const assessmentAnswerSchema = z.object({ question_id: text.max(80), option_id: text.max(80) });
+export const assessmentStartSchema = z.object({ offer_id: id, name: text.max(160).refine(value => new TextEncoder().encode(value).length <= 160), profile: z.string().trim().max(500).refine(value => new TextEncoder().encode(value).length <= 500).optional() });
+export const assessmentAttemptSchema = z.object({
+  id, offer_id: id, name: text, profile: z.string().optional(), status: z.enum(["in_progress", "submitted", "timed_out"]),
+  revision: count.positive(), questions: z.array(z.object({ id: text.max(80), prompt: text, options: z.array(z.object({ id: text.max(80), text })).min(2).max(8) }).strict()).min(1).max(100),
+  answers: z.array(assessmentAnswerSchema), started_at: time, deadline_at: time, server_now: time,
+  result: z.object({ score: count, total: count.positive(), passed: z.boolean() }).nullable(), bound: z.boolean(),
+}).refine(value => {
+  const questions = new Map(value.questions.map(question => [question.id, question]));
+  return Date.parse(value.deadline_at) > Date.parse(value.started_at)
+    && questions.size === value.questions.length
+    && value.questions.every(question => new Set(question.options.map(option => option.id)).size === question.options.length)
+    && new Set(value.answers.map(answer => answer.question_id)).size === value.answers.length
+    && value.answers.every(answer => questions.get(answer.question_id)?.options.some(option => option.id === answer.option_id))
+    && (value.status === "in_progress" ? value.result === null : !!value.result)
+    && (!value.result || (value.result.score <= value.result.total && value.result.total === value.questions.length));
+}, "Invalid assessment snapshot");
+export const assessmentOrderSchema = z.object({
+  id, choice: assessmentChoiceSchema, status: z.enum(["pending", "paid", "held", "revoked"]),
+  created_at: time, expires_at: time, server_now: time,
+  checkout: z.object({ key_id: text, provider_order_id: text, amount_paise: money.positive(), currency: z.literal("INR"), expires_at: time }).nullable(),
+}).refine(value => !value.checkout || (value.status === "pending" && value.checkout.amount_paise === value.choice.total_paise
+  && value.checkout.currency === value.choice.currency && Date.parse(value.checkout.expires_at) <= Date.parse(value.expires_at)), "Checkout does not match the order");
+export const assessmentEntitlementSchema = z.object({ offer_id: id, title: text, order_id: id, state: z.enum(["active", "held", "revoked"]), passed: z.boolean(), certificate_id: id.nullable() });
+export const assessmentCertificateSchema = z.object({ id, offer_id: id, title: text, name: text.optional(), issued_at: time, status: z.enum(["valid", "revoked", "held"]), verification_path: text });
+export const assessmentOrderInputSchema = z.object({ choice_id: id, attempt_id: id, accept_terms: z.literal(true) });
+
+export type AssessmentOffer = z.infer<typeof assessmentOfferSchema>;
+export type AssessmentChoice = z.infer<typeof assessmentChoiceSchema>;
+export type AssessmentAttempt = z.infer<typeof assessmentAttemptSchema>;
+export type AssessmentAnswer = z.infer<typeof assessmentAnswerSchema>;
+export type AssessmentStart = z.infer<typeof assessmentStartSchema>;
+export type AssessmentOrder = z.infer<typeof assessmentOrderSchema>;
+export type AssessmentOrderInput = z.infer<typeof assessmentOrderInputSchema>;
+export type AssessmentCertificate = z.infer<typeof assessmentCertificateSchema>;
+
+export function assessmentRemainingSeconds(attempt: Pick<AssessmentAttempt, "deadline_at" | "server_now">, elapsedMilliseconds: number) {
+  return Math.max(0, Math.ceil((Date.parse(attempt.deadline_at) - Date.parse(attempt.server_now) - Math.max(0, elapsedMilliseconds)) / 1000));
+}
