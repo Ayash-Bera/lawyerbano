@@ -169,14 +169,14 @@ func TestDisposableCertificateAppliedOutcomeNeverRewritten(t *testing.T) {
 	}
 	original := certificateHistoricalWindow(t, f.ctx, f.owner, j, c.Key)
 	j.fail = ""
-	if err := s.ReconcileCertificates(f.ctx); !errors.Is(err, certificates.ErrExhausted) {
-		t.Fatal("applied outcome silently settled", err)
+	if err := s.ReconcileCertificates(f.ctx); err != nil {
+		t.Fatal("applied outcome settlement", err)
 	}
-	if _, err := s.Change(f.ctx, f.session, c); !errors.Is(err, certificates.ErrExhausted) {
-		t.Fatal("expired original resumed", err)
+	if _, err := s.Change(f.ctx, f.session, c); err != nil {
+		t.Fatal("settled original replay", err)
 	}
 	current, err := scanCertificateOperation(f.owner.QueryRow(f.ctx, "SELECT "+certificateOperationColumns+" FROM app.certificate_operations WHERE id=$1", c.Key))
-	if err != nil || current.State != "applied" || !bytes.Equal(current.Result, original.Result) || !bytes.Equal(current.Intent, original.Intent) {
+	if err != nil || current.State != "confirmed" || !bytes.Equal(current.Result, original.Result) || !bytes.Equal(current.Intent, original.Intent) {
 		t.Fatal("applied outcome rewritten", err)
 	}
 }

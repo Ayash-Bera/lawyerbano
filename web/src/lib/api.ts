@@ -7,6 +7,7 @@ import { createNotificationsClient } from "./notifications-client";
 import { createCourseworkClient } from "./coursework-api";
 import { createTeachingClient } from "./teaching-client";
 import { createAttendanceClient } from "./attendance";
+import { createCertificatesClient } from "./certificates-api";
 import { createOperationsClient } from "./operations-client";
 import {
   accountSummarySchema,
@@ -136,6 +137,7 @@ export type CallbackRequest = {
 };
 const capabilitiesSchema = z.object({
   authentication: z.boolean(),
+  certificates: z.boolean().optional(),
   managed_security: z.boolean().default(false),
   checkout: z.boolean(),
   callbacks: z.boolean(),
@@ -453,10 +455,11 @@ export function createApiClient(origin = configuredApiOrigin()) {
     notifications: createNotificationsClient({ request, mutation }),
     coursework: createCourseworkClient(
       { request, requestWithStatus, mutation, error: (code, status) => new ApiError(code, status) },
-      { uploadOrigins: [], transferTimeoutMs: 10000 },
+      { uploadOrigins: [], transferTimeoutMs: 10000, filesOrigin: process.env.NEXT_PUBLIC_ATTACHMENTS_FILES_ORIGIN },
     ),
     teaching: createTeachingClient({ request }),
     attendance: createAttendanceClient({ request, mutation }),
+    certificates: createCertificatesClient({ request, mutation }, undefined, process.env.NEXT_PUBLIC_CERTIFICATE_FILES_ORIGIN),
     operations: createOperationsClient({ request, mutation }),
     async recordings(batchID: string, filters: RecordingFilters = {}) {
       const result = await liveRead(

@@ -25,6 +25,12 @@ type certificateTask struct {
 }
 
 func (s *CertificateStore) Change(ctx context.Context, session identity.Session, c certificates.Change) (certificates.Receipt, error) {
+	if s != nil && s.counted {
+		command, ok := ctx.Value(certificateCountedKey{}).(*certificateCountedCommand)
+		if !ok || command.command.OperationID != c.Key {
+			return certificates.Receipt{}, certificates.ErrUnavailable
+		}
+	}
 	if err := c.Validate(); err != nil {
 		return certificates.Receipt{}, err
 	}
@@ -151,19 +157,8 @@ func (s *CertificateStore) Change(ctx context.Context, session identity.Session,
 		}
 		return certificateResult{Receipt: certificates.Receipt{OperationID: o.ID, ResourceID: o.ID, Revision: snap.Revision, State: "confirmed"}, Data: i.Candidate}, nil
 	}
-	confirm := func(ctx context.Context, tx pgx.Tx, o certificateOperation, i certificateIntent) (certificateResult, error) {
-		var snap certificates.FinalizationSnapshot
-		if err := certificateDecode(i.Candidate, &snap); err != nil {
-			return certificateResult{}, err
-		}
-		tag, err := tx.Exec(ctx, "UPDATE app.certificate_curricula SET head_id=$2,revision=$3,pending_operation=NULL WHERE batch_id=$1 AND pending_operation=$2 AND revision=$4", c.BatchID, o.ID, snap.Revision, c.ExpectedRevision)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = certificates.ErrConflict
-		}
-		if err != nil {
-			return certificateResult{}, err
-		}
-		return certificateResult{}, insertCertificateTask(ctx, tx, o.ID, o.ID, o.ActorID, o.BatchID, "certificate_evaluate", certificateTask{FinalizationID: o.ID})
+	confirm := func(ctx context.Context, tx pgx.Tx, o certificateOperation, in certificateIntent) (certificateResult, error) {
+		return certificateResult{}, s.confirmAppliedCertificateAt(ctx, tx, o, in)
 	}
 	ctx = certificateFenceContext(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if check == nil {

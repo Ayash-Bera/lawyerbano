@@ -85,7 +85,7 @@ func (r RestoreContract) validate() error {
 			return ErrHeld
 		}
 		switch q.Classification {
-		case "restored_job", "restored_lease", "unknown_effect", "uncovered_scope":
+		case "restored_job", "restored_lease", "restored_grant", "unknown_effect", "uncovered_scope":
 		default:
 			return ErrHeld
 		}

@@ -67,31 +67,8 @@ func (s *CertificateStore) correct(ctx context.Context, session identity.Session
 		}
 		return certificateResult{Receipt: certificates.Receipt{OperationID: o.ID, ResourceID: v.FamilyID, Revision: v.Revision + 1, State: "confirmed"}, Data: certificateJSON(v)}, nil
 	}
-	confirm := func(ctx context.Context, tx pgx.Tx, o certificateOperation, i certificateIntent) (certificateResult, error) {
-		var v certificateCorrection
-		if err := certificateDecode(i.Candidate, &v); err != nil {
-			return certificateResult{}, err
-		}
-		tag, err := tx.Exec(ctx, "UPDATE app.certificate_families SET revision=revision+1,pending_operation=NULL WHERE id=$1 AND revision=$2 AND pending_operation=$3", v.FamilyID, v.Revision, o.ID)
-		if err == nil && tag.RowsAffected() != 1 {
-			err = certificates.ErrConflict
-		}
-		if err != nil {
-			return certificateResult{}, err
-		}
-		if v.Status == "valid" || v.Status == "pending" {
-			if err = certificateNotification(ctx, tx, v.IssueID, o.ID, v.StudentID, "revoked"); err != nil {
-				return certificateResult{}, err
-			}
-		}
-		if c.Kind != "revoke" {
-			var order string
-			if err = tx.QueryRow(ctx, "SELECT order_id FROM app.certificate_families WHERE id=$1", v.FamilyID).Scan(&order); err != nil {
-				return certificateResult{}, err
-			}
-			err = insertCertificateTask(ctx, tx, certificateTaskID(o.ID, "replacement", v.FamilyID), o.ID, o.ActorID, o.BatchID, "certificate_evaluate", certificateTask{FinalizationID: v.FinalizationID, EnrollmentID: order, FamilyID: v.FamilyID, Name: c.Name, ExpectedRevision: v.Revision + 1})
-		}
-		return certificateResult{}, err
+	confirm := func(ctx context.Context, tx pgx.Tx, o certificateOperation, in certificateIntent) (certificateResult, error) {
+		return certificateResult{}, s.confirmAppliedCertificateAt(ctx, tx, o, in)
 	}
 	r, err := s.critical(ctx, certificateCommand{ID: c.Key, Kind: c.Kind, ActorID: session.Account.ID, BatchID: c.BatchID, Request: c}, authorize, build, reserve, apply, confirm)
 	if err != nil {

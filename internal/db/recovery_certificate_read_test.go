@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -136,9 +137,16 @@ func TestCertificateReadProtocolRefusals(t *testing.T) {
 		}
 	}
 	f := certificateCapacityNodeTestFixture(t, 1, "finalize")
+	sort.Slice(f.history.Operations, func(i, j int) bool { return f.history.Operations[i].ID < f.history.Operations[j].ID })
+	if err := validateCertificateReadHistory(f.history); err != nil {
+		t.Fatal("complete counted lineage rejected", err)
+	}
 	for _, o := range []certificateOperation{f.leaf, f.reserve, f.render} {
-		if validateCommandCertificateOriginal(o) == nil {
-			t.Fatal("reference admitted by read-only root boundary")
+		if validateCommandCertificateOriginal(o) != nil {
+			t.Fatal("canonical reference rejected")
+		}
+		if validateCertificateReadHistory(certificateHistory{Epoch: o.Epoch, Revision: 1, Operations: []certificateOperation{o}}) == nil {
+			t.Fatal("reference admitted without complete root lineage")
 		}
 	}
 	actor := "20000000-0000-4000-8000-000000000001"

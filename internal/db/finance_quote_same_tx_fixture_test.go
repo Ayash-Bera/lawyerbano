@@ -178,24 +178,41 @@ func (f *quoteSameTX71Fixture) setup(t *testing.T) {
 	var owner *pgx.Conn
 	t.Cleanup(func() {
 		cancel()
-		if !f.cleanupSafe || pool.Stat().AcquiredConns() != 0 || pool.Stat().ConstructingConns() != 0 {
+		if !f.cleanupSafe {
 			t.Error("SQL fixture quarantined: settlement incomplete; reset and pool teardown withheld")
+			return
+		}
+		// Canceled connections finish destruction asynchronously after worker settlement.
+		f.cleanup(t, func(ctx context.Context) error {
+			closed := make(chan struct{})
+			go func() {
+				pool.Close()
+				close(closed)
+			}()
+			select {
+			case <-closed:
+				ticker := time.NewTicker(time.Millisecond)
+				defer ticker.Stop()
+				for pool.Stat().TotalConns() != 0 {
+					select {
+					case <-ticker.C:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		if !f.cleanupSafe || pool.Stat().TotalConns() != 0 {
+			t.Error("SQL fixture quarantined: pool shutdown incomplete; reset withheld")
 			return
 		}
 		if owner != nil {
 			f.cleanup(t, func(ctx context.Context) error { _, err := owner.Exec(ctx, quoteSameTX71Reset); return err })
 			f.cleanup(t, owner.Close)
 		}
-		idleCtx, idleCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer idleCancel()
-		for _, conn := range pool.AcquireAllIdle(idleCtx) {
-			f.cleanup(t, conn.Hijack().Close)
-		}
-		if pool.Stat().TotalConns() != 0 {
-			t.Error("SQL fixture quarantined: pool still has connections")
-			return
-		}
-		pool.Close()
 	})
 	owner, err = pgx.Connect(ctx, ownerURL)
 	if err != nil {

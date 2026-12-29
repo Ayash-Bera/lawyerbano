@@ -399,6 +399,9 @@ func TestDisposableLiveCanonicalAbortAndImmutableSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true"); err != nil {
+		t.Fatal(err)
+	}
 	entries, err := migrations.ReadDir("migrations")
 	if err != nil {
 		t.Fatal(err)

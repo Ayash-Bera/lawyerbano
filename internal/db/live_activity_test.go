@@ -50,18 +50,11 @@ func activitySigned(t *testing.T, f registrationFixture, inbox *db.LiveInbox, ki
 }
 
 func TestDisposableLiveActivityPurchasedPrivacy(t *testing.T) {
-	f := newRegistrationFixture(t)
-	request, w := f.createRegistration(t)
-	if _, won, err := f.store.ClaimRegistrationDispatch(f.ctx, request); err != nil || !won {
-		t.Fatal("registration permission", won, err)
-	}
-	if err := f.store.RecordRegistrationResult(f.ctx, request, live.RegistrationResult{Outcome: "approved", RegistrantID: "activity-student", Email: w.Email, Status: "approved", ObservedAt: time.Now().UTC()}); err != nil {
-		t.Fatal("actual registration binding", err)
-	}
+	f, scheduledStart := newRegistrationFixtureBeforeWindow(t)
 	peer := f.actor(t, "student")
 	peerPurchase := f.financeFixture
 	peerPurchase.session = peer
-	quote, err := peerPurchase.store.CreateQuote(f.ctx, peer, uuid.NewString(), f.request)
+	quote, err := peerPurchase.quotes.CreateQuote(f.ctx, peer, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal("peer quote", err)
 	}
@@ -79,6 +72,14 @@ func TestDisposableLiveActivityPurchasedPrivacy(t *testing.T) {
 	}
 	if err := peerPurchase.store.Observe(f.ctx, peerOrder.Order.ID, observation); err != nil {
 		t.Fatal("peer capture", err)
+	}
+	f.currentWindow(t, scheduledStart)
+	request, w := f.createRegistration(t)
+	if _, won, err := f.store.ClaimRegistrationDispatch(f.ctx, request); err != nil || !won {
+		t.Fatal("registration permission", won, err)
+	}
+	if err := f.store.RecordRegistrationResult(f.ctx, request, live.RegistrationResult{Outcome: "approved", RegistrantID: "activity-student", Email: w.Email, Status: "approved", ObservedAt: time.Now().UTC()}); err != nil {
+		t.Fatal("actual registration binding", err)
 	}
 	peerKey := uuid.NewString()
 	if _, err := f.store.ChangeRegistration(f.ctx, peer, peerKey, f.class, db.RegistrationChange{ExpectedRevision: 1, Action: "create"}); err != nil {

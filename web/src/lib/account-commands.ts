@@ -11,7 +11,9 @@ type ChannelName =
   | "announcements"
   | "followup.export"
   | "followup.read"
-  | "notifications.preferences";
+  | "notifications.preferences"
+  | "certificate-finalize"
+  | "certificate-family";
 export type CommandChannel<B extends CommandBinding, R> = Readonly<{
   name: ChannelName;
   queryPrefix: string;
@@ -112,7 +114,7 @@ export function createAccountCommandRegistry(
         entry.send = undefined;
         publish(entry, { status: "rejected", error });
         refresh = true;
-      } else if (definitive(error)) {
+      } else if (definitive(error) && !channel.name.startsWith("certificate-")) {
         entry.send = undefined;
         publish(entry, { status: "rejected", binding, key, error });
         refresh = true;
@@ -149,7 +151,7 @@ export function createAccountCommandRegistry(
       const previous = entries.get(channel.name);
       if (previous?.send) return { accepted: false, reason: "occupied" };
       // Only these fixed channels can own private state, one unresolved command each.
-      if (!["questions", "announcements", "followup.export", "followup.read", "notifications.preferences"].includes(channel.name))
+      if (!["questions", "announcements", "followup.export", "followup.read", "notifications.preferences", "certificate-finalize", "certificate-family"].includes(channel.name))
         throw new Error("Unknown command channel");
       const original = freeze(structuredClone(binding));
       const entry: Entry = {

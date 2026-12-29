@@ -2,11 +2,51 @@
 
 Application source for this documentation: `a5c534abcc9fe45af4afa3ca0bda815fc09fe2e8`, tree `996a67e4f82126003460251b74104703d75f11a3`. The [handoff matrix](content-approval.md#developer-handoff-boundary) records source provenance, exact observations and uncomposed successors. Configuration defaults below are source behavior; effective hosted settings are unknown.
 
-This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements, notification inbox, staff follow-up and coursework APIs, plus versioned public-content pages. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Stream/media effects, file release and downloads, complete learning-resource journeys and outbound notification delivery remain unfinished.
+This checkout includes identity and authorization, public catalogue and callbacks, purchases, financial operations, scheduling, live-class entry, recording discovery planning, batch questions, announcements, notification inbox, staff follow-up and coursework APIs, plus versioned public-content pages. The complete launch plan is not finished. Managed identity, payments, private storage and Zoom have local adapters and application wiring, with no real tenant, merchant, cloud or device integration proof. Announcement email and web push have a separately gated delivery worker. Stream/media effects, file release and downloads and complete learning-resource journeys remain unfinished.
 
 Discussion, announcement and coursework stores are constructed when identity and financial proof dependencies are configured. Their routes do not require `Live.Enabled`, Zoom configuration or payment-effect release. Their capabilities require configured repositories and last observed identity/financial readiness; each request independently checks current session, ownership or assignment, and journal evidence. There are no new environment flags for these read and authoring APIs. Announcement publication requires an explicit operational or promotional category and remains `pending_delivery`; neither an outbox row nor a capability flag proves notification delivery. Local Questions and selected announcement browser journeys have exercised the real API and journal-backed database using a test credential bootstrap, including an uncertain publication retry. Managed login, complete browser coverage and learning overviews remain unverified boundaries.
 
 Those earlier browser observations are retained handoff claims, not fresh execution on this composition. Use their original source and evidence before relying on them. The public-content observations in the handoff matrix have their own exact source binding.
+
+## Announcement delivery
+
+Publication continues to record `pending_delivery`. The existing announcement
+outbox retains that immutable intent and adds separate per-channel receipts,
+lease generations and a computed `delivery_status`. Only confirmed provider
+acceptance for both email and web push produces `sent`; that status does not
+prove inbox placement or device display. In-app projection remains independent.
+
+Leave the complete group unset to keep startup available and delivery pending:
+
+| Variable | Meaning |
+| --- | --- |
+| ANNOUNCEMENTS_EMAIL_APP_ID, ANNOUNCEMENTS_EMAIL_API_KEY | OneSignal email application UUID and server REST key |
+| ANNOUNCEMENTS_PUSH_APP_ID, ANNOUNCEMENTS_PUSH_API_KEY | OneSignal web push application UUID and server REST key |
+| ANNOUNCEMENTS_DELIVERY_RELEASE_APPROVED | Exact true enables dispatch; absent or false keeps it closed |
+
+Partial groups fail startup, including production. A complete group also requires
+released identity and configured purchase history. The worker uses the pinned
+official OneSignal SDK. Deployment approval must establish channel setup,
+verified account UUID aliases, current channel-specific consent/subscriptions and
+sender/domain ownership. In-app promotional preference is not outbound consent.
+No provider enrollment, subscription registration or device proof is performed
+by configuration. No live provider is activated by source tests.
+
+Each five-second scheduler tick claims at most one existing outbox row using
+`FOR UPDATE SKIP LOCKED`. Every channel requires fresh account, entitlement and
+recovery evidence. Authority locks span the provider call and receipt write.
+Attempts have a 20-second budget, a 30-second lease, at most five claims, and an
+immutable 24-hour retry horizon. Per-channel UUID idempotency keys survive
+uncertain responses; accepted channels are never resent. Provider application
+bindings cannot change after admission. Provider failures retain pending status,
+honor `Retry-After` within the original horizon, and log only a fixed error class.
+Exhaustion, provider-binding changes and recovery holds need operator resolution;
+they never invent success or automatically allocate replacement keys.
+
+OneSignal documents a 30-day message idempotency window and distinguishes HTTP
+success from message creation. The local horizon stays inside that window.
+See [idempotent requests](https://documentation.onesignal.com/reference/idempotent-notification-requests)
+and [message response handling](https://documentation.onesignal.com/reference/create-message).
 
 ## Public content in the frontend server
 
@@ -48,6 +88,28 @@ Leave every attachment setting empty for disabled processing. Partial settings f
 | ATTACHMENTS_MAX_SIGNATURE_AGE | Explicit positive maximum signature age |
 | ATTACHMENTS_SCAN_FORMATS | text/plain; other uploaded formats remain held |
 
+Learner downloads use the existing material repository and frozen receipt store.
+The complete processing configuration above is required for its private object
+adapter and exact scan policy, even when processing approval remains false.
+Configure the following group together; unset values leave downloads disabled.
+
+| Variable | Meaning |
+| --- | --- |
+| ATTACHMENTS_DOWNLOAD_RELEASE_APPROVED | Default false; exact true permits authenticated download requests |
+| ATTACHMENTS_GRANT_KEY | Canonical standard base64 encoding of exactly 32 secret bytes |
+| ATTACHMENTS_FILES_ORIGIN | Exact HTTPS origin on a separate cookie-free file hostname |
+| ATTACHMENTS_GRANT_TTL | Explicit lifetime from 1s through 1min |
+| ATTACHMENTS_TRANSFER_TIMEOUT | Explicit transfer budget from 1ms through 30s |
+
+`POST /v1/files/{id}/download-grants` requires the current session, current
+purchase, published material revision and an immutable released scan attempt
+matching the configured policy and exact frozen object. Approval alone supplies
+none of that evidence. Redemption consumes the signed grant once and checks
+authorization again, including after object fetch. Expired, revoked, removed,
+foreign or unpublished material remains denied. The file host accepts no cookies
+or authorization headers; there is no unsigned public route. This does not change
+the Clamd adapter's held release status or approve an external scanner deployment.
+
 Initiation and scan work use the existing durable queue with exact operation, message and read-count bindings. Old readers exclude attachment work. Each processing attempt retains its configured bound within the existing20s handler limit; the overall deadline is fixed at first claim plus five original budgets. A read that crashes before claim does not create a processing lease. Technical scan failures preserve the original work, receipt and durable backoff. Exhausted scans can record and acknowledge a held terminal outcome on a later delivery without object I/O or renewed processing time. Unknown finalize outcomes remain retained. Acknowledgement requires the original durable effect and current queue lease after blocking effect checks and archive writes. Cleanup work is not enabled.
 
 ## Start locally
@@ -62,6 +124,16 @@ Initiation and scan work use the existing durable queue with exact operation, me
 Run `fish scripts/local-db.fish stop` to remove this session's local database. The bootstrap credentials in `.env.example` are exclusively for that loopback, disposable container.
 
 ## Variables
+
+`CALLBACK_TRUSTED_PROXIES` is an optional comma-separated list of literal proxy IPs
+or CIDRs. Empty configuration keeps callback rate limiting based on `RemoteAddr`
+and ignores forwarded headers. Only an allowlisted immediate peer may supply
+`X-Forwarded-For`; the rightmost untrusted address becomes the client address.
+Missing headers use the immediate peer. Malformed chains, chains over 32 hops or
+4096 bytes, and chains with no untrusted client are refused before intake.
+Blanket networks (`0.0.0.0/0`, `::/0`), hostnames and scoped addresses are rejected.
+Configure only verified ingress addresses and ensure those proxies append the
+actual connecting peer. This does not change authentication or other routes.
 
 | Variable | Required | Meaning |
 | --- | --- | --- |
@@ -94,7 +166,7 @@ Forwarded-IP headers are deliberately ignored until an explicit trusted ingress 
 
 The worker polls PGMQ with cancellable contexts. A persisted operation key, lease and monotonically increasing attempt revision fence local maintenance commits. Duplicate delivery after completion is harmless. The actual cleanup and completion receipt commit in one transaction. Unknown or malformed contracts retain trusted queue IDs and delivery counts, save an enumerated failure code and archive atomically. Handler failures retry for at most five deliveries; exhausted work leaves the live queue. Failure updates fence the current delivery count. No payload or error text enters the failure receipt or logs. Archive review and retention remain operator work before production. This does not establish exactly-once external payment/media effects.
 
-When identity and financial proof stores are configured, a dedicated notification worker polls `lawyerbano_notifications` alongside the existing worker. Every five-second scheduler tick admits at most100 due projection records within a20second context. Projection retains its20second attempt and30second queue visibility; existing worker limits are unchanged. Authentic completed, suppressed or unresolved terminal outcomes can acknowledge a later delivery without creating another effect. Holds use their own bounded retry schedule. The server mounts the private inbox and preferences with the same proof dependencies; no additional environment group, outbound push or email is enabled.
+When identity and financial proof stores are configured, a dedicated notification worker polls `lawyerbano_notifications` alongside the existing worker. Every five-second scheduler tick admits at most100 due projection records within a20second context. Projection retains its20second attempt and30second queue visibility; existing worker limits are unchanged. Authentic completed, suppressed or unresolved terminal outcomes can acknowledge a later delivery without creating another effect. Holds use their own bounded retry schedule. The server mounts the private inbox and preferences with the same proof dependencies. Outbound announcement delivery uses the separate provider group documented above.
 
 The global recovery row stays held by default. Identity has a separate bounded receipt-history gate described below; it does not clear that row. Configured payment reconciliation, financial report/artifact and live-worker dispatch paths exist behind their own release settings and current history checks. Full independent snapshot capture, restore replay, activation and deletion/hold reconciliation remain separate unresolved workflows. No receipt-history check authorizes clearing a recovery hold.
 
@@ -193,11 +265,11 @@ The worker schedules at most100 due orders and100 pending events per cycle, orde
 
 Migration10 binds each payment job attempt to its queue message ID, delivery count and original visibility deadline. Every database transaction in that attempt checks ownership under queue/attempt locks before work and immediately before commit, using fresh database time. Event completion and successful archive require the current delivery; archive also requires its completed attempt. Expiry or replacement rejects stale writes even when a handler obtained a fresh context deadline. A later scheduled message has a separate attempt, so completed reconciliation does not suppress future reads. No queue row lock is held during provider or journal network calls.
 
-Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Document intents require the explicit immutable approvals, numbering and renderer gates below. Notification outbox rows remain intents only; email and push dispatch are not implemented.
+Capture confirmation samples PostgreSQL clock_timestamp after lock/authority waits; the first purchase time remains immutable and supplies the five-calendar-year expiry. Duplicate payment cases preserve original winner, extra payment and source observation in independent applied evidence. Normal replay cannot resolve those cases or change active access. D21 admission holds require a separate audited decision, which is not implemented in this slice. Document intents require the explicit immutable approvals, numbering and renderer gates below. Purchase notification rows remain intents for in-app projection; outbound announcement delivery uses its separate provider group.
 
 The local HTTP integration uses actual managed-identity and payment SDKs against loopback HTTPS fixtures, the real router, disposable PostgreSQL and separate filesystem test journals. It exercises quote/order recovery, late captured-response timing, webhook HMAC/intake, event collisions and current session boundaries. Repository tests cover independently retained receipts, lock waits, distinct current accounts, immutable privileges and bounded scheduling. These do not establish real merchant credentials, capture configuration, hosted pagination/deduplication, tax treatment, R2 retention, Supavisor behaviour or device/browser checkout.
 
-Production checkout remains gated on those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval. Financial operations below retain separate release gates. Media and learning content delivery remain later work. No provider account or deployment was configured by this implementation.
+Production checkout remains gated on those external proofs, known-expired-unpaid-order resolution, audited admission/duplicate-case resolution, full recovery checkpoints and operator/accountant approval. Financial operations below retain separate release gates. Media and learning content delivery require their own approval and retained evidence. No provider account or deployment was configured by this implementation.
 
 ## Live class configuration
 
@@ -237,6 +309,32 @@ confirmation preserves the original operation; aged aborted plans and exhausted
 five-delivery schedules require later operator resolution and are not recreated.
 Discovery planning does not establish a downloaded, verified or playable recording.
 
+Recording playback has a separate all-or-nothing group. It requires the exact
+`STREAM_ACCOUNT_ID`, managed identity, purchase history and live webhook
+dependencies already described above. All values unset preserve held playback;
+partial or invalid values fail startup. Complete credentials remain inactive
+without explicit playback approval.
+
+| Variable | Meaning |
+| --- | --- |
+| MEDIA_PLAYBACK_RELEASE_APPROVED | Default false; exact true enables publication and playback paths |
+| STREAM_CUSTOMER_ORIGIN | Exact HTTPS customer origin ending in `.cloudflarestream.com` |
+| STREAM_SIGNING_KEY_ID | Exact provider-registered playback signing key identifier |
+| STREAM_SIGNING_PRIVATE_KEY | Canonical standard base64 encoding of one RSA private PEM key, 2048 through 4096 bits |
+| STREAM_READ_API_TOKEN | Private server credential for authenticated Stream asset reads |
+
+Staff publication requires the original verified source, retained decode proof,
+confirmed probe and a fresh private ready-asset observation. Its immutable live
+receipt binds the recording, part, generation, epoch and source evidence. Retries
+reuse the original observation and operation identity. Discovery-plan approval
+cannot publish a recording or create a playback URL. Learner metadata and
+`POST /v1/recordings/{id}/playback-tokens` use the current session and current
+batch purchase. Signing is followed by a second authorization read. Tokens expire
+within 15 minutes and within session and entitlement expiry. Hidden, removed,
+foreign or unverified recordings remain denied. No public unsigned player route
+is added. Provider key registration, private Stream policy, ingestion/decode
+execution and external content approval remain activation inputs.
+
 ## Financial operations and private artifacts
 
 `FINANCE_REFUNDS_RELEASE_APPROVED`, `FINANCE_REPORTS_RELEASE_APPROVED` and `FINANCE_ASSETS_RELEASE_APPROVED` default to false. Any release requires configured and explicitly released payments. These switches do not clear the database recovery barrier, approve a merchant, define tax treatment or approve document content. Configured finance repositories retain authorized history reads with actions closed.
@@ -271,6 +369,7 @@ including the supplied values in the error.
 | `CERTIFICATE_CONTENT_VERSION`, `CERTIFICATE_OPERATOR`, `CERTIFICATE_SIGNATORY`, `CERTIFICATE_ATTENDANCE_BASIS`, `CERTIFICATE_COMPLETION_CONVENTION` | Explicit approved content; the supported date convention is `approved_calendar_date` |
 | `CERTIFICATE_RETENTION_POLICY`, `CERTIFICATE_RECORD_UNTIL`, `CERTIFICATE_DOCUMENT_UNTIL`, `CERTIFICATE_PUBLIC_UNTIL` | Approved policy identifier and future UTC RFC3339 deadlines with at most microsecond precision; document/public deadlines cannot exceed record retention |
 | `CERTIFICATE_FILES_ORIGIN`, `CERTIFICATE_PUBLIC_ORIGIN` | Exact HTTPS origins without paths or queries; the file hostname must differ from the public and application hostnames |
+| `CERTIFICATE_RECOVERY_CONFIG` | Absolute path to the private canonical recovery input described below; required for release |
 
 The concrete backend shares the existing account, payment and live repositories
 and builds the real attendance repository, certificate repository, bounded
@@ -279,13 +378,14 @@ or payment provider. PDF objects use `certificates/v1/`; encrypted receipts use
 the disjoint `certificate-receipts/v1/` namespace. Storage construction does not
 verify credentials, retention policy or vendor behavior.
 
-Configuration does not release certificate effects. `CERTIFICATE_RELEASE_APPROVED`
-cannot enable them and is rejected unless absent or `false`. The typed counted
-certificate ledger, complete recovery coverage and exclusion from competing queue
-readers remain required integration gates. Until those joins are implemented and
-verified, the concrete runtime exposes no API repository, polling worker or
-reconciliation effect. The file hostname stays on its cookie-free handler and
-does not fall through to application routes.
+`CERTIFICATE_RELEASE_APPROVED` defaults to held. Exact `true` requires the complete
+certificate group and `CERTIFICATE_RECOVERY_CONFIG`; approval alone fails
+configuration. The counted ledger, four-domain recovery registry and competing
+queue-reader exclusions are implemented. Startup still exposes no certificate
+API, worker or reconciliation effect until the concrete runtime authenticates
+the supplied recovery evidence and verifies counted schema, inventory and queue
+readiness. A failed activation remains held. The file hostname stays on its
+cookie-free handler and does not fall through to application routes.
 
 Certificate tasks retain their original 30-minute admission horizon, at most five
 deliveries, 150-second attempt deadline and 180-second visibility lease. The
@@ -294,6 +394,47 @@ renderer retains its independent 20-second work and bounded 5-second cleanup,
 and denied network. These ceilings do not establish that a workload fits.
 Operator/content approval, actual runtime and font evidence, private storage and
 file/public domain proofs remain external requirements.
+
+The recovery input is a regular file with no group or other permissions, no
+symlink at the configured path, and at most 1MiB. Central configuration reads it
+once. Unknown or duplicate fields, extra whitespace, trailing data and
+noncanonical encodings are rejected. Produce its bytes with the Go JSON encoder
+using `config.CertificateRecovery`; do not put the file in the repository.
+It contains these fields in their declared order:
+
+| JSON field | Input |
+| --- | --- |
+| `version` | `1` |
+| `target_database_url` | Least-privileged connection to the distinct, already restored and held database named by `restore.target`; production retains the required Supabase transaction pooler and `verify-full` TLS checks |
+| `storage` | `account_id`, `access_key_id`, `secret_access_key`, `bucket` for retained recovery objects |
+| `binding` | Approved recovery `environment` and `lineage` |
+| `encryption_key_id`, `encryption_key` | Retained snapshot key identifier and 32 bytes encoded as standard base64 |
+| `signing_key_id`, `signing_public_key` | Retained snapshot signing identifier and 32-byte public verification key encoded as standard base64 |
+| `control_public_keys` | Map of trusted control signing identifiers to base64 public keys, including the snapshot signing key |
+| `restore` | Exact `recovery.RestoreContract`: authenticated checkpoint, signed hold head, `drill-<UUID>` target, source epoch, schema digest, all four ledger snapshots and quarantine inventory |
+
+The file supplies inputs, not authenticated proof. Startup composes read-only
+snapshot and control readers, independent security/finance/live/certificate
+journals, private PDF storage and the existing attendance-report cipher. It
+does not create a checkpoint, restore a database, quarantine work or release a
+hold. No operator signing private key is needed. The runtime must validate the
+signed retained checkpoint, exact source history, distinct held target, schema,
+queue exclusion, original attendance/payment evidence and retained PDF bytes
+before exposing certificate routes or a worker. Failed activation stays held.
+Cleanup deactivates the runtime before closing its target connection pool.
+
+The browser uses `NEXT_PUBLIC_CERTIFICATE_FILES_ORIGIN` for certificate downloads
+and `NEXT_PUBLIC_ATTACHMENTS_FILES_ORIGIN` for course-file downloads. Each is an
+exact HTTPS origin matching its backend file origin. Unset values disable that
+download action. These values are public build inputs, never credentials. File
+requests omit cookies and authorization headers and reject redirects.
+
+Certificate staff commands first read the authorized
+`/v1/certificate-command-heads/{channel}` endpoint. Each command preserves its
+original JSON bytes, `Idempotency-Key` and `X-Command-Generation` through retries.
+A timeout or conflict does not authorize a new command. Keep the original tab
+open until its result is resolved; pending commands warn before navigation.
+
 ## Operational diagnostics
 
 `OPERATIONS_RECORDER_CAPACITY` is an integer from 1 to 256 (default 64).

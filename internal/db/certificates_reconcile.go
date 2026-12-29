@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Reconciliation closes only preparations that never applied a domain effect.
+// Applied effects retain their original result while confirmation is recovered.
 func (s *CertificateStore) ReconcileCertificates(parent context.Context) error {
 	if err := s.ready(); err != nil {
 		return err
@@ -19,22 +19,68 @@ func (s *CertificateStore) ReconcileCertificates(parent context.Context) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	for n := 0; n < 20; n++ {
-		var id string
-		err := s.pool.QueryRow(ctx, `SELECT id FROM app.certificate_operations
+		var id, state, kind string
+		err := s.pool.QueryRow(ctx, `SELECT id,state,kind FROM app.certificate_operations
  WHERE (state='prepared' AND prepared_until<=clock_timestamp())
- OR (state='applied' AND convert_from(result,'UTF8')::jsonb->>'error'='operation_aborted')
- ORDER BY created_at,id LIMIT 1`).Scan(&id)
+ OR state='applied'
+ ORDER BY created_at,id LIMIT 1`).Scan(&id, &state, &kind)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return s.certificateUnsettledAt(ctx)
+			if err = s.reconcileCertificateScheduling(ctx); err != nil {
+				return err
+			}
+			return s.closeCertificateCommands(ctx)
 		}
 		if err != nil {
 			return err
 		}
-		if err = s.abortCertificatePreparation(ctx, id); err != nil {
+		if kind == "command_close" || kind == "command_fence" {
+			var rootID string
+			err = s.pool.QueryRow(ctx, "SELECT root_operation_id FROM app.certificate_capacity_charges WHERE operation_id=$1", id).Scan(&rootID)
+			if err != nil {
+				return err
+			}
+			root, readErr := withCertificateTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (certificateOperation, error) {
+				return scanCertificateOperation(tx.QueryRow(ctx, "SELECT "+certificateOperationColumns+" FROM app.certificate_operations WHERE id=$1", rootID))
+			})
+			if readErr != nil {
+				return readErr
+			}
+			err = s.finishCertificateCommand(ctx, root, kind)
+		} else if state == "applied" {
+			var aborted bool
+			if err = s.pool.QueryRow(ctx, "SELECT coalesce(convert_from(result,'UTF8')::jsonb->>'error','')='operation_aborted' FROM app.certificate_operations WHERE id=$1", id).Scan(&aborted); err != nil {
+				return err
+			}
+			if aborted {
+				err = s.abortCertificatePreparation(ctx, id)
+			} else {
+				err = s.settleAppliedCertificate(ctx, id)
+			}
+		} else {
+			err = s.abortCertificatePreparation(ctx, id)
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return s.certificateUnsettledAt(ctx)
+}
+
+func (s *CertificateStore) reconcileCertificateScheduling(ctx context.Context) error {
+	for n := 0; n < 20; n++ {
+		var source string
+		err := s.pool.QueryRow(ctx, `SELECT t.source_operation FROM app.certificate_tasks t JOIN app.certificate_operations o ON o.id=t.source_operation WHERE t.state='pending' AND t.msg_id IS NULL AND t.admission_until>clock_timestamp() AND o.state='confirmed' ORDER BY t.id LIMIT 1`).Scan(&source)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err = s.scheduleTasks(ctx, source); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *CertificateStore) certificateUnsettledAt(ctx context.Context) error {
@@ -63,6 +109,24 @@ func (s *CertificateStore) abortCertificatePreparation(ctx context.Context, id s
 	if original.ID == "" {
 		return certificates.ErrRecovery
 	}
+	if s.counted {
+		var in certificateIntent
+		if certificateDecode(original.Intent, &in) != nil {
+			return certificates.ErrRecovery
+		}
+		check := func(ctx context.Context, tx pgx.Tx) error { return s.background(ctx, tx, in.Authority) }
+		if err = withCertificateTxErr(certificateFinalContext(ctx, check), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if err := s.lockProof(ctx, tx, p, original.ActorID); err != nil {
+				return err
+			}
+			if err := check(ctx, tx); err != nil {
+				return err
+			}
+			return s.checkProof(ctx, tx, p)
+		}); err != nil {
+			return err
+		}
+	}
 	if err = s.journal.Record(ctx, recovery.Evidence{OperationID: id, Kind: "certificate_" + original.Kind, Stage: "intent", Body: original.Intent}); err != nil {
 		return certificates.ErrRecovery
 	}
@@ -80,6 +144,15 @@ func (s *CertificateStore) abortCertificatePreparation(ctx context.Context, id s
 		}
 		if !bytes.Equal(current.Intent, original.Intent) {
 			return current, certificates.ErrRecovery
+		}
+		if s.counted {
+			var in certificateIntent
+			if certificateDecode(current.Intent, &in) != nil {
+				return current, certificates.ErrRecovery
+			}
+			if err = s.background(ctx, tx, in.Authority); err != nil {
+				return current, err
+			}
 		}
 		if current.State == "applied" {
 			var result certificateResult
@@ -141,6 +214,11 @@ func (s *CertificateStore) abortCertificatePreparation(ctx context.Context, id s
 		var in certificateIntent
 		if certificateDecode(o.Intent, &in) != nil {
 			return certificates.ErrRecovery
+		}
+		if s.counted {
+			if err = s.background(ctx, tx, in.Authority); err != nil {
+				return err
+			}
 		}
 		family := ""
 		switch o.Kind {

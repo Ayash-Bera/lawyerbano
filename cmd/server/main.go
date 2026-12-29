@@ -15,6 +15,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
+	"github.com/Ayash-Bera/lawyerbano/internal/certificatebootstrap"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
@@ -68,6 +69,7 @@ func run() error {
 	var announcementAPI *api.AnnouncementOptions
 	var courseworkAPI *api.CourseworkOptions
 	var attachmentAPI *api.AttachmentOptions
+	var mediaAPI *api.MediaOptions
 	var notificationAPI *api.NotificationOptions
 	var followupAPI *api.FollowupOptions
 	var teachingAPI *api.TeachingOptions
@@ -137,11 +139,11 @@ func run() error {
 			teachingAPI = &api.TeachingOptions{Repository: db.NewTeachingStore(pool, repository, financial, liveJournal)}
 			coursework := db.NewCourseworkStore(pool, repository, financial)
 			courseworkAPI = &api.CourseworkOptions{Enabled: true, Repository: coursework}
-			attachments, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
+			attachments, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework, cfg.Attachments.Options.ScanPolicy), cfg.Attachments)
 			if err != nil {
 				return err
 			}
-			attachmentAPI = &api.AttachmentOptions{Enabled: cfg.Attachments.Enabled, Service: attachments}
+			attachmentAPI = &api.AttachmentOptions{Enabled: cfg.Attachments.Enabled, DownloadsEnabled: cfg.Attachments.Options.DownloadsEnabled, Service: attachments}
 		}
 		if cfg.Live.Configured {
 			runtime, err := newServerLiveRuntime(cfg.Live, pool, repository, financial, liveJournal)
@@ -154,10 +156,16 @@ func run() error {
 				liveAPI.Credentials = runtime.credentials
 			}
 		}
-		certificateRuntime, err = certificateruntime.New(cfg.Certificates, certificateruntime.Dependencies{Pool: pool, Accounts: repository, Payments: financial, Live: liveStore, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
+		mediaAPI, err = newServerMediaRuntime(cfg.Media, liveStore)
+		if err != nil {
+			return fmt.Errorf("initialize recording playback: %w", err)
+		}
+		var closeCertificates func()
+		certificateRuntime, closeCertificates, err = certificatebootstrap.New(ctx, cfg, certificateruntime.Dependencies{Pool: pool, Accounts: repository, Payments: financial, Live: liveStore, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
 		if err != nil {
 			return fmt.Errorf("initialize certificate server: %w", err)
 		}
+		defer closeCertificates()
 		if certificateRuntime != nil && certificateRuntime.ActivationError() != nil {
 			log.Warn("certificate registration held", "error_class", "certificate_coverage_unavailable")
 		}
@@ -194,13 +202,13 @@ func run() error {
 				}
 			}
 		}()
-		defer func() { cancelReceipts(); receipts.Wait() }()
+		defer func() { certificateRuntime.Deactivate(); cancelReceipts(); receipts.Wait() }()
 	}
 	host := "127.0.0.1"
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI, Operations: operationsAPI, Certificates: certificateRuntime.API()}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: serverWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, CallbackTrustedProxies: cfg.CallbackTrustedProxies, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Media: mediaAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI, Operations: operationsAPI, Certificates: certificateRuntime.API()}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: serverWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	server.Handler, err = api.IsolatedFilesHost(server.Handler, api.IsolatedFilesOptions{Attachments: attachmentAPI, Certificates: certificateRuntime.API(), CertificateOrigin: cfg.Certificates.FilesOrigin, AppOrigins: append(append([]string{}, cfg.AllowedOrigins...), cfg.Identity.FrontendOrigin, cfg.Identity.CallbackURL)})
 	if err != nil {
 		return fmt.Errorf("initialize isolated file delivery: %w", err)
@@ -216,6 +224,7 @@ func run() error {
 		}
 		return nil
 	case <-ctx.Done():
+		certificateRuntime.Deactivate()
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {

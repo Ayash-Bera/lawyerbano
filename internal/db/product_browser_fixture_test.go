@@ -48,7 +48,7 @@ func newProductBrowserFixture(t *testing.T) *productBrowserFixture {
 		"super": f.actor(t, "super_admin"), "admin": f.actor(t, "admin"),
 		"ungranted": f.actor(t, "admin"), "outsider": f.actor(t, "student"),
 	}
-	quote, err := f.store.CreateQuote(f.ctx, sessions["second"], uuid.NewString(), f.request)
+	quote, err := f.quotes.CreateQuote(f.ctx, sessions["second"], uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal("second purchase quote", err)
 	}

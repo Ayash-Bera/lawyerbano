@@ -178,7 +178,7 @@ func TestDisposableSubmissionReaderSchema(t *testing.T) {
 	exec(uploadSQL, upload, f.session.Account.ID, f.session.ID, f.request.BatchID, assignment, 1)
 	reject("23514", `UPDATE app.attachment_uploads SET assignment_revision=2 WHERE id=$1`, upload)
 	exec(`INSERT INTO app.attachment_receipts(id,upload_id,owner_id,batch_id,assignment_id,purpose,object_key,object_etag,sha256,byte_length,assignment_revision) VALUES($1,$2,$3,$4,$5,'submission',$6,'original',decode(repeat('ab',32),'hex'),3,1)`, receipt, upload, f.session.Account.ID, f.request.BatchID, assignment, "frozen/"+upload+"/"+uuid.NewString())
-	reject("23514", `UPDATE app.attachment_receipts SET assignment_revision=2 WHERE id=$1`, receipt)
+	reject("55000", `UPDATE app.attachment_receipts SET assignment_revision=2 WHERE id=$1`, receipt)
 	reject("23514", `INSERT INTO app.coursework_submissions(id,assignment_id,batch_id,owner_id,revision) VALUES($1,$2,$3,$4,2)`, submission, assignment, f.request.BatchID, f.session.Account.ID)
 	exec(`INSERT INTO app.coursework_submissions(id,assignment_id,batch_id,owner_id,revision) VALUES($1,$2,$3,$4,1)`, submission, assignment, f.request.BatchID, f.session.Account.ID)
 	exec(`INSERT INTO app.coursework_submission_revisions(submission_id,revision,assignment_id,batch_id,owner_id,assignment_revision,operation_id,file_count,byte_length) VALUES($1,1,$2,$3,$4,1,$5,1,3)`, submission, assignment, f.request.BatchID, f.session.Account.ID, operation)
@@ -191,8 +191,8 @@ func TestDisposableSubmissionReaderSchema(t *testing.T) {
 		t.Fatal("original manifest", valid, err)
 	}
 	reject("23514", `UPDATE app.coursework_submissions SET revision=3 WHERE id=$1`, submission)
-	reject("23514", `UPDATE app.coursework_submission_revisions SET received_at=clock_timestamp() WHERE submission_id=$1`, submission)
-	reject("23514", `DELETE FROM app.coursework_submission_files WHERE submission_id=$1`, submission)
+	reject("55000", `UPDATE app.coursework_submission_revisions SET received_at=clock_timestamp() WHERE submission_id=$1`, submission)
+	reject("55000", `DELETE FROM app.coursework_submission_files WHERE submission_id=$1`, submission)
 	reject("23505", `INSERT INTO app.coursework_submissions(id,assignment_id,batch_id,owner_id,revision) VALUES($1,$2,$3,$4,1)`, uuid.NewString(), assignment, f.request.BatchID, f.session.Account.ID)
 	grantSQL := `INSERT INTO app.attachment_download_grants(token_hash,operation_id,account_id,session_id,receipt_id,batch_id,authorization_revision,issued_at,expires_at,submission_id,submission_revision,assignment_id,assignment_revision,submission_owner_id,submission_session_generation,submission_session_hash,submission_password_reset) VALUES($1,$2,$3,$4,$5,$6,1,clock_timestamp(),clock_timestamp()+interval '30 seconds',$7,1,$8,1,$3,1,decode(repeat('ef',32),'hex'),'original-reset')`
 	token, grantOperation := []byte(strings.Repeat("g", 32)), uuid.NewString()
@@ -295,12 +295,34 @@ func TestDisposableSubmissionReaderPreflightAndMaterial(t *testing.T) {
 			if err := tx.QueryRow(f.ctx, "SELECT $1::jsonb=$2::jsonb", before, after).Scan(&unchanged); err != nil || !unchanged {
 				t.Fatal("migration changed original receipt", unchanged, err)
 			}
-			exec("SET LOCAL ROLE lawyerbano_runtime")
-			exec(`UPDATE app.attachment_download_grants SET consumed_at=clock_timestamp() WHERE token_hash=$1`, token)
-			submissionSchemaReject(t, f.ctx, tx, "23514", `UPDATE app.attachment_download_grants SET consumed_at=clock_timestamp() WHERE token_hash=$1`, token)
-			submissionSchemaReject(t, f.ctx, tx, "42501", `UPDATE app.attachment_download_grants SET submission_revision=1 WHERE token_hash=$1`, token)
-			exec("RESET ROLE")
-			exec(down)
+			submissionSchemaReject(t, f.ctx, tx, "42501", "SET LOCAL ROLE lawyerbano_runtime")
+			if err := tx.Commit(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			runtimeTx, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer runtimeTx.Rollback(context.Background())
+			submissionSchemaExec(t, f.ctx, runtimeTx, "SET LOCAL ROLE lawyerbano_runtime")
+			consumed, err := runtimeTx.Exec(f.ctx, `UPDATE app.attachment_download_grants SET consumed_at=clock_timestamp() WHERE token_hash=$1`, token)
+			if err != nil || consumed.RowsAffected() != 1 {
+				t.Fatal("runtime grant consumption", consumed.RowsAffected(), err)
+			}
+			submissionSchemaReject(t, f.ctx, runtimeTx, "23514", `UPDATE app.attachment_download_grants SET consumed_at=clock_timestamp() WHERE token_hash=$1`, token)
+			submissionSchemaReject(t, f.ctx, runtimeTx, "42501", `UPDATE app.attachment_download_grants SET submission_revision=1 WHERE token_hash=$1`, token)
+			if err := runtimeTx.Commit(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			rollback, err := f.owner.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rollback.Rollback(context.Background())
+			submissionSchemaExec(t, f.ctx, rollback, down)
+			if err := rollback.Rollback(f.ctx); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 }

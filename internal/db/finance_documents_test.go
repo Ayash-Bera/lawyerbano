@@ -422,7 +422,7 @@ func TestDisposableDocumentConcurrentNumbering(t *testing.T) {
 	second := f
 	second.session = f.actor(t, "student")
 	o := f.captured(t)
-	q, err := f.store.CreateQuote(f.ctx, second.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, second.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,7 +830,7 @@ func TestDisposableDocumentSyncAbortRecovery(t *testing.T) {
 	o := f.captured(t)
 	second := f
 	second.session = f.actor(t, "student")
-	q, err := f.store.CreateQuote(f.ctx, second.session, uuid.NewString(), f.request)
+	q, err := f.quotes.CreateQuote(f.ctx, second.session, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1056,6 +1056,7 @@ func TestDisposableDocumentRequestReplayOriginalAuthority(t *testing.T) {
 					t.Fatal(err)
 				}
 				current, err := f.accounts.CreateSession(f.ctx, identity.LoginSession{
+					AccessIssuedAt:   now,
 					Profile:          identity.Profile{Key: key, Email: email, EmailVerified: true},
 					SecurityRevision: security.Revision,
 					Session:          identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("TEST ONLY reauthentication"), CSRFToken: "test", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute), PasswordResetBaseline: state.PasswordReset},

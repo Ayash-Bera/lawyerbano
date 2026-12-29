@@ -15,10 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/catalog"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/live"
+	"github.com/Ayash-Bera/lawyerbano/internal/models"
 	"github.com/Ayash-Bera/lawyerbano/internal/payments"
-	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
+	"github.com/Ayash-Bera/lawyerbano/internal/scheduling"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,23 +51,150 @@ func signedPayment(secret, body string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func runPurchaseHTTPJourney(t *testing.T, ctx context.Context, ownerURL string, pool *pgxpool.Pool, accounts *db.IdentityStore, securityJournal *diskTestJournal, identityOptions *IdentityOptions, cookie *http.Cookie, csrf, student string) {
+func newCheckoutHTTPActor(t *testing.T, ctx context.Context, accounts *db.IdentityStore) (*IdentityOptions, *http.Cookie, identity.Session) {
+	t.Helper()
+	id := uuid.NewString()
+	subject := "auth0|checkout-" + id
+	fixture := newManagedTLSFixtureIdentity(t, nil, subject, id+"@example.test")
+	issuer := fixture.server.URL + "/"
+	provider, err := identity.NewAuth0(ctx, identity.ProviderConfig{Issuer: issuer, ClientID: "local-client", ClientSecret: "local-secret", Audience: "local-api", RedirectURL: "http://127.0.0.1:8080/auth/callback", ManagementClientID: "management", ManagementClientSecret: "local-management-secret", ManagementAudience: "https://canonical.auth0.com/api/v2/"}, fixture.server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := identity.NewTokenCipher([]byte(strings.Repeat("x", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := identity.NewService(identity.Config{Issuer: issuer, AllowedOrigin: "http://127.0.0.1:3104"}, provider, accounts, cipher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := &IdentityOptions{Service: service, Accounts: accounts, Catalogue: accounts, FrontendOrigin: "http://127.0.0.1:3104"}
+	if err := accounts.CheckHistory(ctx); err != nil {
+		t.Fatal("checkout actor startup history", err)
+	}
+	options.SetReady(true)
+	router := New(Options{Identity: options, Origins: []string{"http://127.0.0.1:3104"}})
+	start := httptest.NewRecorder()
+	router.ServeHTTP(start, httptest.NewRequest("GET", "/auth/login?return_to=/account", nil).WithContext(ctx))
+	if start.Code != 303 || len(start.Result().Cookies()) != 1 {
+		t.Fatal("checkout actor login", start.Code)
+	}
+	location, err := url.Parse(start.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.nonce.Store(location.Query().Get("nonce"))
+	fixture.challenge.Store(location.Query().Get("code_challenge"))
+	r := httptest.NewRequest("GET", "/auth/callback?state="+url.QueryEscape(location.Query().Get("state"))+"&code=local-code", nil).WithContext(ctx)
+	r.AddCookie(start.Result().Cookies()[0])
+	callback := httptest.NewRecorder()
+	router.ServeHTTP(callback, r)
+	if callback.Code != 303 {
+		t.Fatal("checkout actor callback", callback.Code)
+	}
+	var cookie *http.Cookie
+	for _, c := range callback.Result().Cookies() {
+		if c.Name == "lb_session" && c.HttpOnly && c.MaxAge >= 0 {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("checkout actor session cookie absent")
+	}
+	auth, err := service.Authenticate(ctx, cookie.Value)
+	if err != nil || auth.Session.Key != (identity.Key{Issuer: issuer, Subject: subject}) {
+		t.Fatal("checkout actor identity binding", err)
+	}
+	account, _, err := accounts.AccountView(ctx, auth.Session)
+	if err != nil || account.Role != "student" {
+		t.Fatal("checkout actor initial authority", err)
+	}
+	if _, err := accounts.Change(ctx, auth.Session, models.SecurityChange{OperationID: uuid.NewString(), Kind: "profile", TargetID: auth.Session.Account.ID, ExpectedRevision: account.Revision, Name: "Local checkout account", Phone: "+919876543214"}); err != nil {
+		t.Fatal("checkout actor profile", err)
+	}
+	session, err := accounts.SessionByToken(ctx, auth.Session.AccessHash)
+	if err != nil || !session.Account.ProfileComplete {
+		t.Fatal("checkout actor current profile", err)
+	}
+	return options, cookie, session
+}
+
+func runPurchaseHTTPJourney(t *testing.T, ctx context.Context, ownerURL string, pool *pgxpool.Pool, accounts *db.IdentityStore, identityOptions *IdentityOptions, cookie *http.Cookie) {
 	t.Helper()
 	owner, err := pgx.Connect(ctx, ownerURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer owner.Close(ctx)
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := owner.Close(cleanup); err != nil {
+			t.Error("close checkout fixture owner", err)
+		}
+	}()
+	var fixtureHeld bool
+	if err := owner.QueryRow(ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&fixtureHeld); err != nil || fixtureHeld {
+		t.Fatal("checkout fixture requires verified parent recovery state", err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := owner.Exec(cleanup, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", fixtureHeld); err != nil {
+			t.Error("restore checkout fixture recovery hold", err)
+		}
+	}()
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := owner.Exec(ctx, sql, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
-	exec("UPDATE app.recovery_barrier SET held=false")
-	defer exec("UPDATE app.recovery_barrier SET held=true")
 	journal := &diskTestJournal{directory: t.TempDir()}
 	repository := db.NewPaymentStore(pool, accounts, journal, db.PaymentOptions{MerchantContext: "acc_local:test", KeyID: "rzp_test_local", MaximumPaise: 1000000})
+	liveStore := db.NewLiveStore(pool, accounts, repository, &diskTestJournal{directory: t.TempDir()}, db.LiveOptions{ProviderAccountID: "checkout-local"})
+	quotes, err := db.NewDefaultQuoteRepository(repository, liveStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staff, err := identityOptions.Service.Authenticate(ctx, cookie.Value)
+	if err != nil {
+		t.Fatal("checkout fixture needs bootstrapped staff", err)
+	}
+	staffAccount, _, err := accounts.AccountView(ctx, staff.Session)
+	if err != nil || staffAccount.Role != "super_admin" {
+		t.Fatal("checkout fixture staff authority", err)
+	}
+	identityOptions, cookie, student := newCheckoutHTTPActor(t, ctx, accounts)
+	_, _, instructor := newCheckoutHTTPActor(t, ctx, accounts)
+	if student.Account.ID == staff.Session.Account.ID || instructor.Account.ID == staff.Session.Account.ID || student.Account.ID == instructor.Account.ID || student.Key == staff.Session.Key || student.Key == instructor.Key {
+		t.Fatal("checkout fixture identities overlap")
+	}
+	instructorAccount, _, err := accounts.AccountView(ctx, instructor)
+	if err != nil {
+		t.Fatal("checkout instructor authority", err)
+	}
+	if _, err := accounts.Change(ctx, staff.Session, models.SecurityChange{OperationID: uuid.NewString(), Kind: "role", TargetID: instructor.Account.ID, ExpectedRevision: instructorAccount.Revision, Role: "instructor", Reason: "Local checkout instructor"}); err != nil {
+		t.Fatal("checkout instructor role", err)
+	}
+	csrf := student.CSRFToken
+	host := func(account string) string {
+		t.Helper()
+		id, request, user := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		if _, err := liveStore.ChangeHost(ctx, staff.Session, request, id, scheduling.HostChange{AccountID: account, ProviderUserID: user, Label: "Local checkout host", Enabled: true, Reason: "Local checkout fixture"}); err != nil {
+			t.Fatal("checkout host", err)
+		}
+		yes, capacity := true, 100
+		if err := liveStore.RecordHostFacts(ctx, request, live.HostFacts{UserID: user, AccountID: "checkout-local", Email: user + "@example.test", Active: true, Licensed: true, Capacity: &capacity, CloudRecording: &yes, AutomaticCloudRecording: &yes, ParticipantNotice: &yes, HostConfirmation: &yes, VoiceNotice: &yes, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal("checkout host facts", err)
+		}
+		if _, err := liveStore.SetHostReadiness(ctx, staff.Session, uuid.NewString(), id, scheduling.HostReadiness{ExpectedRevision: 1, PurchasedCapacity: 80, StorageAvailable: true, ObservedAt: time.Now().UTC(), ApprovalReference: "test-only", Reason: "Local checkout fixture"}); err != nil {
+			t.Fatal("checkout host readiness", err)
+		}
+		return id
+	}
+	ownerHost := host(staff.Session.Account.ID)
+	host(instructor.Account.ID)
 	var mu sync.Mutex
 	orders := map[string]map[string]any{}
 	byReceipt := map[string]string{}
@@ -169,12 +300,16 @@ func runPurchaseHTTPJourney(t *testing.T, ctx context.Context, ownerURL string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := checkout.NewService(repository, provider)
-	paymentOptions := &PaymentOptions{Enabled: true, Repository: repository, Provider: provider, Service: service}
+	service := checkout.NewService(quotes, provider)
+	paymentOptions := &PaymentOptions{Enabled: true, Repository: quotes, Provider: provider, Service: service}
+	if err := repository.CheckHistory(ctx); err != nil {
+		t.Fatal("checkout startup history", err)
+	}
+	paymentOptions.SetReady(true)
 	router := New(Options{Catalog: db.NewStore(pool, []byte(strings.Repeat("y", 32))), Origins: []string{"http://127.0.0.1:3104"}, Identity: identityOptions, Payments: paymentOptions})
 	request := func(method, path, key, body string) *httptest.ResponseRecorder {
 		t.Helper()
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
 		r.Header.Set("Origin", "http://127.0.0.1:3104")
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("X-CSRF-Token", csrf)
@@ -184,35 +319,79 @@ func runPurchaseHTTPJourney(t *testing.T, ctx context.Context, ownerURL string, 
 		router.ServeHTTP(w, r)
 		return w
 	}
-	seed := func(start time.Time) checkout.QuoteRequest {
+	seed := func(start time.Time, late bool) checkout.QuoteRequest {
 		t.Helper()
-		course, batch, price, policy, instructor, assignment := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-		for _, id := range []string{price, policy, assignment} {
-			intent, result := []byte(`{"epoch":1}`), []byte(`{}`)
-			exec("INSERT INTO app.security_operations(id,kind,request_hash,intent_body,result_body,state) VALUES($1,'local_test',$2,$3,$4,'confirmed')", id, make([]byte, 32), intent, result)
-			receipt, _ := json.Marshal(map[string]any{"epoch": int64(1), "intent_sha256": fmt.Sprintf("%x", sha256.Sum256(intent)), "result": json.RawMessage(result)})
-			for _, e := range []recovery.Evidence{{OperationID: id, Kind: "local_test", Stage: "intent", Body: intent}, {OperationID: id, Kind: "local_test", Stage: "applied", Body: receipt}} {
-				if err := securityJournal.Record(ctx, e); err != nil {
+		change := func(c catalog.Change) string {
+			t.Helper()
+			c.OperationID, c.Reason = uuid.NewString(), "Local HTTP checkout offer"
+			if c.CourseID != "" {
+				course, err := accounts.CatalogueCourse(ctx, staff.Session, c.CourseID, false)
+				if err != nil {
 					t.Fatal(err)
 				}
+				c.ExpectedRevision = course.Revision
 			}
+			if c.BatchID != "" {
+				batch, err := accounts.CatalogueBatch(ctx, staff.Session, c.BatchID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.ExpectedRevision = batch.Revision
+			}
+			op, err := accounts.CatalogueChange(ctx, staff.Session, c)
+			if err != nil {
+				t.Fatalf("checkout offer %s: %v", c.Kind, err)
+			}
+			return op.ResourceID
 		}
-		exec("INSERT INTO app.courses(id,slug,title,summary,description,published,content_approval_ref) VALUES($1,$2,'Local HTTP payment','Local fixture','Local fixture only',true,'test-only')", course, "local-payment-"+course)
-		exec("INSERT INTO app.batches(id,course_id,title,starts_at,sales_open_at,sales_close_at,published,schedule_disclosure,schedule_approval_ref) VALUES($1,$2,'Local batch',$3,clock_timestamp()-interval '1 hour',$3,true,'Local fixture schedule','test-only')", batch, course, start)
-		exec("INSERT INTO app.catalog_price_versions(id,batch_id,total_paise,currency,tax_inclusive,tax_approval_ref) VALUES($1,$2,11800,'INR',true,'test-only')", price, batch)
-		exec("INSERT INTO app.catalog_policy_versions(id,course_id,terms,approval_ref) VALUES($1,$2,'Local fixture terms','test-only')", policy, course)
-		exec("UPDATE app.batches SET price_version_id=$2,policy_version_id=$3 WHERE id=$1", batch, price, policy)
-		exec("INSERT INTO app.accounts(id,provider_subject,role,name) VALUES($1,$2,'instructor','Local fixture instructor')", instructor, "test|"+instructor)
-		exec("INSERT INTO app.instructor_assignments(id,course_id,batch_id,account_id,grantor_id,starts_at,operation_id) VALUES($1,$2,$3,$4,$5,clock_timestamp(),$1)", assignment, course, batch, instructor, student)
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		course := change(catalog.Change{Kind: "course_create", Course: catalog.StaffCourse{Slug: "local-payment-" + uuid.NewString(), Title: "Local HTTP payment", Summary: "Local fixture", Description: "Local fixture only", ContentApprovalRef: "test-only"}})
+		b := catalog.StaffBatch{Title: "Local batch", StartsAt: start, SalesOpenAt: now.Add(-time.Hour), SalesCloseAt: now.Add(time.Hour), ScheduleDisclosure: "Local fixture schedule", ScheduleApprovalRef: "test-only"}
+		batch := change(catalog.Change{Kind: "batch_create", CourseID: course, Batch: b})
+		price := change(catalog.Change{Kind: "price_create", CourseID: course, BatchID: batch, Price: catalog.PriceVersion{TotalPaise: 11800, Currency: "INR", TaxInclusive: true, TaxApprovalRef: "test-only"}})
+		policy := change(catalog.Change{Kind: "policy_create", CourseID: course, Policy: catalog.PolicyVersion{Terms: "Local fixture terms", ApprovalRef: "test-only"}})
+		end := start.Add(24 * time.Hour)
+		change(catalog.Change{Kind: "assignment_create", CourseID: course, Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: course}, StartsAt: now.Add(-time.Hour), ExpiresAt: &end}})
+		b.PriceVersionID, b.PolicyVersionID = &price, &policy
+		change(catalog.Change{Kind: "batch_edit", CourseID: course, BatchID: batch, Batch: b})
+		change(catalog.Change{Kind: "course_publication", CourseID: course, Published: true})
+		change(catalog.Change{Kind: "batch_publication", CourseID: course, BatchID: batch, Published: true})
 		exec(`INSERT INTO app.tax_profile_versions(id,price_version_id,approval_ref,applicability_ref,total_paise,base_paise,total_tax_paise,components) VALUES($1,$2,'test-only','test-only',11800,10000,1800,'[{"label":"Local component","amount_paise":1800}]')`, uuid.NewString(), price)
+		class := uuid.NewString()
+		if _, err := liveStore.ScheduleChange(ctx, staff.Session, scheduling.Change{OperationID: class, Kind: "create", BatchID: batch, Reason: "Local checkout fixture", Proposal: scheduling.Proposal{Title: "Local HTTP class", StartsAt: start, EndsAt: start.Add(time.Hour), HostAccountID: ownerHost, InstructorID: instructor.Account.ID}}); err != nil {
+			t.Fatal("checkout schedule", err)
+		}
+		work, won, err := liveStore.ClaimScheduleDispatch(ctx, class)
+		if err != nil || !won {
+			t.Fatal("checkout schedule dispatch", won, err)
+		}
+		no, approval, cloud := false, 1, "cloud"
+		observed := time.Now().UTC()
+		meetingID := "123456789"
+		if late {
+			meetingID = "123456790"
+		}
+		if err := liveStore.RecordScheduleResult(ctx, class, scheduling.Result{Outcome: "scheduled", ObservedAt: observed, Meeting: live.MeetingSnapshot{ID: meetingID, OwnerID: work.ProviderOwnerID, Topic: work.Proposal.Title, Correlation: work.CorrelationID, Status: "waiting", Timezone: "UTC", Type: 2, StartsAt: start, DurationMinutes: 60, ObservedAt: observed, Settings: live.MeetingSettings{UsePMI: &no, JoinBeforeHost: &no, ApprovalType: &approval, AutoRecording: &cloud, AlternativeHosts: []string{work.ProviderInstructorEmail}, RegistrantNotifications: &no, RegistrantConfirmation: &no, AlternativeHostNotifications: &no}}}); err != nil {
+			t.Fatal("checkout schedule result", err)
+		}
+		if late {
+			change(catalog.Change{Kind: "batch_publication", CourseID: course, BatchID: batch, Published: false})
+			b, err = accounts.CatalogueBatch(ctx, staff.Session, batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.SalesCloseAt = time.Now().UTC().Truncate(time.Microsecond).Add(6 * time.Second)
+			change(catalog.Change{Kind: "batch_edit", CourseID: course, BatchID: batch, Batch: b})
+			change(catalog.Change{Kind: "batch_publication", CourseID: course, BatchID: batch, Published: true})
+		}
 		return checkout.QuoteRequest{BatchID: batch, PriceVersionID: price, PolicyVersionID: policy}
 	}
 	for _, late := range []bool{false, true} {
-		start := time.Now().Add(time.Hour)
+		start := time.Now().UTC().Truncate(time.Minute).Add(24 * time.Hour)
 		if late {
-			start = time.Now().Add(4 * time.Second)
+			start = start.Add(24 * time.Hour)
 		}
-		input := seed(start)
+		input := seed(start, late)
 		raw, _ := json.Marshal(input)
 		quoteID, orderID := uuid.NewString(), uuid.NewString()
 		w := request("POST", "/v1/checkout-quotes", quoteID, string(raw))

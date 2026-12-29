@@ -85,7 +85,7 @@ func newOperationalFixture(t *testing.T) operationalFixture {
 	f := operationalFixture{ctx: ctx, owner: owner, pool: pool, journal: &operationalTestJournal{testEvidence: &testEvidence{records: map[string]string{}}}}
 	f.accounts = db.NewIdentityStore(pool, f.journal)
 	f.store = db.NewOperationalStore(pool, f.accounts)
-	f.exec(t, "UPDATE app.security_guard SET bootstrap_complete=false")
+	f.exec(t, "TRUNCATE app.accounts,app.identity_security,app.security_operations,app.operational_observations CASCADE; UPDATE app.security_guard SET bootstrap_complete=false; UPDATE app.recovery_barrier SET held=false,epoch=1")
 	now := time.Now().UTC()
 	key := identity.Key{Issuer: "https://operations.invalid/", Subject: "local|" + uuid.NewString()}
 	security, err := f.accounts.EnsureSecurity(ctx, key, now, identity.SecurityFreshness, func(context.Context) (identity.SecurityState, error) {
@@ -94,7 +94,7 @@ func newOperationalFixture(t *testing.T) operationalFixture {
 	if err != nil {
 		t.Fatalf("prepare operational security: %v", err)
 	}
-	f.session, err = f.accounts.CreateSession(ctx, identity.LoginSession{Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Local operations"}, SecurityRevision: security.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("local-test-only"), CSRFToken: "local", AccessExpiresAt: now.Add(time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
+	f.session, err = f.accounts.CreateSession(ctx, identity.LoginSession{AccessIssuedAt: now, Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Local operations"}, SecurityRevision: security.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("local-test-only"), CSRFToken: "local", AccessExpiresAt: now.Add(time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
 	if err != nil {
 		t.Fatalf("create operational session: %v", err)
 	}

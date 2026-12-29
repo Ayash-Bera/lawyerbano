@@ -49,7 +49,7 @@ func TestNotificationPreferencesCORSPreflight(t *testing.T) {
 					t.Fatalf("unexpected advertised method: %q", advertised)
 				}
 			}
-			if w.Header().Get("Access-Control-Allow-Headers") != "Content-Type, X-CSRF-Token, Idempotency-Key, Authorization" || repo.calls != 0 {
+			if w.Header().Get("Access-Control-Allow-Headers") != "Content-Type, X-CSRF-Token, Idempotency-Key, X-Command-Generation, Authorization" || repo.calls != 0 {
 				t.Fatal("preflight widened headers or invoked a mutation")
 			}
 		})

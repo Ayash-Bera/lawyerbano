@@ -360,7 +360,7 @@ func attendanceSecondClass(t *testing.T, fixture attendancePipelineFixture) stri
 		t.Fatal(err)
 	}
 	assignmentEnd := start.Add(24 * time.Hour)
-	if _, err = f.accounts.CatalogueChange(f.ctx, f.sa, catalog.Change{OperationID: uuid.NewString(), Kind: "assignment_create", CourseID: first.CourseID, ExpectedRevision: course.Revision, Reason: "Independent second class instructor", Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: first.CourseID}, StartsAt: time.Now().UTC().Add(-time.Hour), ExpiresAt: &assignmentEnd}}); err != nil {
+	if _, err = f.accounts.CatalogueChange(f.ctx, f.sa, catalog.Change{OperationID: uuid.NewString(), Kind: "assignment_create", CourseID: first.CourseID, ExpectedRevision: course.Revision, Reason: "Independent second class instructor", Assignment: catalog.InstructorAssignment{AccountID: instructor.Account.ID, Scope: models.Scope{Kind: "course", ID: first.CourseID}, StartsAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond), ExpiresAt: &assignmentEnd}}); err != nil {
 		t.Fatal("second instructor assignment", err)
 	}
 	host := func(account, provider string) string {
@@ -398,7 +398,7 @@ func attendanceSecondClass(t *testing.T, fixture attendancePipelineFixture) stri
 	second := f
 	second.class = id
 	second.currentWindow(t, start)
-	now = time.Now().UTC()
+	now = time.Now().UTC().Truncate(time.Millisecond)
 	current, err := f.store.StaffClass(f.ctx, f.sa, id)
 	if err != nil || now.Add(-time.Second).Before(current.StartsAt.Add(-scheduling.PrepareWindow)) || !now.Before(current.EndsAt) || current.HostAccountID == first.HostAccountID || current.InstructorID == first.InstructorID {
 		t.Fatal("second independent current occurrence prerequisite", current, err)

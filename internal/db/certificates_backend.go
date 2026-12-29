@@ -19,7 +19,9 @@ func NewCertificateBackend(pool *pgxpool.Pool, accounts *IdentityStore, payments
 	}
 	options.RateKey = append([]byte(nil), options.RateKey...)
 	attendance := NewAttendanceStore(pool, accounts, payments, access, cipher)
-	return NewCertificateStore(pool, accounts, payments, attendance, journal, options), nil
+	store := NewCertificateStore(pool, accounts, payments, attendance, journal, options)
+	store.counted = true
+	return store, nil
 }
 
 func certificateDependencyMissing(v any) bool {

@@ -17,12 +17,17 @@ import (
 type MediaReadOptions struct{ Available bool }
 
 type MediaRepository struct {
-	store   *MediaStore
-	options MediaReadOptions
+	store        *MediaStore
+	options      MediaReadOptions
+	publications *MediaPublications
 }
 
 func NewMediaRepository(store *MediaStore, options MediaReadOptions) *MediaRepository {
 	return &MediaRepository{store: store, options: options}
+}
+
+func NewReleasedMediaRepository(store *MediaStore, publications *MediaPublications) *MediaRepository {
+	return &MediaRepository{store: store, options: MediaReadOptions{Available: publications != nil && publications.store == store}, publications: publications}
 }
 
 var _ media.Repository = (*MediaRepository)(nil)
@@ -281,8 +286,10 @@ func (r *MediaRepository) candidates(ctx context.Context, tx pgx.Tx, session ide
 }
 
 func (r *MediaRepository) project(ctx context.Context, tx pgx.Tx, row mediaMetadataRow) (media.StaffRecording, error) {
-	// Later visibility and publication require their own confirmed receipt schema.
 	if row.revision != 1 || row.visibility != 1 || row.visible || row.removed || row.change != row.source {
+		if r.publications != nil {
+			return r.projectPublication(ctx, tx, row)
+		}
 		return media.StaffRecording{}, media.ErrUnavailable
 	}
 	rows, err := tx.Query(ctx, `SELECT s.id,s.environment,s.source_key,s.source_generation,s.size_bytes,s.body,s.body_sha256
@@ -334,7 +341,8 @@ func (r *MediaRepository) project(ctx context.Context, tx pgx.Tx, row mediaMetad
 	}
 	blocker := "verified_delivery_unavailable"
 	return media.StaffRecording{Recording: media.Recording{ID: row.id, ClassID: row.class, BatchID: row.batch, Revision: row.revision,
-		Title: title, State: media.Discovered, Parts: []media.Part{}, OperationID: &row.source},
+		Title: title, State: media.Discovered, Parts: []media.Part{}, OperationID: &row.source,
+		AllowedActions: media.Actions{SetVisibility: r.publications != nil, Remove: r.publications != nil}},
 		SourceStatus: "original_inventory_confirmed", RecoveryStatus: "held", BlockerCode: &blocker}, nil
 }
 
@@ -402,12 +410,60 @@ func mediaMetadataPlanAt(ctx context.Context, tx pgx.Tx, request mediaRequest) e
 	return nil
 }
 
+func (r *MediaRepository) projectPublication(ctx context.Context, tx pgx.Tx, row mediaMetadataRow) (media.StaffRecording, error) {
+	body, _, err := mediaPublicationAt(ctx, tx, row.change)
+	if err != nil || body.RecordingID != row.id {
+		return media.StaffRecording{}, media.ErrRecovery
+	}
+	out := media.StaffRecording{Recording: media.Recording{ID: row.id, ClassID: row.class, BatchID: row.batch, Revision: row.revision,
+		Title: body.Title, Visible: row.visible, State: media.Ready, Parts: []media.Part{}, OperationID: &row.change,
+		AllowedActions: media.Actions{Play: row.visible && !row.removed, SetVisibility: !row.removed, Remove: !row.removed}},
+		SourceStatus: "verified", RecoveryStatus: "confirmed"}
+	if row.removed {
+		out.State = media.Removed
+	}
+	var count int
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM app.media_recording_parts WHERE recording_id=$1", row.id).Scan(&count); err != nil || count != len(body.Parts) {
+		return media.StaffRecording{}, media.ErrRecovery
+	}
+	var duration float64
+	for _, p := range body.Parts {
+		current, err := mediaPlaybackResourceAt(ctx, tx, row.id, p.After.PartID)
+		var sequence int
+		if err == nil {
+			err = tx.QueryRow(ctx, "SELECT sequence FROM app.media_recording_parts WHERE id=$1", p.After.PartID).Scan(&sequence)
+		}
+		if err != nil || current != p.After || current.BatchID != row.batch || current.Revision != row.revision || current.VisibilityRevision != row.visibility ||
+			current.Visible != row.visible || current.Removed != row.removed || current.Environment != r.store.options.Environment || sequence != p.Sequence {
+			return media.StaffRecording{}, media.ErrRecovery
+		}
+		part := media.Part{ID: current.PartID, Sequence: p.Sequence, Generation: current.StreamGeneration, State: out.State,
+			AllowedActions: media.PartActions{Play: out.AllowedActions.Play}}
+		if row.visible {
+			part.DurationSeconds = p.Publication.PostProbe.DurationSeconds
+			duration += *part.DurationSeconds
+			if out.AvailableAt == nil || p.Publication.PublishedAt.After(*out.AvailableAt) {
+				at := p.Publication.PublishedAt
+				out.AvailableAt = &at
+			}
+		}
+		out.Parts = append(out.Parts, part)
+	}
+	if row.visible {
+		out.DurationSeconds = &duration
+	}
+	return out, nil
+}
+
 func (r *MediaRepository) Change(ctx context.Context, session identity.Session, id, key string, request media.ChangeRequest) (live.Operation, error) {
 	if !canonicalID(key) || media.ValidateChange(id, request) != nil {
 		return live.Operation{}, media.ErrValidation
 	}
 	if err := r.input(ctx, session); err != nil {
 		return live.Operation{}, err
+	}
+	if r.publications != nil {
+		return r.publications.Change(ctx, session, id, key, request)
 	}
 	return live.Operation{}, media.ErrUnavailable
 }
@@ -418,6 +474,16 @@ func (r *MediaRepository) Operation(ctx context.Context, session identity.Sessio
 	}
 	if err := r.input(ctx, session); err != nil {
 		return live.Operation{}, err
+	}
+	if r.publications != nil {
+		op, err := r.store.live.Operation(ctx, session, id)
+		if err != nil {
+			return live.Operation{}, err
+		}
+		if (op.Kind != media.OperationVisibility && op.Kind != media.OperationRemove) || op.ResourceKind == nil || *op.ResourceKind != media.OperationResource {
+			return live.Operation{}, media.ErrNotFound
+		}
+		return op, nil
 	}
 	return live.Operation{}, media.ErrUnavailable
 }

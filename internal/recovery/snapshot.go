@@ -79,13 +79,17 @@ func (r CheckpointRef) valid(optional bool) bool {
 	return validID(r.ID) && validDigest(r.Digest)
 }
 func (m Manifest) validate() error {
-	if m.Version != 1 || m.Binding.Validate() != nil || !validID(m.CheckpointID) || !validID(m.OperationID) || len(m.SourceCommit) != 40 || len(m.SourceTree) != 40 || !validDigest(m.SchemaDigest) || m.SourceEpoch < 1 || m.Control.Generation < 1 || !validDigest(m.Control.Digest) || !m.Previous.valid(true) || len(m.SQLCut) == 0 || len(m.SQLCut) > 256 || !journalName.MatchString(m.EncryptionKeyID) || !journalName.MatchString(m.SigningKeyID) || m.Retention.Revision < 1 || !validDigest(m.Retention.Digest) {
+	if (m.Version != 1 && m.Version != 2) || m.Binding.Validate() != nil || !validID(m.CheckpointID) || !validID(m.OperationID) || len(m.SourceCommit) != 40 || len(m.SourceTree) != 40 || !validDigest(m.SchemaDigest) || m.SourceEpoch < 1 || m.Control.Generation < 1 || !validDigest(m.Control.Digest) || !m.Previous.valid(true) || len(m.SQLCut) == 0 || len(m.SQLCut) > 256 || !journalName.MatchString(m.EncryptionKeyID) || !journalName.MatchString(m.SigningKeyID) || m.Retention.Revision < 1 || !validDigest(m.Retention.Digest) {
 		return ErrHeld
 	}
-	if len(m.Coverage) != 3 || len(m.ClosedScopes) > MaxCoverage || len(m.Members) > 3*MaxActiveOperations || len(m.Chunks) == 0 || len(m.Chunks) > MaxChunks {
+	domains := []Domain{Security, Finance, Live}
+	if m.Version == 2 {
+		domains = append(domains, Certificate)
+	}
+	if len(m.Coverage) != len(domains) || len(m.ClosedScopes) > MaxCoverage || len(m.Members) > len(domains)*MaxActiveOperations || len(m.Chunks) == 0 || len(m.Chunks) > MaxChunks {
 		return ErrHeld
 	}
-	for i, d := range []Domain{Security, Finance, Live} {
+	for i, d := range domains {
 		c := m.Coverage[i]
 		if c.Domain != d || c.Version != 1 || (c.State != Covered && c.State != Closed) || c.Revision < 0 || !validDigest(c.Digest) {
 			return ErrHeld
@@ -103,7 +107,7 @@ func (m Manifest) validate() error {
 	counts := map[Domain]int{}
 	for _, r := range m.Members {
 		key := string(r.Domain) + "/" + r.OperationID
-		if !r.Domain.Valid() || !validID(r.OperationID) || !journalName.MatchString(r.Kind) || r.SourceEpoch != m.SourceEpoch || (r.Legacy && (r.Sequence != 0 || seq[r.Domain] > 0)) || (!r.Legacy && (r.Sequence < 1 || r.Sequence <= seq[r.Domain])) || !validDigest(r.IntentDigest) || !validDigest(r.AppliedDigest) || members[key] {
+		if !r.Domain.Valid() || (m.Version == 1 && r.Domain == Certificate) || !validID(r.OperationID) || !journalName.MatchString(r.Kind) || r.SourceEpoch != m.SourceEpoch || (r.Legacy && (r.Sequence != 0 || seq[r.Domain] > 0)) || (!r.Legacy && (r.Sequence < 1 || r.Sequence <= seq[r.Domain])) || !validDigest(r.IntentDigest) || !validDigest(r.AppliedDigest) || members[key] {
 			return ErrHeld
 		}
 		members[key] = true

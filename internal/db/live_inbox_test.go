@@ -191,6 +191,9 @@ func TestDisposableLiveInboxChallengeAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
+	if _, err = tx.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
 	entries, err := os.ReadDir("migrations")
 	if err != nil {
 		t.Fatal(err)

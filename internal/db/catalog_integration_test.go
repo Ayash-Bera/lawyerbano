@@ -43,13 +43,24 @@ func TestDisposableCatalogue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close(ctx)
+	var fixtureHeld bool
+	if err := owner.QueryRow(ctx, "SELECT held FROM app.recovery_barrier WHERE singleton").Scan(&fixtureHeld); err != nil {
+		t.Fatal(err)
+	}
 	defer func() {
+		cancel()
 		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if _, err := owner.Exec(cleanup, "TRUNCATE app.courses,app.accounts,app.identity_security,app.security_operations CASCADE"); err != nil {
 			t.Error("isolate catalogue fixture", err)
 		}
+		if _, err := owner.Exec(cleanup, "UPDATE app.recovery_barrier SET held=$1 WHERE singleton", fixtureHeld); err != nil {
+			t.Error("restore catalogue recovery hold", err)
+		}
 	}()
+	if _, err := owner.Exec(ctx, "UPDATE app.recovery_barrier SET held=false WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
 	j := &testEvidence{records: map[string]string{}}
 	repo := db.NewIdentityStore(pool, j)
 	makeActor := func(role string) identity.Session {
@@ -62,7 +73,7 @@ func TestDisposableCatalogue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := repo.CreateSession(ctx, identity.LoginSession{Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Catalogue test"}, SecurityRevision: sec.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("test-only"), CSRFToken: "test", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
+		v, err := repo.CreateSession(ctx, identity.LoginSession{AccessIssuedAt: now, Profile: identity.Profile{Key: key, Email: uuid.NewString() + "@example.test", EmailVerified: true, Name: "Catalogue test"}, SecurityRevision: sec.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("test-only"), CSRFToken: "test", AccessExpiresAt: now.Add(15 * time.Minute), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(30 * time.Minute)}})
 		if err != nil {
 			t.Fatal(err)
 		}

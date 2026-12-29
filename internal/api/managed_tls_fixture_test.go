@@ -50,6 +50,11 @@ func newManagedTLSFixture(t *testing.T) *managedTLSFixture {
 
 func newManagedTLSFixtureGuarded(t *testing.T, settled *atomic.Bool) *managedTLSFixture {
 	t.Helper()
+	return newManagedTLSFixtureIdentity(t, settled, "auth0|http-learner", "http-learner@example.test")
+}
+
+func newManagedTLSFixtureIdentity(t *testing.T, settled *atomic.Bool, subject, email string) *managedTLSFixture {
+	t.Helper()
 	private, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +83,7 @@ func newManagedTLSFixtureGuarded(t *testing.T, settled *atomic.Bool) *managedTLS
 	grants := newLocalBrowserGrants()
 	var providerServer *httptest.Server
 	token := func(audience, nonce string) string {
-		b := jwt.NewBuilder().Issuer(providerServer.URL+"/").Subject("auth0|http-learner").Audience([]string{audience}).IssuedAt(time.Now().Add(-time.Second)).Expiration(time.Now().Add(90*time.Second)).JwtID(uuid.NewString()).Claim("email", "http-learner@example.test").Claim("email_verified", true)
+		b := jwt.NewBuilder().Issuer(providerServer.URL+"/").Subject(subject).Audience([]string{audience}).IssuedAt(time.Now().Add(-time.Second)).Expiration(time.Now().Add(90*time.Second)).JwtID(uuid.NewString()).Claim("email", email).Claim("email_verified", true)
 		if nonce != "" {
 			b = b.Claim("nonce", nonce)
 		}
@@ -142,7 +147,7 @@ func newManagedTLSFixtureGuarded(t *testing.T, settled *atomic.Bool) *managedTLS
 				refresh = "local-rotated-refresh"
 			}
 			json.NewEncoder(w).Encode(map[string]any{"access_token": token("local-api", ""), "refresh_token": refresh, "id_token": id, "token_type": "Bearer"})
-		case "/api/v2/users/auth0|http-learner":
+		case "/api/v2/users/" + subject:
 			if lookupDown.Load() {
 				http.Error(w, "lookup unavailable", 503)
 				return
@@ -151,7 +156,7 @@ func newManagedTLSFixtureGuarded(t *testing.T, settled *atomic.Bool) *managedTLS
 				http.Error(w, "bad management credential", 401)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"user_id": "auth0|http-learner", "blocked": false})
+			json.NewEncoder(w).Encode(map[string]any{"user_id": subject, "blocked": false})
 		default:
 			http.NotFound(w, r)
 		}

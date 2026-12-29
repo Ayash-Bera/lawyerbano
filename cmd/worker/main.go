@@ -9,7 +9,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/announcements"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
+	"github.com/Ayash-Bera/lawyerbano/internal/certificatebootstrap"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/config"
@@ -101,15 +103,24 @@ func run() error {
 	if err := liveRuntime.configureDiscovery(cfg.Media); err != nil {
 		return fmt.Errorf("initialize recording discovery planning: %w", err)
 	}
-	certificateRuntime, err := certificateruntime.New(cfg.Certificates, certificateruntime.Dependencies{Pool: pool, Accounts: accounts, Payments: financial, Live: liveRuntime.store, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
+	certificateRuntime, closeCertificates, err := certificatebootstrap.New(ctx, cfg, certificateruntime.Dependencies{Pool: pool, Accounts: accounts, Payments: financial, Live: liveRuntime.store, InboxKey: cfg.Live.InboxEncryptionKey, RateKey: cfg.RateLimitKey, AppOrigins: cfg.AllowedOrigins})
 	if err != nil {
 		return fmt.Errorf("initialize certificate worker: %w", err)
 	}
+	defer closeCertificates()
 	var coursework *db.CourseworkStore
 	var notifications *db.NotificationStore
+	var announcementDelivery *announcements.Worker
 	if accounts != nil && financial != nil {
 		coursework = db.NewCourseworkStore(pool, accounts, financial)
 		notifications = db.NewNotificationStore(pool, accounts, financial)
+	}
+	if cfg.Announcements.Enabled {
+		sender, err := announcements.NewProvider(cfg.Announcements.Provider, nil)
+		if err != nil {
+			return err
+		}
+		announcementDelivery = &announcements.Worker{Repository: db.NewAnnouncementStore(pool, accounts, financial), Sender: sender}
 	}
 	attachmentService, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
 	if err != nil {
@@ -163,7 +174,7 @@ func run() error {
 		return err
 	}
 	scheduleDone := make(chan struct{})
-	defer func() { stop(); <-scheduleDone }()
+	defer func() { certificateRuntime.Deactivate(); stop(); <-scheduleDone }()
 	go func() {
 		defer close(scheduleDone)
 		ticker := time.NewTicker(5 * time.Second)
@@ -175,6 +186,9 @@ func run() error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				if err := announcementDelivery.Cycle(ctx); err != nil && ctx.Err() == nil {
+					log.Warn("announcement delivery deferred", "error_class", "announcement_delivery")
+				}
 				if certificateRuntime != nil && certificateRuntime.ActivationError() == nil {
 					if err := certificateRuntime.Reconcile(ctx); err != nil && ctx.Err() == nil {
 						log.Warn("certificate receipts remain pending", "error_class", "certificate_recovery_unavailable")

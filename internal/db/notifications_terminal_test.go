@@ -220,7 +220,7 @@ func TestDisposableNotificationsTerminalRefusesInvalidProof(t *testing.T) {
 				case "foreign":
 					other := f
 					other.session = f.actor(t, "student")
-					quote, err := other.store.CreateQuote(f.ctx, other.session, uuid.NewString(), f.request)
+					quote, err := other.quotes.CreateQuote(f.ctx, other.session, uuid.NewString(), f.request)
 					if err != nil {
 						t.Fatal(err)
 					}

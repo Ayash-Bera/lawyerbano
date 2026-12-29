@@ -24,6 +24,7 @@ type capacityFixture struct {
 	scheduleFixture
 	student  identity.Session
 	pay      *PaymentStore
+	quotes   checkout.Repository
 	evidence *liveTestJournal
 	quote    checkout.QuoteRequest
 }
@@ -66,7 +67,13 @@ func newCapacityFixture(t *testing.T) capacityFixture {
 	j := &liveTestJournal{records: map[string]string{}}
 	p := NewPaymentStore(f.store.pool, f.store.accounts, j, PaymentOptions{MerchantContext: "capacity-test", KeyID: "synthetic-key", MaximumPaise: 1000000})
 	f.store.payments = p
-	return capacityFixture{f, scheduleSession(t, f, "student"), p, j, checkout.QuoteRequest{BatchID: f.batch, PriceVersionID: price, PolicyVersionID: policy}}
+	scheduleConfirm(t, f, f.change(f.start))
+	quotes, err := NewDefaultQuoteRepository(p, f.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return capacityFixture{scheduleFixture: f, student: scheduleSession(t, f, "student"), pay: p, quotes: quotes,
+		evidence: j, quote: checkout.QuoteRequest{BatchID: f.batch, PriceVersionID: price, PolicyVersionID: policy}}
 }
 
 func capacityObservation(o checkout.StoredOrder) payments.VerifiedObservation {
@@ -83,7 +90,7 @@ func capacityObservation(o checkout.StoredOrder) payments.VerifiedObservation {
 
 func (f capacityFixture) purchase(t *testing.T, student identity.Session, beforeCapture ...func()) checkout.StoredOrder {
 	t.Helper()
-	q, err := f.pay.CreateQuote(f.ctx, student, uuid.NewString(), f.quote)
+	q, err := f.quotes.CreateQuote(f.ctx, student, uuid.NewString(), f.quote)
 	if err != nil {
 		t.Fatal("capacity quote", err)
 	}

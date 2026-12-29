@@ -114,6 +114,10 @@ func quoteDomain(q checkout.QuoteSnapshot, hash []byte, order string) payments.Q
 	return payments.Quote{LocalOrderID: order, QuoteID: v.ID, StudentID: v.StudentID, CourseID: v.CourseID, BatchID: v.BatchID, PriceVersionID: v.PriceVersionID, PolicyVersionID: v.PolicyVersionID, TaxProfileVersionID: v.TaxProfileVersionID, SnapshotHash: hex.EncodeToString(hash), MerchantContext: q.MerchantContext, Total: payments.Money{AmountPaise: v.TotalPaise, Currency: v.Currency}, CourseRevision: v.CourseRevision, BatchRevision: v.BatchRevision, IssuedAt: v.IssuedAt, ExpiresAt: v.ExpiresAt, SalesCloseAt: v.SalesCloseAt, FirstClassAt: v.FirstClassAt}
 }
 func currentQuotedOffer(ctx context.Context, tx pgx.Tx, q checkout.QuoteSnapshot) (payments.OfferState, error) {
+	return currentQuotedOfferWithClock(ctx, tx, q, nil)
+}
+
+func currentQuotedOfferWithClock(ctx context.Context, tx pgx.Tx, q checkout.QuoteSnapshot, clock *paymentObservationClock) (payments.OfferState, error) {
 	v := q.Quote
 	o := payments.OfferState{CourseID: v.CourseID, BatchID: v.BatchID, MerchantContext: q.MerchantContext, PriceVersionID: v.PriceVersionID, PolicyVersionID: v.PolicyVersionID, TaxProfileVersionID: v.TaxProfileVersionID, Total: payments.Money{AmountPaise: v.TotalPaise, Currency: v.Currency}}
 	var courseOp, batchOp *string
@@ -138,7 +142,7 @@ func currentQuotedOffer(ctx context.Context, tx pgx.Tx, q checkout.QuoteSnapshot
 		}
 	}
 	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.catalog_price_versions p JOIN app.catalog_policy_versions v ON v.id=$2 JOIN app.tax_profile_versions t ON t.id=$3 JOIN app.security_operations po ON po.id=p.id JOIN app.security_operations vo ON vo.id=v.id WHERE p.id=$1 AND p.batch_id=$4 AND v.course_id=$5 AND t.price_version_id=p.id AND po.state='confirmed' AND vo.state='confirmed')`, v.PriceVersionID, v.PolicyVersionID, v.TaxProfileVersionID, v.BatchID, v.CourseID).Scan(&o.QuotedVersionsValid)
-	o.MateriallyChanged = scheduleChanged(q, o, schedule, last, time.Now())
+	o.MateriallyChanged = scheduleChanged(q, o, schedule, last, clock.now())
 	return o, err
 }
 

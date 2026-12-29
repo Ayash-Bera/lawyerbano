@@ -1,6 +1,8 @@
 package db
 
 import (
+	"context"
+	"strings"
 	"testing"
 )
 
@@ -34,7 +36,26 @@ func TestDisposableAttendanceSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(f.ctx)
+	defer tx.Rollback(context.Background())
+	if _, err = tx.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := migrations.ReadDir("migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		name := entries[i].Name()
+		if strings.HasSuffix(name, ".down.sql") && name > "000036_zz" {
+			raw, err := migrations.ReadFile("migrations/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = tx.Exec(f.ctx, string(raw)); err != nil {
+				t.Fatal("remove dependent migration in rollback transaction", name, err)
+			}
+		}
+	}
 	for _, path := range []string{"migrations/000036_attendance.down.sql", "migrations/000036_attendance.up.sql"} {
 		raw, err := migrations.ReadFile(path)
 		if err != nil {
@@ -43,8 +64,5 @@ func TestDisposableAttendanceSchema(t *testing.T) {
 		if _, err = tx.Exec(f.ctx, string(raw)); err != nil {
 			t.Fatal(path, err)
 		}
-	}
-	if err = tx.Commit(f.ctx); err != nil {
-		t.Fatal(err)
 	}
 }

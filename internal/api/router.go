@@ -7,8 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"mime"
-	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -23,30 +23,31 @@ import (
 )
 
 type Options struct {
-	Catalog        catalog.Repository
-	Leads          leads.Repository
-	Ready          func(context.Context) error
-	Origins        []string
-	Logger         *slog.Logger
-	Identity       *IdentityOptions
-	PasswordChange http.Handler
-	Payments       *PaymentOptions
-	Finance        *FinanceOptions
-	FinanceReports *FinanceReportOptions
-	FinanceAssets  *FinanceAssetOptions
-	Scheduling     *SchedulingOptions
-	Live           *LiveOptions
-	LiveWebhooks   *LiveWebhookOptions
-	Discussions    *DiscussionOptions
-	Announcements  *AnnouncementOptions
-	Coursework     *CourseworkOptions
-	Attachments    *AttachmentOptions
-	Notifications  *NotificationOptions
-	Followup       *FollowupOptions
-	Teaching       *TeachingOptions
-	Operations     *OperationalOptions
-	Certificates   *CertificateOptions
-	Media          *MediaOptions
+	Catalog                catalog.Repository
+	Leads                  leads.Repository
+	Ready                  func(context.Context) error
+	Origins                []string
+	CallbackTrustedProxies []netip.Prefix
+	Logger                 *slog.Logger
+	Identity               *IdentityOptions
+	PasswordChange         http.Handler
+	Payments               *PaymentOptions
+	Finance                *FinanceOptions
+	FinanceReports         *FinanceReportOptions
+	FinanceAssets          *FinanceAssetOptions
+	Scheduling             *SchedulingOptions
+	Live                   *LiveOptions
+	LiveWebhooks           *LiveWebhookOptions
+	Discussions            *DiscussionOptions
+	Announcements          *AnnouncementOptions
+	Coursework             *CourseworkOptions
+	Attachments            *AttachmentOptions
+	Notifications          *NotificationOptions
+	Followup               *FollowupOptions
+	Teaching               *TeachingOptions
+	Operations             *OperationalOptions
+	Certificates           *CertificateOptions
+	Media                  *MediaOptions
 }
 type requestKey struct{}
 type envelope struct {
@@ -104,6 +105,10 @@ func New(o Options) http.Handler {
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
 		productReady := available && liveIdentityReady(o.Identity) && o.Payments != nil && !nilLiveDependency(o.Payments.Repository) && o.Payments.ready.Load()
+		certificatesReady := productReady && o.Certificates != nil && !nilLiveDependency(o.Certificates.Repository)
+		if certificatesReady && o.Certificates.Ready != nil {
+			certificatesReady = o.Certificates.Ready() == nil
+		}
 		assignmentsAvailable := false
 		if o.Coursework.Available() {
 			repository, ok := o.Coursework.Repository.(coursework.AssignmentRepository)
@@ -125,7 +130,7 @@ func New(o Options) http.Handler {
 			"coursework":       productReady && o.Coursework.Available(),
 			"assignments":      productReady && assignmentsAvailable,
 			"attachments":      productReady && o.Attachments.Available(),
-			"certificates":     productReady && o.Certificates != nil && !nilLiveDependency(o.Certificates.Repository)})
+			"certificates":     certificatesReady})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
@@ -240,13 +245,12 @@ func New(o Options) http.Handler {
 			failure(w, r, 503, "unavailable", "Callback requests are unavailable.", nil)
 			return
 		}
-		// Forwarded headers are untrusted until a deployment-specific proxy boundary exists.
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil || net.ParseIP(ip) == nil {
+		ip, err := callbackClientIP(r, o.CallbackTrustedProxies)
+		if err != nil {
 			failure(w, r, 503, "unavailable", "Request origin cannot be established.", nil)
 			return
 		}
-		receipt, err := o.Leads.Create(r.Context(), in, net.ParseIP(ip).String())
+		receipt, err := o.Leads.Create(r.Context(), in, ip)
 		switch {
 		case errors.Is(err, leads.ErrRateLimited):
 			w.Header().Set("Retry-After", "3600")
@@ -409,7 +413,7 @@ func cors(origins []string) func(http.Handler) http.Handler {
 					return
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key, Authorization")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-CSRF-Token, Idempotency-Key, X-Command-Generation, Authorization")
 				w.WriteHeader(204)
 				return
 			}

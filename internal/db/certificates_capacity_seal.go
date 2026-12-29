@@ -32,7 +32,7 @@ func (s *CertificateStore) prepareCertificateEnrollmentCut(ctx context.Context, 
 	if s == nil || s.pool == nil || s.accounts == nil || s.payments == nil || s.payments.pool != s.pool || s.payments.accounts != s.accounts || s.payments.journal == nil {
 		return nil, certificates.ErrUnavailable
 	}
-	if change.Validate() != nil || change.Kind != "finalize" || !certificateCapacityUUID(actor) {
+	if change.Validate() != nil || !certificateCapacityUUID(actor) {
 		return nil, certificates.ErrValidation
 	}
 	history, err := s.payments.verifiedHistory(ctx)

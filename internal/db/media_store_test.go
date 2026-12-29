@@ -87,7 +87,7 @@ func newMediaTestFixture(t *testing.T) mediaTestFixture {
 
 func TestDisposableMediaSchema(t *testing.T) {
 	f := newLiveTestFixture(t)
-	tables := []string{"media_recordings", "media_recording_parts", "media_sources", "media_source_progress", "media_readback_checkpoints", "media_assets", "media_work_requests", "media_work_claims", "media_work_results", "media_retention_batches", "media_retention_anchors"}
+	tables := []string{"media_recordings", "media_recording_parts", "media_sources", "media_source_progress", "media_readback_checkpoints", "media_assets", "media_work_requests", "media_work_claims", "media_work_results", "media_retention_batches", "media_retention_anchors", "media_publications"}
 	for _, table := range tables {
 		var enabled, forced, canDelete, anonymousRead bool
 		err := f.owner.QueryRow(f.ctx, "SELECT c.relrowsecurity,c.relforcerowsecurity,has_table_privilege('lawyerbano_runtime',c.oid,'DELETE'),EXISTS(SELECT 1 FROM aclexplode(coalesce(c.relacl,acldefault('r',c.relowner))) a WHERE a.grantee=0 AND a.privilege_type='SELECT') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relname=$1", table).Scan(&enabled, &forced, &canDelete, &anonymousRead)
@@ -100,7 +100,7 @@ func TestDisposableMediaSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	for _, path := range []string{"migrations/000025_media.down.sql", "migrations/000025_media.up.sql"} {
+	for _, path := range []string{"migrations/000051_media_publications.down.sql", "migrations/000025_media.down.sql", "migrations/000025_media.up.sql", "migrations/000051_media_publications.up.sql"} {
 		body, err := migrations.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -112,6 +112,9 @@ func TestDisposableMediaSchema(t *testing.T) {
 	var count int
 	if err = tx.QueryRow(f.ctx, "SELECT count(*) FROM app.media_work_requests").Scan(&count); err != nil || count != 0 {
 		t.Fatal("transactional schema recreation", count, err)
+	}
+	if err = tx.QueryRow(f.ctx, "SELECT count(*) FROM app.media_publications").Scan(&count); err != nil || count != 0 {
+		t.Fatal("transactional publication recreation", count, err)
 	}
 }
 

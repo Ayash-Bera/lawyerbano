@@ -217,7 +217,7 @@ func TestRecoveryFinanceProofSQL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		session, err := accounts.CreateSession(ctx, identity.LoginSession{Profile: identity.Profile{Key: key, Name: "Local proof", Email: uuid.NewString() + "@example.test", EmailVerified: true}, SecurityRevision: state.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("local-only"), CSRFToken: "local-only", AccessExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(time.Hour)}})
+		session, err := accounts.CreateSession(ctx, identity.LoginSession{AccessIssuedAt: now, Profile: identity.Profile{Key: key, Name: "Local proof", Email: uuid.NewString() + "@example.test", EmailVerified: true}, SecurityRevision: state.Revision, Session: identity.Session{ID: uuid.NewString(), Key: key, Generation: 1, AccessHash: sha256.Sum256([]byte(uuid.NewString())), RefreshCiphertext: []byte("local-only"), CSRFToken: "local-only", AccessExpiresAt: now.Add(time.Hour), AbsoluteExpiresAt: now.Add(time.Hour), IdleExpiresAt: now.Add(time.Hour)}})
 		if err != nil {
 			t.Fatal(err)
 		}

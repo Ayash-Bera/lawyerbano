@@ -40,6 +40,17 @@ func TestDisposableCertificateSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	countedDown, err := migrations.ReadFile("migrations/000050_certificate_counted.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	countedUp, err := migrations.ReadFile("migrations/000050_certificate_counted.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.owner.Exec(f.ctx, string(countedDown)); err != nil {
+		t.Fatal("050 down before 037", err)
+	}
 	up, err := migrations.ReadFile("migrations/000037_certificates.up.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +60,9 @@ func TestDisposableCertificateSchema(t *testing.T) {
 	}
 	if _, err = f.owner.Exec(f.ctx, string(up)); err != nil {
 		t.Fatal("037 up again", err)
+	}
+	if _, err = f.owner.Exec(f.ctx, string(countedUp)); err != nil {
+		t.Fatal("050 up after 037", err)
 	}
 }
 

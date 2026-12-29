@@ -46,7 +46,7 @@ func (o *AttachmentOptions) FilesHandler() http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Content-Security-Policy", "default-src 'none'; sandbox; frame-ancestors 'none'")
-		if !o.Available() || !o.Service.DownloadAvailable() {
+		if !o.DownloadAvailable() {
 			http.Error(w, "File service unavailable.", 503)
 			return
 		}

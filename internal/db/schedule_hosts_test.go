@@ -258,6 +258,7 @@ func TestDisposableScheduleHostResetRefresh(t *testing.T) {
 	f.session, err = f.store.accounts.CreateSession(f.ctx, identity.LoginSession{
 		Profile:          identity.Profile{Key: login.Key, Email: "local@example.test", EmailVerified: true, Name: "Local staff"},
 		SecurityRevision: security.Revision, Session: login,
+		AccessIssuedAt: scheduleNow(t, f),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -358,6 +359,9 @@ func TestDisposableScheduleHostHistoryAndPrivileges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(f.ctx)
+	if _, err = tx.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true WHERE singleton"); err != nil {
+		t.Fatal(err)
+	}
 	entries, err := migrations.ReadDir("migrations")
 	if err != nil {
 		t.Fatal(err)

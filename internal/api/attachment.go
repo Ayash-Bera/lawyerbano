@@ -9,15 +9,30 @@ import (
 )
 
 type AttachmentOptions struct {
-	Enabled bool
-	Service *attachments.Service
+	Enabled          bool
+	DownloadsEnabled bool
+	Service          *attachments.Service
 }
 
 func (o *AttachmentOptions) Available() bool { return o != nil && o.Enabled && o.Service.Available() }
+func (o *AttachmentOptions) DownloadAvailable() bool {
+	return o != nil && (o.Enabled || o.DownloadsEnabled) && o.Service.DownloadAvailable()
+}
 func (o *AttachmentOptions) Mount(router chi.Router, account *IdentityOptions, checks ...func(context.Context) error) {
 	if o == nil || o.Service == nil || !liveIdentityReady(account) {
 		return
 	}
+	router.With(livePrivate, purchaseBudget, account.authenticate, account.mutation).Post("/v1/files/{id}/download-grants", func(w http.ResponseWriter, r *http.Request) {
+		if !o.DownloadAvailable() {
+			attachmentError(w, r, attachments.ErrUnavailable)
+			return
+		}
+		if err := liveEffects(r.Context(), checks); err != nil {
+			attachmentError(w, r, err)
+			return
+		}
+		o.downloadGrant(w, r)
+	})
 	router.Group(func(r chi.Router) {
 		r.Use(livePrivate, purchaseBudget, account.authenticate, func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +49,6 @@ func (o *AttachmentOptions) Mount(router chi.Router, account *IdentityOptions, c
 		})
 		r.Get("/v1/uploads/{id}", o.upload)
 		r.With(liveRoles("admin", "instructor", "super_admin")).Get("/v1/materials/{id}/uploads", o.uploads)
-		r.With(account.mutation).Post("/v1/files/{id}/download-grants", o.downloadGrant)
 		r.Group(func(r chi.Router) {
 			r.Use(account.mutation, liveRoles("admin", "instructor", "super_admin"))
 			r.Post("/v1/materials/{id}/uploads", o.createUpload)

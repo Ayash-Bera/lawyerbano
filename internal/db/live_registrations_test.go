@@ -37,7 +37,14 @@ type registrationFixture struct {
 
 func newRegistrationFixture(t *testing.T) registrationFixture {
 	t.Helper()
-	f := newFinanceFixture(t)
+	f, start := newRegistrationFixtureBeforeWindow(t)
+	f.currentWindow(t, start)
+	return f
+}
+
+func newRegistrationFixtureBeforeWindow(t *testing.T) (registrationFixture, time.Time) {
+	t.Helper()
+	f := newFinanceBaseFixture(t)
 	sa, instructor := f.actor(t, "super_admin"), f.actor(t, "instructor")
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 		t.Fatal("fixture recovery epoch", err)
@@ -80,7 +87,6 @@ func newRegistrationFixture(t *testing.T) registrationFixture {
 	change(catalog.Change{Kind: "course_publication", CourseID: course, Published: true})
 	change(catalog.Change{Kind: "batch_publication", CourseID: course, BatchID: batch, Published: true})
 	f.request = checkout.QuoteRequest{BatchID: batch, PriceVersionID: price, PolicyVersionID: policy}
-	order := f.captured(t)
 	j := &testEvidence{records: map[string]string{}}
 	s := db.NewLiveStore(f.pool, f.accounts, f.store, j, db.LiveOptions{ProviderAccountID: "synthetic-provider-account"})
 	host := func(account, user string) string {
@@ -115,9 +121,13 @@ func newRegistrationFixture(t *testing.T) registrationFixture {
 	if err = s.RecordScheduleResult(f.ctx, class, scheduling.Result{Outcome: "scheduled", ObservedAt: observed, Meeting: live.MeetingSnapshot{ID: "98765432101", OwnerID: w.ProviderOwnerID, Topic: w.Proposal.Title, Correlation: w.CorrelationID, Status: "waiting", Timezone: "UTC", Type: 2, StartsAt: start, DurationMinutes: 60, ObservedAt: observed, Settings: live.MeetingSettings{UsePMI: &no, JoinBeforeHost: &no, ApprovalType: &approval, AutoRecording: &cloud, AlternativeHosts: []string{w.ProviderInstructorEmail}, RegistrantNotifications: &no, RegistrantConfirmation: &no, AlternativeHostNotifications: &no}}}); err != nil {
 		t.Fatal("fixture schedule result", err)
 	}
+	f.quotes, err = db.NewDefaultQuoteRepository(f.store, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := f.captured(t)
 	out := registrationFixture{financeFixture: f, store: s, journal: j, sa: sa, class: class, order: order}
-	out.currentWindow(t, start)
-	return out
+	return out, start
 }
 
 func (f registrationFixture) currentWindow(t *testing.T, start time.Time) {

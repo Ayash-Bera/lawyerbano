@@ -255,6 +255,13 @@ func TestDisposableExportRowsEmptyAndCancellation(t *testing.T) {
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=true"); err != nil {
 		t.Fatal(err)
 	}
+	requireExportRowsError(t, f, f.ctx, w, identity.ErrRecoveryUnavailable)
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.owner.Exec(f.ctx, "UPDATE app.financial_operations SET state='applied' WHERE id=$1", w.ID); err != nil {
+		t.Fatal(err)
+	}
 	requireExportRowsError(t, f, f.ctx, w, checkout.ErrRecovery)
 }
 
@@ -376,7 +383,7 @@ func TestDisposableExportRowsScopeExcludesOtherCourseAndBatch(t *testing.T) {
 	otherStudent := f.actor(t, "student")
 	other := f
 	other.session = otherStudent
-	q, err := other.store.CreateQuote(f.ctx, otherStudent, uuid.NewString(), f.request)
+	q, err := other.quotes.CreateQuote(f.ctx, otherStudent, uuid.NewString(), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -23,6 +25,19 @@ type CertificateOptions struct {
 	Downloader  certificates.Downloader
 	RateLimiter CertificateRateLimiter
 	FilesOrigin string
+	Ready       func() error
+}
+
+func (o *CertificateOptions) available(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o != nil && o.Ready != nil {
+			if err := o.Ready(); err != nil {
+				certificateError(w, r, err)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func certificateHeaders(w http.ResponseWriter) {
@@ -101,7 +116,20 @@ func MountCertificates(router chi.Router, account *IdentityOptions, o *Certifica
 		o = &CertificateOptions{}
 	}
 	router.Group(func(r chi.Router) {
-		r.Use(certificateBudget, productAuth(account, o.Repository))
+		r.Use(certificateBudget, o.available, productAuth(account, o.Repository))
+		r.With(staffOnly(true)).Get("/v1/certificate-command-heads/{channel}", func(w http.ResponseWriter, r *http.Request) {
+			commands, ok := o.Repository.(certificates.CommandRepository)
+			if !ok || nilLiveDependency(commands) {
+				certificateError(w, r, certificates.ErrUnavailable)
+				return
+			}
+			if r.URL.RawQuery != "" {
+				certificateError(w, r, certificates.ErrValidation)
+				return
+			}
+			v, err := commands.CommandHead(r.Context(), productSession(r), chi.URLParam(r, "channel"))
+			certificateResult(w, r, v, err)
+		})
 		r.Get("/v1/certificate-batches", func(w http.ResponseWriter, r *http.Request) {
 			q, e := certificateQuery(r)
 			if e != nil {
@@ -173,7 +201,7 @@ func MountCertificates(router chi.Router, account *IdentityOptions, o *Certifica
 			}
 		})
 	})
-	router.With(certificateBudget).Get("/v1/public/certificates/{public_id}", func(w http.ResponseWriter, r *http.Request) {
+	router.With(certificateBudget, o.available).Get("/v1/public/certificates/{public_id}", func(w http.ResponseWriter, r *http.Request) {
 		if nilLiveDependency(o.Repository) {
 			certificateError(w, r, certificates.ErrUnavailable)
 			return
@@ -196,6 +224,33 @@ func (o *CertificateOptions) change(kind string) http.HandlerFunc {
 			return
 		}
 		c := certificates.Change{Key: key, Kind: kind, BatchID: chi.URLParam(r, "batch_id"), FamilyID: chi.URLParam(r, "family_id")}
+		commands, counted := o.Repository.(certificates.CommandRepository)
+		var generation int64
+		var body []byte
+		if counted {
+			var err error
+			values := r.Header.Values("X-Command-Generation")
+			if len(values) != 1 {
+				certificateError(w, r, certificates.ErrValidation)
+				return
+			}
+			generation, err = strconv.ParseInt(values[0], 10, 64)
+			if err != nil || generation < 1 || generation > certificates.MaxCommandGeneration || strconv.FormatInt(generation, 10) != values[0] {
+				certificateError(w, r, certificates.ErrValidation)
+				return
+			}
+			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+			if err != nil {
+				var limit *http.MaxBytesError
+				if errors.As(err, &limit) {
+					failure(w, r, 413, "body_too_large", "Request exceeds 16 KiB.", nil)
+				} else {
+					certificateError(w, r, certificates.ErrValidation)
+				}
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		if kind == "finalize" {
 			var in struct {
 				ExpectedRevision uint64 `json:"expected_revision"`
@@ -227,7 +282,13 @@ func (o *CertificateOptions) change(kind string) http.HandlerFunc {
 			certificateError(w, r, err)
 			return
 		}
-		v, e := o.Repository.Change(r.Context(), productSession(r), c)
+		var v certificates.Receipt
+		var e error
+		if counted {
+			v, e = commands.ChangeCommand(r.Context(), productSession(r), certificates.CommandRequest{Change: c, Generation: generation, Body: string(body)})
+		} else {
+			v, e = o.Repository.Change(r.Context(), productSession(r), c)
+		}
 		certificateResult(w, r, v, e)
 	}
 }
@@ -236,7 +297,7 @@ var certificateFilename = regexp.MustCompile(`^certificate-LB-C-[A-F0-9]{32}\.pd
 
 func CertificateFilesHandler(o *CertificateOptions) http.Handler {
 	r := chi.NewRouter()
-	r.Use(certificateBudget)
+	r.Use(certificateBudget, o.available)
 	r.Get("/v1/certificate-files/{token}", func(w http.ResponseWriter, r *http.Request) {
 		if o == nil || nilLiveDependency(o.Downloader) {
 			certificateError(w, r, certificates.ErrUnavailable)

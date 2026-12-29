@@ -192,13 +192,18 @@ func TestDisposableProductQueueMigration(t *testing.T) {
 		}
 		original[signature] = body
 	}
-	for _, direction := range []string{"down", "up"} {
-		body, err := os.ReadFile("migrations/000032_product_queue." + direction + ".sql")
+	for _, migration := range []string{
+		"000047_certificate_queue_exclusion.down",
+		"000032_product_queue.down",
+		"000032_product_queue.up",
+		"000047_certificate_queue_exclusion.up",
+	} {
+		body, err := os.ReadFile("migrations/" + migration + ".sql")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err = tx.Exec(f.ctx, string(body)); err != nil {
-			t.Fatal(direction, err)
+			t.Fatal(migration, err)
 		}
 	}
 	for _, signature := range signatures {

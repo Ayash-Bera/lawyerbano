@@ -972,7 +972,7 @@ type liveWireFixture struct {
 
 func newLiveWireFixture(t *testing.T) liveWireFixture {
 	t.Helper()
-	f := newFinanceFixture(t)
+	f := newFinanceBaseFixture(t)
 	sa, instructor, substitute := f.actor(t, "super_admin"), f.actor(t, "instructor"), f.actor(t, "instructor")
 	if _, err := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); err != nil {
 		t.Fatal("fixture epoch unavailable")
@@ -1015,11 +1015,10 @@ func newLiveWireFixture(t *testing.T) liveWireFixture {
 	change(catalog.Change{Kind: "course_publication", CourseID: course, Published: true})
 	change(catalog.Change{Kind: "batch_publication", CourseID: course, BatchID: batch, Published: true})
 	f.request = checkout.QuoteRequest{BatchID: batch, PriceVersionID: price, PolicyVersionID: policy}
-	order := f.captured(t)
 	j := &testEvidence{records: map[string]string{}}
 	s := db.NewLiveStore(f.pool, f.accounts, f.store, j, db.LiveOptions{ProviderAccountID: "synthetic-provider-account"})
 	provider, control := newLiveWireZoom(t)
-	out := liveWireFixture{registrationFixture: registrationFixture{financeFixture: f, store: s, journal: j, sa: sa, order: order}, repo: db.NewLiveRepository(s), instructor: instructor, substitute: substitute, provider: provider, control: control}
+	out := liveWireFixture{registrationFixture: registrationFixture{financeFixture: f, store: s, journal: j, sa: sa}, repo: db.NewLiveRepository(s), instructor: instructor, substitute: substitute, provider: provider, control: control}
 	for i, actor := range []identity.Session{sa, instructor, substitute} {
 		user := []string{"wire-owner", "wire-instructor", "wire-substitute"}[i]
 		control.users[user] = user + "@example.test"
@@ -1046,6 +1045,12 @@ func newLiveWireFixture(t *testing.T) liveWireFixture {
 	if err := scheduling.NewService(s, provider, liveWireNow).Process(f.ctx, class); err != nil {
 		t.Fatal("fixture schedule service", err)
 	}
+	quotes, err := db.NewDefaultQuoteRepository(f.store, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out.quotes = quotes
+	out.order = out.captured(t)
 	out.class = class
 	out.currentWindow(t, start)
 	current, err := s.StaffClass(f.ctx, sa, class)

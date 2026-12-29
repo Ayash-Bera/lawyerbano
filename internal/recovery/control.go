@@ -43,7 +43,7 @@ type ControlEvent struct {
 }
 
 func (e ControlEvent) validate() error {
-	if e.Version != 1 || e.Binding.Validate() != nil || e.Generation < 1 || e.Generation > MaxControlEvents || !validID(e.OperationID) || !journalName.MatchString(e.Target) || !journalName.MatchString(e.Reason) || !journalName.MatchString(e.Operator) || !journalName.MatchString(e.KeyID) || e.StartedAt.IsZero() || e.Deadline.Sub(e.StartedAt) != OperationBudget {
+	if (e.Version != 1 && e.Version != 2) || e.Binding.Validate() != nil || e.Generation < 1 || e.Generation > MaxControlEvents || !validID(e.OperationID) || !journalName.MatchString(e.Target) || !journalName.MatchString(e.Reason) || !journalName.MatchString(e.Operator) || !journalName.MatchString(e.KeyID) || e.StartedAt.IsZero() || e.Deadline.Sub(e.StartedAt) != OperationBudget {
 		return ErrHeld
 	}
 	if (e.Generation == 1 && e.Previous != "") || (e.Generation > 1 && !validDigest(e.Previous)) {
@@ -55,7 +55,11 @@ func (e ControlEvent) validate() error {
 	if (e.CheckpointID == "") != (e.CheckpointDigest == "") || (e.CheckpointID != "" && (!validID(e.CheckpointID) || !validDigest(e.CheckpointDigest))) || (e.Mode == CheckpointActive && e.CheckpointID == "") {
 		return ErrHeld
 	}
-	if len(e.Scopes) != 3 || e.Scopes[0] != Security || e.Scopes[1] != Finance || e.Scopes[2] != Live {
+	want := []Domain{Security, Finance, Live}
+	if e.Version == 2 {
+		want = append(want, Certificate)
+	}
+	if !slices.Equal(e.Scopes, want) {
 		return ErrHeld
 	}
 	return nil
@@ -203,6 +207,30 @@ type ControlOperator struct {
 	writer          ControlWriter
 	keyID, operator string
 	key             ed25519.PrivateKey
+}
+
+// Retained authenticates a historical hold through the current retained control chain.
+func (v *ControlVerifier) Retained(ctx context.Context, head Head) (ControlEvent, error) {
+	if v == nil || head.Generation < 1 || head.Generation > MaxControlEvents || !validDigest(head.Digest) {
+		return ControlEvent{}, ErrHeld
+	}
+	current, err := v.Current(ctx)
+	if err != nil || current.Head.Generation < head.Generation {
+		return ControlEvent{}, ErrHeld
+	}
+	b, _, err := v.reader.Get(ctx, controlEventKey(head.Generation), MaxControlBytes)
+	if err != nil || DigestBytes(b) != head.Digest {
+		return ControlEvent{}, ErrHeld
+	}
+	signed, err := v.verify(b)
+	if err != nil || signed.Event.Generation != head.Generation {
+		return ControlEvent{}, ErrHeld
+	}
+	again, err := v.Current(ctx)
+	if err != nil || again.Head != current.Head {
+		return ControlEvent{}, ErrHeld
+	}
+	return signed.Event, nil
 }
 
 func NewControlOperator(v *ControlVerifier, w ControlWriter, keyID string, key ed25519.PrivateKey, operator string) (*ControlOperator, error) {

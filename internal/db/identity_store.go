@@ -201,11 +201,11 @@ func (s *IdentityStore) criticalWithAuthority(ctx context.Context, id, kind, act
 		if err != nil {
 			return o, err
 		}
-		if !bytes.Equal(o.Hash, digest[:]) || o.Kind != kind || o.ActorID != actor || o.TargetID != target || !bytes.Equal(o.Intent, intent) {
-			return o, ErrOperation
-		}
 		if o.Epoch != epoch {
 			return o, identity.ErrRecoveryUnavailable
+		}
+		if !bytes.Equal(o.Hash, digest[:]) || o.Kind != kind || o.ActorID != actor || o.TargetID != target || !bytes.Equal(o.Intent, intent) {
+			return o, ErrOperation
 		}
 		return o, nil
 	})

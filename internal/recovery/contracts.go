@@ -42,12 +42,13 @@ var ErrObjectMissing = errors.New("recovery object missing")
 type Domain string
 
 const (
-	Security Domain = "security"
-	Finance  Domain = "finance"
-	Live     Domain = "live"
+	Security    Domain = "security"
+	Finance     Domain = "finance"
+	Live        Domain = "live"
+	Certificate Domain = "certificate"
 )
 
-func (d Domain) Valid() bool { return d == Security || d == Finance || d == Live }
+func (d Domain) Valid() bool { return d == Security || d == Finance || d == Live || d == Certificate }
 
 type Binding struct {
 	Environment string `json:"environment"`
