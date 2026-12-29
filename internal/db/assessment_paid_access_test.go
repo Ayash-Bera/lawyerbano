@@ -21,9 +21,6 @@ func TestAssessmentLegacyPaidOrderAndIssuedCertificate(t *testing.T) {
 		t.Fatal("legacy history", e)
 	}
 	o, v := f.capture(t, o)
-	if _, e = f.api.Issue(f.ctx, f.session, f.offers[0].ID, uuid.NewString()); !errors.Is(e, assessments.ErrConflict) {
-		t.Fatal("legacy pass upgraded", e)
-	}
 	c, e := db.IssueLegacyAssessmentForTest(f.ctx, f.api, f.session, id, o.ID)
 	if e != nil || c.Status != "valid" {
 		t.Fatal("legacy issued proof", c, e)

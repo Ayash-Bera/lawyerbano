@@ -142,39 +142,11 @@ func (s *AssessmentStore) Start(ctx context.Context, session identity.Session, k
 		return out, assessments.ErrValidation
 	}
 	_, err = s.change(ctx, session, key, "assessment_start", "", in, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
-		o, e := s.offerAt(ctx, tx, in.OfferID, false)
+		o, order, e := s.paidOfferAt(ctx, tx, session.Account.ID, in.OfferID)
 		if e != nil {
 			return nil, e
 		}
-		if o.Nonproduction && s.production {
-			return nil, assessments.ErrNotFound
-		}
-		rows, e := tx.Query(ctx, `SELECT o.id::text FROM app.assessment_orders o JOIN app.assessment_order_items i ON i.order_id=o.id WHERE o.account_id=$1 AND i.offer_id=$2 ORDER BY o.created_at,o.id`, session.Account.ID, in.OfferID)
-		if e != nil {
-			return nil, e
-		}
-		ids, e := pgx.CollectRows(rows, pgx.RowTo[string])
-		if e != nil {
-			return nil, e
-		}
-		order := ""
-		for _, id := range ids {
-			v, e := s.orderAt(ctx, tx, id)
-			if e != nil {
-				return nil, e
-			}
-			if v.View.Status == "paid" {
-				order = id
-				break
-			}
-		}
-		if order == "" {
-			return nil, assessments.ErrAccess
-		}
-		var count int
-		var latest *time.Time
-		var active bool
-		e = tx.QueryRow(ctx, `SELECT count(*),max(started_at),coalesce(bool_or(status='in_progress' AND deadline_at>clock_timestamp()),false) FROM app.assessment_attempts a JOIN app.assessment_offers o ON o.id=a.offer_id WHERE a.account_id=$1 AND a.access_order_id IS NOT NULL AND o.subject_id=$2`, session.Account.ID, o.SubjectID).Scan(&count, &latest, &active)
+		usage, e := s.attemptUsageAt(ctx, tx, session.Account.ID, o.SubjectID)
 		if e != nil {
 			return nil, e
 		}
@@ -182,7 +154,7 @@ func (s *AssessmentStore) Start(ctx context.Context, session identity.Session, k
 		if e = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&now); e != nil {
 			return nil, e
 		}
-		if count >= o.MaxAttempts || active || (latest != nil && now.Before(latest.Add(time.Duration(o.RetakeDelaySeconds)*time.Second))) {
+		if usage.Count >= o.MaxAttempts || usage.Active || (!usage.Latest.IsZero() && now.Before(usage.Latest.Add(time.Duration(o.RetakeDelaySeconds)*time.Second))) {
 			return nil, assessments.ErrLimit
 		}
 		a := assessmentStarted{ID: key, AccountID: session.Account.ID, OrderID: order, OfferID: in.OfferID, Name: in.Name, Profile: in.Profile, Request: hashBytes(assessmentJSON(in)), StartedAt: now, DeadlineAt: now.Add(time.Duration(o.DurationSeconds) * time.Second)}
@@ -194,6 +166,46 @@ func (s *AssessmentStore) Start(ctx context.Context, session identity.Session, k
 	}
 	return s.Attempt(ctx, session, key)
 }
+
+type assessmentAttemptUsage struct {
+	Count  int
+	Latest time.Time
+	Active bool
+}
+
+func (s *AssessmentStore) attemptUsageAt(ctx context.Context, tx pgx.Tx, account, subject string) (out assessmentAttemptUsage, err error) {
+	rows, err := tx.Query(ctx, `SELECT id::text FROM app.assessment_attempts WHERE account_id=$1 ORDER BY started_at,id`, account)
+	if err != nil {
+		return out, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return out, err
+	}
+	for _, id := range ids {
+		a, e := s.attemptAt(ctx, tx, id)
+		if e != nil {
+			return out, e
+		}
+		if a.Owner != account {
+			return out, checkout.ErrRecovery
+		}
+		o, e := s.offerAt(ctx, tx, a.View.OfferID, false)
+		if e != nil {
+			return out, e
+		}
+		if o.SubjectID != subject {
+			continue
+		}
+		out.Count++
+		if a.View.StartedAt.After(out.Latest) {
+			out.Latest = a.View.StartedAt
+		}
+		out.Active = out.Active || (a.View.Status == "in_progress" && a.View.ServerNow.Before(a.View.DeadlineAt))
+	}
+	return out, nil
+}
+
 func assessmentCompletionKey(id string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("lawyerbano/assessment/complete/"+id)).String()
 }

@@ -84,6 +84,7 @@ func TestAssessmentGuestCannotReachPrivateRoutes(t *testing.T) {
 		{"POST", "/v1/assessment-attempts"}, {"GET", "/v1/assessment-attempts/" + uuid.NewString()},
 		{"PUT", "/v1/assessment-attempts/" + uuid.NewString() + "/answers"}, {"POST", "/v1/assessment-attempts/" + uuid.NewString() + "/submit"},
 		{"GET", "/v1/me/assessment-orders"}, {"GET", "/v1/me/assessment-entitlements"},
+		{"GET", "/v1/me/assessment-offers/" + uuid.NewString()},
 		{"GET", "/v1/assessment-certificates/" + uuid.NewString() + "/download"},
 	} {
 		w := httptest.NewRecorder()

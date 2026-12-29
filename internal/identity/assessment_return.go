@@ -1,8 +1,9 @@
 package identity
 
 import (
-	"github.com/google/uuid"
 	"strings"
+
+	"github.com/google/uuid"
 )
 
 func assessmentReturnPath(value string) bool {
@@ -10,11 +11,13 @@ func assessmentReturnPath(value string) bool {
 		return true
 	}
 	id := ""
-	if strings.HasPrefix(value, "/assessments/checkout/") {
+	switch {
+	case strings.HasPrefix(value, "/assessments/checkout/"):
 		id = strings.TrimPrefix(value, "/assessments/checkout/")
-	}
-	if strings.HasPrefix(value, "/assessments/attempts/") && strings.HasSuffix(value, "/result") {
+	case strings.HasPrefix(value, "/assessments/attempts/"):
 		id = strings.TrimSuffix(strings.TrimPrefix(value, "/assessments/attempts/"), "/result")
+	case strings.HasPrefix(value, "/assessments/"):
+		id = strings.TrimPrefix(value, "/assessments/")
 	}
 	parsed, err := uuid.Parse(id)
 	return err == nil && parsed != uuid.Nil && parsed.String() == id

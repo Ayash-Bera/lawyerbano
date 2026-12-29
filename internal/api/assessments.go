@@ -152,6 +152,10 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(productAuth(account, o.Repository))
+			r.Get("/v1/me/assessment-offers/{id}", func(w http.ResponseWriter, r *http.Request) {
+				v, e := o.Repository.PurchasedOffer(r.Context(), productSession(r), chi.URLParam(r, "id"))
+				assessmentResult(w, r, "offer", v, e)
+			})
 			r.Get("/v1/assessment-attempts/{id}", func(w http.ResponseWriter, r *http.Request) {
 				v, e := o.Repository.Attempt(r.Context(), productSession(r), chi.URLParam(r, "id"))
 				assessmentResult(w, r, "attempt", v, e)

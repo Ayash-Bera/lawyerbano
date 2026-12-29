@@ -177,6 +177,17 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 			return nil, assessments.ErrValidation
 		}
 		for _, i := range c.Items {
+			offer, e := s.offerAt(ctx, tx, i.OfferID, true)
+			if e != nil {
+				return nil, e
+			}
+			usage, e := s.attemptUsageAt(ctx, tx, session.Account.ID, offer.SubjectID)
+			if e != nil {
+				return nil, e
+			}
+			if usage.Count >= offer.MaxAttempts {
+				return nil, assessments.ErrLimit
+			}
 			var exists bool
 			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.assessment_order_items i JOIN app.assessment_orders o ON o.id=i.order_id WHERE o.account_id=$1 AND i.offer_id=$2)`, session.Account.ID, i.OfferID).Scan(&exists); e != nil {
 				return nil, e

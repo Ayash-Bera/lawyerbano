@@ -187,6 +187,15 @@ func TestAssessmentPaidPreviewRoutes(t *testing.T) {
 	if w = request("POST", "/__test/payment/capture/"+order.Data.Order.ID, ""); w.Code != 200 {
 		t.Fatal("fixture observation", w.Code, w.Body.String())
 	}
+	if e := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: f.offers[0].ID, Published: false, ApprovalRef: "preview withdrawal proof"}); e != nil {
+		t.Fatal(e)
+	}
+	if w = request("GET", "/v1/assessment-offers/"+f.offers[0].ID, ""); w.Code != 404 {
+		t.Fatal("withdrawn public route", w.Code)
+	}
+	if w = request("GET", "/v1/me/assessment-offers/"+f.offers[0].ID, ""); w.Code != 200 || strings.Contains(w.Body.String(), "correct_option_id") || strings.Contains(w.Body.String(), "questions") {
+		t.Fatal("purchased metadata route", w.Code, w.Body.String())
+	}
 	w = request("POST", "/v1/assessment-attempts", start)
 	var attempt struct {
 		Data struct {

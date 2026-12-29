@@ -14,6 +14,14 @@ import (
 
 // These test-only writers preserve the original v1 receipt shapes and journal protocol.
 func SeedLegacyAssessmentForTest(ctx context.Context, s *AssessmentStore, session identity.Session, offer, choice string) (string, assessments.Order, error) {
+	id, err := SeedLegacyBoundAssessmentForTest(ctx, s, session, offer)
+	if err != nil {
+		return id, assessments.Order{}, err
+	}
+	return seedLegacyAssessmentOrder(ctx, s, session, id, choice)
+}
+
+func SeedLegacyBoundAssessmentForTest(ctx context.Context, s *AssessmentStore, session identity.Session, offer string) (string, error) {
 	id, bind := uuid.NewString(), uuid.NewString()
 	_, err := s.change(ctx, session, bind, "assessment_bind", "", struct {
 		ID      string
@@ -43,11 +51,12 @@ func SeedLegacyAssessmentForTest(ctx context.Context, s *AssessmentStore, sessio
 		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_attempts(id,browser_hash,offer_id,request_hash,name,answers,revision,status,started_at,deadline_at,result,account_id,bind_operation_id) VALUES($1,$2,$3,$2,'Legacy paid learner',$4,3,'submitted',$5,$6,$7,$8,$9)`, id, hashBytes([]byte("legacy-browser-fixture")), offer, assessmentText(answers), now, deadline, assessmentText(result), session.Account.ID, bind)
 		return assessmentBinding{AttemptID: id, AccountID: session.Account.ID, OfferID: offer, Name: "Legacy paid learner", Result: result, Answers: answers, StartedAt: now, DeadlineAt: deadline}, e
 	})
-	if err != nil {
-		return id, assessments.Order{}, err
-	}
+	return id, err
+}
+
+func seedLegacyAssessmentOrder(ctx context.Context, s *AssessmentStore, session identity.Session, id, choice string) (string, assessments.Order, error) {
 	key := uuid.NewString()
-	_, err = s.change(ctx, session, key, "assessment_order", key, struct {
+	_, err := s.change(ctx, session, key, "assessment_order", key, struct {
 		ChoiceID    string `json:"choice_id"`
 		AttemptID   string `json:"attempt_id"`
 		AcceptTerms bool   `json:"accept_terms"`

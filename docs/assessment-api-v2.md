@@ -10,7 +10,7 @@ This contract supersedes the guest/post-assessment checkout flow in [v1](assessm
 4. Enter a certificate name and optional profile, then start an account-owned attempt for a paid item. Save full answer snapshots with the returned revision. Refresh retains the deadline; expiry scores only saved answers.
 5. Pass each item's own assessment, then request its certificate without another charge. History, downloads and public verification recheck payment, refund, revocation and recovery state.
 
-All attempt routes require the current verified student account and a confirmed paid entitlement for that immutable offer version. All mutations require an allowed Origin, JSON content type and the existing session `X-CSRF-Token`. Use `credentials: include`. Guest assessment cookies grant no access. New attempts have `bound:true` from creation. Each has a journal-backed account, order item, offer version, name and deadline. Limits and cooldowns count paid attempts across versions of a subject for the account.
+All attempt routes require the current verified student account and a confirmed paid entitlement for that immutable offer version. All mutations require an allowed Origin, JSON content type and the existing session `X-CSRF-Token`. Use `credentials: include`. Guest assessment cookies grant no access. New attempts have `bound:true` from creation. Each has a journal-backed account, order item, offer version, name and deadline. Limits and cooldowns count verified account-bound attempts, including legacy bound attempts, across versions of a subject. New checkout rejects an item whose subject allowance is exhausted before creating an order or calling the provider. Existing order recovery remains available.
 
 Withdrawal prevents new checkout without stranding existing paid access to the purchased version. The server rechecks paid access for start, refresh, answer save, submit and result reads. Held, refunded and revoked purchases deny questions/results immediately. Public verification and private certificate history still expose current certificate status; downloads require `valid`.
 
@@ -22,6 +22,7 @@ All unchanged routes and offer/question/certificate shapes are documented in v1.
 | --- | --- | --- |
 | POST `/v1/assessment-orders` | account, Idempotency-Key UUID; `{choice_id,accept_terms:true}` | `{order: Order}` |
 | GET `/v1/me/assessment-orders` | account | `{orders: Order[]}`, latest 100 |
+| GET `/v1/me/assessment-offers/{id}` | account, active paid item | `{offer: Offer}`, exact purchased version even after withdrawal |
 | POST `/v1/assessment-attempts` | account, Idempotency-Key UUID; `{offer_id,name,profile?:string}` | `{attempt: Attempt}` |
 | GET `/v1/assessment-attempts/{id}` | account | `{attempt: Attempt}` |
 | PUT `/v1/assessment-attempts/{id}/answers` | account; `{revision,answers:[{question_id,option_id}]}` | `{attempt: Attempt}` |
@@ -29,6 +30,10 @@ All unchanged routes and offer/question/certificate shapes are documented in v1.
 | POST `/v1/assessment-attempts/{id}/bind` | account, Idempotency-Key UUID; `{}` | compatibility read of already owned paid attempt |
 
 Checkout rejects the removed `attempt_id` and all client-supplied prices, results, status, account IDs and item lists. The first order ID equals its create request key. Repeating the same account and choice with any key returns the original order, so a new request key may receive a different response ID. Repeating a key with changed input is a conflict. A different choice overlapping any previously ordered offer version returns `purchase_exists`. Expired, held and revoked orders also block replacement purchases. Recovery never creates another order or second charge.
+
+Use the private offer route for an owned item's start page. It returns metadata only, never questions or keys. Unpaid, pending, held, refunded, revoked and other-account access return 403 `assessment_access_denied`. Anonymous requests return 401. The public offer/choice routes retain their publication filters, and withdrawn versions cannot be newly purchased.
+
+Identity return paths include exact `/assessments/{canonicalUUID}` and `/assessments/attempts/{canonicalUUID}`, alongside existing result, checkout and certificates paths. Queries, fragments, extra nesting, noncanonical/nil UUIDs and external URLs are rejected, including through profile continuation.
 
 Create, verify and reconcile may return 202 with the current order when provider work remains unresolved. Retain the original order and any opened-checkout lock; require a completed verify/reconcile response before treating verification as complete. Apply held or revoked access immediately.
 
@@ -48,7 +53,9 @@ The server download is an HTML attachment with a landscape print layout, learner
 
 Forward migration 053 preserves migration 052 history. It adds paid-order and creation-operation references to attempts, protects immutable identity/deadline/access fields and finalized results, and permits an order without a prerequisite attempt. No questions, prices or offers are published by the migration.
 
-Legacy paid orders fund new account-owned attempts without another charge. Legacy pending orders retain their original provider recovery path and grant access only after confirmation. Old guest or post-result-bound attempts cannot be read, rebound, submitted or used for new issuance through this contract. Start a new paid attempt; legacy attempts do not consume its allowance. Previously issued certificates continue validating their original binding/issuance receipts and current order status.
+Legacy paid orders fund new account-owned attempts without another charge, within the remaining original subject allowance. Legacy pending orders retain their original provider recovery path and grant access only after confirmation. Old guest or post-result-bound attempts cannot be read, rebound or submitted through this contract. A verified legacy bound pass remains eligible for issuance only against a verified legacy paid order covering the same account and item. New orders require their own paid-access attempt. This preserves prior certificate rights without granting new attempts. A new paid attempt consumes the same allowance as verified legacy bound attempts; migration never resets usage or changes purchased terms. Unbound guest attempts have no verified account owner and cannot be attributed to an account. Previously issued certificates continue validating their original binding/issuance receipts and current order status.
+
+Private bank preparation and the existing authorized staff import sequence are described in [assessment content ingestion](assessment-content-ingestion.md).
 
 The down migration refuses once paid-access order/attempt history exists, including rejected `assessment_start` operations. Recovery then requires a forward change. Even an empty-schema rollback must be coordinated with the binary: the old binary exposes the historical guest flow. Do not run old and new API binaries together during this contract change.
 

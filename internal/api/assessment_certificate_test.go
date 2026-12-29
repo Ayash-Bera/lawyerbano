@@ -32,7 +32,7 @@ func TestAssessmentCertificateDownload(t *testing.T) {
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, r)
 			if status != "valid" {
-				if w.Code != 409 || strings.Contains(w.Body.String(), "Training certificate") {
+				if w.Code != 409 || strings.Contains(w.Body.String(), "Certificate of Assessment") {
 					t.Fatal("ineligible download", w.Code, w.Body.String())
 				}
 				return
@@ -41,7 +41,7 @@ func TestAssessmentCertificateDownload(t *testing.T) {
 				t.Fatal("download headers", w.Code, w.Header())
 			}
 			body := w.Body.String()
-			for _, want := range []string{"@media print", "A4 landscape", "Doctem Infra LLP", "30 December 2026", "http://localhost:3000/assessments/verify/" + c.ID, "&lt;script&gt;", "Original practice &amp; assessment", "not a degree"} {
+			for _, want := range []string{"@media print", "A4 landscape", "Doctem Infra LLP", "30 December 2026", ">http://localhost:3000/assessments/verify/" + c.ID + "</a>", "&lt;script&gt;", "Original practice &amp; assessment", "not a degree", "Certificate of Assessment", "Awarded to", "LEGAL LEARNING"} {
 				if !strings.Contains(body, want) {
 					t.Fatal("missing certificate content", want)
 				}

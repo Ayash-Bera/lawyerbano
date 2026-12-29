@@ -164,6 +164,7 @@ type Catalogue interface {
 type Repository interface {
 	Catalogue
 	Offer(context.Context, string) (Offer, error)
+	PurchasedOffer(context.Context, identity.Session, string) (Offer, error)
 	Choices(context.Context, string) ([]Choice, error)
 	Draft(context.Context, identity.Session, string, Draft) error
 	Publish(context.Context, identity.Session, string, Publication) error

@@ -124,6 +124,9 @@ func TestAssessmentLateCaptureAndResultTamper(t *testing.T) {
 	if _, e = f.api.Start(f.ctx, f.session, uuid.NewString(), assessments.Start{OfferID: f.offers[0].ID, Name: "Held learner"}); !errors.Is(e, assessments.ErrAccess) {
 		t.Fatal("held payment released questions", e)
 	}
+	if _, e = f.api.PurchasedOffer(f.ctx, f.session, f.offers[0].ID); !errors.Is(e, assessments.ErrAccess) {
+		t.Fatal("held payment released metadata", e)
+	}
 
 }
 
