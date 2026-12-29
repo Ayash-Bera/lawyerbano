@@ -18,7 +18,7 @@ func SeedLegacyAssessmentForTest(ctx context.Context, s *AssessmentStore, sessio
 	if err != nil {
 		return id, assessments.Order{}, err
 	}
-	return seedLegacyAssessmentOrder(ctx, s, session, id, choice)
+	return SeedLegacyAssessmentOrderForTest(ctx, s, session, id, choice)
 }
 
 func SeedLegacyBoundAssessmentForTest(ctx context.Context, s *AssessmentStore, session identity.Session, offer string) (string, error) {
@@ -54,7 +54,7 @@ func SeedLegacyBoundAssessmentForTest(ctx context.Context, s *AssessmentStore, s
 	return id, err
 }
 
-func seedLegacyAssessmentOrder(ctx context.Context, s *AssessmentStore, session identity.Session, id, choice string) (string, assessments.Order, error) {
+func SeedLegacyAssessmentOrderForTest(ctx context.Context, s *AssessmentStore, session identity.Session, id, choice string) (string, assessments.Order, error) {
 	key := uuid.NewString()
 	_, err := s.change(ctx, session, key, "assessment_order", key, struct {
 		ChoiceID    string `json:"choice_id"`
