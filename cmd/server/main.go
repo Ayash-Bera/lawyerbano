@@ -58,7 +58,7 @@ func run() error {
 	var accounts *api.IdentityOptions
 	var passwordEvents http.Handler
 	var paymentAPI *api.PaymentOptions
-	var assessmentAPI *api.AssessmentOptions
+	assessmentAPI := &api.AssessmentOptions{Catalogue: db.NewAssessmentCatalogue(pool, nil), RateLimiter: store, Secure: cfg.Environment == "production"}
 	var financeAPI *api.FinanceOptions
 	var reportAPI *api.FinanceReportOptions
 	var assetAPI *api.FinanceAssetOptions
@@ -114,7 +114,10 @@ func run() error {
 			financial = db.NewPaymentStore(pool, repository, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
 			purchaseService := checkout.NewService(financial, paymentProvider)
 			assessmentStore := db.NewAssessmentStore(financial, cfg.Environment == "production")
-			assessmentAPI = &api.AssessmentOptions{Repository: assessmentStore, RateLimiter: store, Service: assessments.NewService(assessmentStore, paymentProvider), Secure: cfg.Environment == "production", PaymentsEnabled: cfg.Payments.Enabled}
+			assessmentAPI.Catalogue = db.NewAssessmentCatalogue(pool, assessmentStore)
+			assessmentAPI.Repository = assessmentStore
+			assessmentAPI.Service = assessments.NewService(assessmentStore, paymentProvider)
+			assessmentAPI.PaymentsEnabled = cfg.Payments.Enabled
 			paymentAPI = &api.PaymentOptions{Enabled: cfg.Payments.Enabled, Repository: financial, Provider: paymentProvider, Service: purchaseService}
 			paymentAPI.SetReady(financial.CheckHistory(ctx) == nil)
 			financeAPI = &api.FinanceOptions{Enabled: cfg.Finance.Refunds, Repository: financial, Service: finance.NewRefundService(financial, paymentProvider, purchaseService)}

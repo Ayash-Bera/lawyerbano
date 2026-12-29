@@ -37,7 +37,7 @@ Guest requests use a random `lb_assessment` HttpOnly cookie, `SameSite=None; Sec
 | POST `/v1/staff/assessment-publications` | super admin, Idempotency-Key UUID; `{kind:"offer"|"choice",id,published,approval_ref}` | `{saved:true}` |
 | POST `/v1/staff/assessment-orders/{id}/revoke` | super admin, Idempotency-Key UUID; `{reason}` | `{saved:true}` |
 
-Public offer listing returns an empty array when no versions are approved. An unavailable dependency returns 503, never fixture success. Draft configuration is persisted separately from publication; changing published content requires a new version. Preview fixtures must be explicitly marked `nonproduction:true` and cannot publish in production.
+Public offer listing can return an empty array before identity/payment configuration, including while recovery is held, only after the restricted runtime database role proves all assessment tables and the retained financial-operation log are empty and their read policies expose every row. Database errors, missing grants or changed visibility return 503. Any retained state requires the existing independent journal and recovery checks before listing approved versions. This exception applies only to GET `/v1/assessment-offers`; other assessment routes keep their existing dependencies and gates. Draft configuration is persisted separately from publication; changing published content requires a new version. Preview fixtures must be explicitly marked `nonproduction:true` and cannot publish in production.
 
 ## Shapes
 

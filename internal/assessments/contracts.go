@@ -155,8 +155,11 @@ type Certificate struct {
 type Revocation struct {
 	Reason string `json:"reason"`
 }
-type Repository interface {
+type Catalogue interface {
 	Offers(context.Context) ([]Offer, error)
+}
+type Repository interface {
+	Catalogue
 	Offer(context.Context, string) (Offer, error)
 	Choices(context.Context, string) ([]Choice, error)
 	Draft(context.Context, identity.Session, string, Draft) error

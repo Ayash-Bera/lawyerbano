@@ -4,10 +4,11 @@ cd $root; or exit 1
 argparse 'pg17' 'run=' -- $argv; or exit 1
 set -l package ./internal/db
 if test (count $argv) -gt 0
- if test (count $argv) != 1; or test "$argv[1]" != api
-  echo 'usage: test-db.fish [--pg17] [--run TEST_PATTERN] [api]' >&2; exit 1
+ if test (count $argv) != 1; or not contains -- $argv[1] api server
+  echo 'usage: test-db.fish [--pg17] [--run TEST_PATTERN] [api|server]' >&2; exit 1
  end
  set package ./internal/api
+ if test "$argv[1]" = server; set package ./cmd/server; end
 end
 set -l container lawyerbano-test-(random)
 set -l label local-lawyerbano

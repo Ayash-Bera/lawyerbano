@@ -20,6 +20,7 @@ import (
 )
 
 type AssessmentOptions struct {
+	Catalogue               assessments.Catalogue
 	Repository              assessments.Repository
 	Service                 *assessments.Service
 	Secure, PaymentsEnabled bool
@@ -103,35 +104,37 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 	if o == nil {
 		o = &AssessmentOptions{}
 	}
-	available := func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			certificateHeaders(w)
-			if nilLiveDependency(o.Repository) {
-				assessmentError(w, r, assessments.ErrUnavailable)
-				return
-			}
-			if nilLiveDependency(o.RateLimiter) {
-				assessmentError(w, r, assessments.ErrUnavailable)
-				return
-			}
-			address, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				assessmentError(w, r, assessments.ErrValidation)
-				return
-			}
-			purpose := "read"
-			if r.Method != "GET" {
-				purpose = "write"
-			}
-			if r.Method == "POST" && r.URL.Path == "/v1/assessment-attempts" {
-				purpose = "start"
-			}
-			if err = o.RateLimiter.AllowAssessmentRequest(r.Context(), purpose, address); err != nil {
-				assessmentError(w, r, err)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
+	available := func(repository any) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				certificateHeaders(w)
+				if nilLiveDependency(repository) {
+					assessmentError(w, r, assessments.ErrUnavailable)
+					return
+				}
+				if nilLiveDependency(o.RateLimiter) {
+					assessmentError(w, r, assessments.ErrUnavailable)
+					return
+				}
+				address, _, err := net.SplitHostPort(r.RemoteAddr)
+				if err != nil {
+					assessmentError(w, r, assessments.ErrValidation)
+					return
+				}
+				purpose := "read"
+				if r.Method != "GET" {
+					purpose = "write"
+				}
+				if r.Method == "POST" && r.URL.Path == "/v1/assessment-attempts" {
+					purpose = "start"
+				}
+				if err = o.RateLimiter.AllowAssessmentRequest(r.Context(), purpose, address); err != nil {
+					assessmentError(w, r, err)
+					return
+				}
+				next.ServeHTTP(w, r)
+			})
+		}
 	}
 	origin := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -151,12 +154,16 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 			next.ServeHTTP(w, r)
 		})
 	}
+	catalogue := o.Catalogue
+	if nilLiveDependency(catalogue) {
+		catalogue = o.Repository
+	}
+	router.With(purchaseBudget, available(catalogue)).Get("/v1/assessment-offers", func(w http.ResponseWriter, r *http.Request) {
+		v, e := catalogue.Offers(r.Context())
+		assessmentResult(w, r, "offers", v, e)
+	})
 	router.Group(func(r chi.Router) {
-		r.Use(purchaseBudget, available)
-		r.Get("/v1/assessment-offers", func(w http.ResponseWriter, r *http.Request) {
-			v, e := o.Repository.Offers(r.Context())
-			assessmentResult(w, r, "offers", v, e)
-		})
+		r.Use(purchaseBudget, available(o.Repository))
 		r.Get("/v1/assessment-offers/{id}", func(w http.ResponseWriter, r *http.Request) {
 			v, e := o.Repository.Offer(r.Context(), chi.URLParam(r, "id"))
 			assessmentResult(w, r, "offer", v, e)
