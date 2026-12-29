@@ -251,6 +251,51 @@ it("keeps unknown staff drafts locked and never publishes them as a side effect"
   expect(posted[0].path).toBe("/v1/staff/assessment-drafts");
 });
 
+it("recovers a saved legacy checkout with its original request body and key", async () => {
+  const order = assessmentOrderFixture();
+  const request = { key: order.id, input: { choice_id: order.choice.id, attempt_id: assessmentIds.attempt, accept_terms: true } };
+  const storageKey = `lb:assessment:v1:order:${sessionFixture().account.id}:${order.id}`;
+  sessionStorage.setItem(storageKey, JSON.stringify(request));
+  const posted: { body: unknown; key: string | null }[] = [];
+  setup(<AssessmentCheckoutPage id={order.id} />, (url, init) => {
+    if (url.pathname === "/v1/assessment-orders" && init.method === "POST") {
+      posted.push({ body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("Idempotency-Key") });
+      if (posted.length === 1) return Promise.reject(new Error("Lost recovery response"));
+      return jsonReply({ order });
+    }
+    if (url.pathname.endsWith(order.id)) return jsonReply({ order: { ...order, checkout: null } });
+  }, true);
+  await userEvent.click(await screen.findByRole("button", { name: "Recover original request" }));
+  await screen.findByRole("alert");
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toEqual(request);
+  const retry = screen.getByRole("button", { name: "Recover original request" });
+  await waitFor(() => expect(retry).toBeEnabled());
+  await userEvent.click(retry);
+  expect(await screen.findByText("The original order request was checked. No new checkout request was created.")).toBeVisible();
+  expect(posted).toEqual([{ body: request.input, key: request.key }, { body: request.input, key: request.key }]);
+  expect(JSON.parse(sessionStorage.getItem(storageKey)!)).toEqual(request);
+});
+
+it.each(["choice", "key", "attempt", "unknown", "account"])("does not replay saved checkout data with a different or invalid %s", async field => {
+  const order = assessmentOrderFixture();
+  const request = { key: field === "key" ? assessmentIds.second : order.id, input: {
+    choice_id: field === "choice" ? assessmentIds.second : order.choice.id,
+    attempt_id: field === "attempt" ? "invalid" : assessmentIds.attempt, accept_terms: true,
+    ...(field === "unknown" ? { total_paise: 1 } : {}),
+  } };
+  const account = field === "account" ? assessmentIds.second : sessionFixture().account.id;
+  sessionStorage.setItem(`lb:assessment:v1:order:${account}:${order.id}`, JSON.stringify(request));
+  const posted = vi.fn();
+  setup(<AssessmentCheckoutPage id={order.id} />, (url, init) => {
+    if (init.method === "POST") { posted(); return jsonReply({ order }); }
+    if (url.pathname.endsWith(order.id)) return jsonReply({ order: { ...order, checkout: null } });
+  }, true);
+  await screen.findByRole("button", { name: "Check payment status" });
+  if (field !== "account") await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Recover original request" })).not.toBeInTheDocument();
+  expect(posted).not.toHaveBeenCalled();
+});
+
 it("preserves the original payment lock until a status check completes", async () => {
   const order = assessmentOrderFixture();
   const openedKey = `lb:assessment:v1:opened:${sessionFixture().account.id}:${order.id}`;

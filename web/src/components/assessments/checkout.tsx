@@ -8,7 +8,7 @@ import { CreditCard, CircleCheck, CircleAlert } from "lucide-react";
 import { ApiError, PendingAssessmentOrderError } from "@/lib/api";
 import { paymentProofSchema } from "@/lib/checkout-contract";
 import type { AssessmentOrder } from "@/lib/assessments-contract";
-import { clearRecovery, orderRecoverySchema, readRecovery, writeRecovery } from "@/lib/assessment-recovery";
+import { clearRecovery, checkoutRecoverySchema, readRecovery, writeRecovery } from "@/lib/assessment-recovery";
 import Link from "../document-policy-link";
 import { useSession } from "../session-provider";
 import { SessionGate } from "../account";
@@ -51,7 +51,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
   const proofs = useRef(new Set<string>());
   const { order } = snapshot;
   const openedKey = `opened:${account?.id}:${order.id}`;
-  const recovery = useQuery({ queryKey: ["assessment-checkout-recovery", identity, order.id], queryFn: async () => ({ opened: readRecovery(openedKey, z.literal(true)), request: readRecovery(`order:${account?.id}:${order.id}`, orderRecoverySchema.refine(value => value.input.choice_id === order.choice.id)) }), enabled: !!account });
+  const recovery = useQuery({ queryKey: ["assessment-checkout-recovery", identity, order.id], queryFn: async () => ({ opened: readRecovery(openedKey, z.literal(true)), request: readRecovery(`order:${account?.id}:${order.id}`, checkoutRecoverySchema.refine(value => value.input.choice_id === order.choice.id && (!value.input.attempt_id || value.key === order.id))) }), enabled: !!account });
   const capability = useQuery({ queryKey: ["capabilities"], queryFn: () => controller.client.capabilities() });
   function current() {
     const next = controller.getSnapshot();
@@ -92,7 +92,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
     const request = recovery.data.request;
     try {
       const receivedAt = performance.now();
-      const result = await controller.request(csrf => controller.client.assessments.createOrder(request.input, csrf, request.key));
+      const result = await controller.request(csrf => controller.client.assessments.recoverOrder(order.id, request.input, csrf, request.key));
       if (result.order.id !== order.id) throw new ApiError("invalid_response");
       accept({ ...result, receivedAt });
       if (current()) setMessage("The original order request was checked. No new checkout request was created.");

@@ -4,8 +4,8 @@ import type { ProductTransport } from "./discussions-api";
 import { paymentProofSchema, type PaymentProof } from "./checkout-contract";
 import {
   assessmentOfferSchema, assessmentChoiceSchema, assessmentAttemptSchema, assessmentOrderSchema,
-  assessmentEntitlementSchema, assessmentCertificateSchema, assessmentStartSchema, assessmentOrderInputSchema,
-  assessmentAnswerSchema, type AssessmentAnswer, type AssessmentStart, type AssessmentOrderInput,
+  assessmentEntitlementSchema, assessmentCertificateSchema, assessmentStartSchema, assessmentOrderInputSchema, assessmentOrderRecoveryInputSchema,
+  assessmentAnswerSchema, type AssessmentAnswer, type AssessmentStart, type AssessmentOrderInput, type AssessmentOrderRecoveryInput,
 } from "./assessments-contract";
 
 export function createAssessmentsClient(io: ProductTransport & { document: (path: string) => Promise<Blob> }) {
@@ -25,6 +25,12 @@ export function createAssessmentsClient(io: ProductTransport & { document: (path
     submit: (value: string, revision: number, csrf: string) => io.request(`${attempt(value)}/submit`, attemptResponse(value), io.mutation("POST", csrf, { revision: z.number().int().positive().parse(revision) })),
     bind: (value: string, csrf: string, key: string) => io.request(`${attempt(value)}/bind`, attemptResponse(value), io.mutation("POST", csrf, {}, id.parse(key))),
     createOrder: (input: AssessmentOrderInput, csrf: string, key: string) => io.request("/v1/assessment-orders", z.object({ order: assessmentOrderSchema.refine(item => item.choice.id === input.choice_id) }), io.mutation("POST", csrf, assessmentOrderInputSchema.parse(input), id.parse(key))),
+    recoverOrder: (value: string, input: AssessmentOrderRecoveryInput, csrf: string, key: string) => {
+      const expectedId = id.parse(value);
+      const body = assessmentOrderRecoveryInputSchema.parse(input);
+      const requestKey = id.refine(candidate => !body.attempt_id || candidate === expectedId).parse(key);
+      return io.request("/v1/assessment-orders", z.object({ order: assessmentOrderSchema.refine(item => item.id === expectedId && item.choice.id === body.choice_id) }), io.mutation("POST", csrf, body, requestKey));
+    },
     order: (value: string) => io.request(order(value), orderResponse(value)),
     orders: () => io.request("/v1/me/assessment-orders", z.object({ orders: z.array(assessmentOrderSchema) })),
     verify: (value: string, csrf: string, proof: PaymentProof) => io.request(`${order(value)}/verify`, orderResponse(value), io.mutation("POST", csrf, paymentProofSchema.parse(proof))),

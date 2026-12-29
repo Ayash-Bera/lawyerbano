@@ -46,7 +46,8 @@ export const assessmentOrderSchema = z.object({
     : value.status === "revoked" ? ["revoked", "refunded"].includes(value.payment_state) : value.payment_state === value.status, "Payment state does not match the order");
 export const assessmentEntitlementSchema = z.object({ offer_id: id, title: text, order_id: id, state: z.enum(["active", "held", "revoked", "refunded", "pending", "expired", "failed", "processing"]), passed: z.boolean(), certificate_id: id.nullable(), attempt_id: id.nullable() });
 export const assessmentCertificateSchema = z.object({ id, offer_id: id, title: text, name: text.optional(), issued_at: time, status: z.enum(["valid", "revoked", "held"]), verification_path: text });
-export const assessmentOrderInputSchema = z.object({ choice_id: id, accept_terms: z.literal(true) });
+export const assessmentOrderInputSchema = z.object({ choice_id: id, accept_terms: z.literal(true) }).strict();
+export const assessmentOrderRecoveryInputSchema = assessmentOrderInputSchema.extend({ attempt_id: id.optional() });
 
 export type AssessmentOffer = z.infer<typeof assessmentOfferSchema>;
 export type AssessmentChoice = z.infer<typeof assessmentChoiceSchema>;
@@ -55,6 +56,7 @@ export type AssessmentAnswer = z.infer<typeof assessmentAnswerSchema>;
 export type AssessmentStart = z.infer<typeof assessmentStartSchema>;
 export type AssessmentOrder = z.infer<typeof assessmentOrderSchema>;
 export type AssessmentOrderInput = z.infer<typeof assessmentOrderInputSchema>;
+export type AssessmentOrderRecoveryInput = z.infer<typeof assessmentOrderRecoveryInputSchema>;
 export type AssessmentCertificate = z.infer<typeof assessmentCertificateSchema>;
 export type AssessmentEntitlement = z.infer<typeof assessmentEntitlementSchema>;
 
