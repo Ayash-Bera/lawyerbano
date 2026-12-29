@@ -93,7 +93,7 @@ function date(value: string) { return new Intl.DateTimeFormat("en-IN", { day: "n
 function statusName(value: AssessmentCertificate["status"]) { return value === "valid" ? "Valid certificate" : value === "held" ? "Under review" : "Revoked certificate"; }
 
 function entitlementLabel(item: AssessmentEntitlement) {
-  if (item.state === "active") return item.passed ? "Assessment passed" : "Ready to start";
+  if (item.state === "active") return item.passed ? "Assessment passed" : "Purchased access";
   const labels = { held: "Under review", revoked: "Access revoked", refunded: "Refunded", pending: "Payment pending", expired: "Payment window ended", failed: "Payment failed", processing: "Payment processing" };
   return labels[item.state];
 }

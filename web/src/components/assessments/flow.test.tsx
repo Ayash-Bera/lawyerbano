@@ -101,6 +101,7 @@ it("closes the start form after a confirmed attempt limit without retrying a rej
   await userEvent.type(await screen.findByLabelText("Your full name"), "Practice Learner");
   await userEvent.click(screen.getByRole("button", { name: "Start assessment" }));
   expect(await screen.findByRole("heading", { name: "Your included attempts are used." })).toBeVisible();
+  expect(screen.queryByText(/Start only when you are ready/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Recover my attempt|Start assessment/ })).not.toBeInTheDocument();
   expect(starts).toHaveBeenCalledTimes(1);
   expect(sessionStorage.getItem(`lb:assessment:v1:start-account:${sessionFixture().account.id}:${assessmentIds.offer}`)).toBeNull();
@@ -138,6 +139,7 @@ it("offers the included certificate for an eligible older paid pass without a ne
     if (url.pathname === "/v1/me/assessment-orders") return jsonReply({ orders: [{ ...assessmentOrderFixture(), status: "paid", payment_state: "paid" }] });
   }, true);
   expect(await screen.findByRole("link", { name: "View my included certificate" })).toHaveAttribute("href", "/assessments/certificates");
+  expect(screen.queryByText(/Start only when you are ready/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Start assessment|Continue to checkout/ })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Your full name")).not.toBeInTheDocument();
   expect(requests.some(request => request.includes("assessment-attempts") || request.startsWith("POST"))).toBe(false);
