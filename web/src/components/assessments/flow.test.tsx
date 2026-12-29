@@ -159,6 +159,36 @@ it("preserves the original payment lock until a status check completes", async (
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
+it.each([
+  ["held", "This order needs review."],
+  ["revoked", "Access is no longer active."],
+  ["paid", "Payment check still pending."],
+])("shows a202 %s snapshot without confirming fresh access", async (status, heading) => {
+  const order = { ...assessmentOrderFixture(), status: "paid" };
+  const openedKey = `lb:assessment:v1:opened:${sessionFixture().account.id}:${order.id}`;
+  sessionStorage.setItem(openedKey, "true");
+  let checks = 0;
+  let complete: ((response: Response) => void) | undefined;
+  setup(<AssessmentCheckoutPage id={order.id} />, url => {
+    if (url.pathname.endsWith("/reconcile")) {
+      if (checks++ === 0) return jsonReply({ order: { ...order, status } }, 202);
+      return new Promise(resolve => { complete = resolve; });
+    }
+    if (url.pathname.endsWith(order.id)) return jsonReply({ order });
+  }, true);
+  await userEvent.click(await screen.findByRole("button", { name: "Check payment status" }));
+  expect(await screen.findByRole("heading", { name: heading })).toBeVisible();
+  expect(screen.queryByRole("link", { name: "View my certificates" })).not.toBeInTheDocument();
+  expect(sessionStorage.getItem(openedKey)).toBe("true");
+  await userEvent.click(screen.getByRole("button", { name: "Check payment status" }));
+  expect(screen.getByRole("heading", { name: heading })).toBeVisible();
+  expect(screen.queryByRole("link", { name: "View my certificates" })).not.toBeInTheDocument();
+  expect(sessionStorage.getItem(openedKey)).toBe("true");
+  complete?.(jsonReply({ order: { ...order, status } }));
+  await waitFor(() => expect(sessionStorage.getItem(openedKey)).toBeNull());
+  if (status === "paid") expect(screen.getByRole("heading", { name: "Payment confirmed." })).toBeVisible();
+});
+
 it("denies assessment publication controls to an ordinary admin", async () => {
   const requests: string[] = [];
   setup(<AssessmentAdmin />, url => { requests.push(url.pathname); return undefined; }, true, "admin");

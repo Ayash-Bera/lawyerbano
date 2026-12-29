@@ -10,6 +10,7 @@ import { createAttendanceClient } from "./attendance";
 import { createCertificatesClient } from "./certificates-api";
 import { createAssessmentsClient } from "./assessments-api";
 import { createAssessmentAdminClient } from "./assessment-admin-api";
+import { assessmentOrderSchema, type AssessmentOrder } from "./assessments-contract";
 import { createOperationsClient } from "./operations-client";
 import {
   accountSummarySchema,
@@ -183,6 +184,12 @@ export class ApiError extends Error {
   ) {
     super(code);
     this.name = "ApiError";
+  }
+}
+
+export class PendingAssessmentOrderError extends ApiError {
+  constructor(public readonly order: AssessmentOrder) {
+    super("operation_pending", 202);
   }
 }
 
@@ -459,7 +466,7 @@ export function createApiClient(origin = configuredApiOrigin()) {
         const checksOrder = init?.method === "POST" && !!orderAction && canonicalIdSchema.safeParse(orderAction[1]).success;
         const result = await requestWithStatus(path, schema, init, createsOrder || checksOrder);
         if (result.status === 202 && (!createsOrder || !z.object({ order: z.object({ status: z.literal("pending"), checkout: z.null() }) }).safeParse(result.data).success))
-          throw new ApiError("operation_pending", result.status);
+          throw new PendingAssessmentOrderError(z.object({ order: assessmentOrderSchema }).parse(result.data).order);
         return result.data;
       },
       mutation,

@@ -4,7 +4,7 @@ import Script from "next/script";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
-import { ApiError } from "@/lib/api";
+import { ApiError, PendingAssessmentOrderError } from "@/lib/api";
 import { paymentProofSchema } from "@/lib/checkout-contract";
 import type { AssessmentOrder } from "@/lib/assessments-contract";
 import { clearRecovery, orderRecoverySchema, readRecovery, writeRecovery } from "@/lib/assessment-recovery";
@@ -38,6 +38,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
   const [snapshot, setSnapshot] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
+  const [pendingCheck, setPendingCheck] = useState(false);
   const [message, setMessage] = useState("");
   const [loadScript, setLoadScript] = useState(false);
   const [scriptFailed, setScriptFailed] = useState(false);
@@ -55,7 +56,19 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
     const next = controller.getSnapshot();
     return live.current && next.status === "authenticated" && `${next.me.account.id}:${next.me.account.revision}` === identity;
   }
-  function accept(value: TimedOrder) { if (current()) { setSnapshot(value); setRemaining(secondsLeft(value)); } }
+  function accept(value: TimedOrder, confirmed = true) {
+    if (!current()) return;
+    setSnapshot(value); setRemaining(secondsLeft(value));
+    if (confirmed) { setPendingCheck(false); setError(undefined); }
+  }
+  function recordError(failure: unknown) {
+    if (!current()) return;
+    if (failure instanceof PendingAssessmentOrderError) {
+      if (failure.order.status !== "paid") accept({ order: failure.order, receivedAt: performance.now() }, false);
+      setPendingCheck(true);
+    }
+    setError(failure);
+  }
   useEffect(() => { live.current = true; return () => { live.current = false; intent.current = false; instance.current?.close?.(); }; }, []);
   useEffect(() => { const timer = window.setInterval(() => setRemaining(secondsLeft(snapshot)), 1000); return () => window.clearInterval(timer); }, [snapshot]);
   async function check() {
@@ -69,7 +82,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       clearRecovery(openedKey);
       await recovery.refetch();
       setMessage("The server returned the current order status. A pending order does not confirm payment.");
-    } catch (failure) { if (current()) setError(failure); }
+    } catch (failure) { recordError(failure); }
     finally { flight.current = false; if (current()) setBusy(false); }
   }
   async function recover() {
@@ -82,7 +95,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       if (result.order.id !== order.id) throw new ApiError("invalid_response");
       accept({ ...result, receivedAt });
       if (current()) setMessage("The original order request was checked. No new checkout request was created.");
-    } catch (failure) { if (current()) setError(failure); }
+    } catch (failure) { recordError(failure); }
     finally { flight.current = false; if (current()) setBusy(false); }
   }
   async function verify(value: unknown, prepared: AssessmentOrder) {
@@ -96,7 +109,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       const receivedAt = performance.now();
       accept({ ...await controller.request(csrf => controller.client.assessments.verify(prepared.id, csrf, parsed.data)), receivedAt });
       if (current()) setMessage("Payment verification returned the order status shown below.");
-    } catch (failure) { if (current()) setError(failure); }
+    } catch (failure) { recordError(failure); }
     finally { if (current()) setBusy(false); }
   }
   async function openPrepared() {
@@ -141,10 +154,10 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
   const canPay = order.status === "pending" && !!order.checkout && remaining > 0 && !order.choice.nonproduction && capability.data?.checkout && !capability.isFetching && !capability.isError && !recovery.isPending && !recovery.isError && !recovery.data?.opened && !scriptFailed && error === undefined;
   return <div className="assessment-two-column">
     <div className="assessment-card"><ChoiceSummary choice={order.choice} /><TrainingNotice /></div>
-    <div className="assessment-stack"><section className="assessment-card"><p className="assessment-kicker">Order status</p><h2>{order.status === "paid" ? "Payment confirmed." : order.status === "held" ? "This order needs review." : order.status === "revoked" ? "Access is no longer active." : "Payment is not confirmed."}</h2><p className="text-sm text-muted-foreground mt-4">{order.status === "paid" ? "Your paid items are in your account. Request each certificate after its own assessment is passed and connected." : order.status === "held" ? "Payment or eligibility needs a review. Access and certificate downloads remain unavailable until the issue is resolved." : order.status === "revoked" ? "A refund or revocation changed this order’s eligibility. Its certificate access is not active." : "Keep this page until you have checked the final order status. Do not start a second order to recover an uncertain payment."}</p><p className="text-xs text-muted-foreground mt-5">Order reference: <span className="break-all">{order.id}</span></p>
+    <div className="assessment-stack"><section className="assessment-card"><p className="assessment-kicker">Order status</p><h2>{order.status === "paid" ? pendingCheck ? "Payment check still pending." : "Payment confirmed." : order.status === "held" ? "This order needs review." : order.status === "revoked" ? "Access is no longer active." : "Payment is not confirmed."}</h2><p className="text-sm text-muted-foreground mt-4">{order.status === "paid" ? pendingCheck ? "The provider check has not completed. Check this order again before relying on its payment status." : "Your paid items are in your account. Request each certificate after its own assessment is passed and connected." : order.status === "held" ? "Payment or eligibility needs a review. Access and certificate downloads remain unavailable until the issue is resolved." : order.status === "revoked" ? "A refund or revocation changed this order’s eligibility. Its certificate access is not active." : "Keep this page until you have checked the final order status. Do not start a second order to recover an uncertain payment."}</p><p className="text-xs text-muted-foreground mt-5">Order reference: <span className="break-all">{order.id}</span></p>
       {order.status === "pending" && remaining === 0 && <p className="assessment-notice mt-5">This order’s payment window has ended. Check its status for any payment already made.</p>}
       {order.status === "pending" && !order.checkout && <p className="assessment-notice mt-5">The provider handoff is not ready. Recover the original request or check this order’s status.</p>}
-      {order.status === "paid" && <Link href="/assessments/certificates" className="assessment-primary-link mt-6">View my certificates</Link>}
+      {order.status === "paid" && !pendingCheck && <Link href="/assessments/certificates" className="assessment-primary-link mt-6">View my certificates</Link>}
       {order.status === "held" || order.status === "revoked" ? <Link href="/support" className="assessment-text-link inline-block mt-6">Contact support about this order</Link> : null}
       <div className="assessment-actions">{canPay && <Button disabled={busy} onClick={start}>Open secure payment</Button>}{order.status === "pending" && !order.checkout && recovery.data?.request && <Button disabled={busy} onClick={() => void recover()}>Recover original request</Button>}<Button variant="outline" disabled={busy} onClick={() => void check()}>Check payment status</Button></div>
       {recovery.isError && <div className="mt-5"><AssessmentError error={recovery.error} retry={() => void recovery.refetch()} /></div>}
