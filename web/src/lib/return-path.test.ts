@@ -43,14 +43,14 @@ it("drops arbitrary query values and fragments from the return destination", () 
 
 const batch = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
 const order = "11111111-2222-3333-4444-555555555555";
-it.each([`/assessments/attempts/${order}/result`, `/assessments/checkout/${order}`, "/assessments/certificates"])("preserves exact assessment continuation %s through profile completion", path => {
+it.each([`/assessments/${order}`, `/assessments/attempts/${order}`, `/assessments/attempts/${order}/result`, `/assessments/checkout/${order}`, "/assessments/certificates"])("preserves exact assessment continuation %s through profile completion", path => {
   expect(safeReturnPath(path)).toBe(path);
   expect(safeReturnPath(completeProfilePath(path))).toBe(completeProfilePath(path));
   expect(safeReturnPath(path + "?return_to=https://outside.example")).toBe("/account");
   expect(safeReturnPath(path + "#token=private")).toBe("/account");
   expect(safeReturnPath(path + "/other")).toBe("/account");
 });
-it.each(["/assessments/checkout/invalid", `/assessments/attempts/${order}`, "/assessments/verify", "/assessments/checkout/00000000-0000-0000-0000-000000000000"])("rejects unsupported assessment continuation %s", path => { expect(safeReturnPath(path)).toBe("/account"); });
+it.each(["/assessments/checkout/invalid", "/assessments/attempts/invalid", "/assessments/verify", `/assessments/verify/${order}`, `/assessments/${batch.toUpperCase()}`, `/assessments/%31${order.slice(1)}`, "/assessments/00000000-0000-0000-0000-000000000000", "/assessments/checkout/00000000-0000-0000-0000-000000000000"])("rejects unsupported assessment continuation %s", path => { expect(safeReturnPath(path)).toBe("/account"); });
 it.each(["refunds", "documents"])(
   "preserves the owned %s continuation without extra query or nesting",
   (section) => {

@@ -14,13 +14,16 @@ export function AssessmentLoading({ children = "Loading your assessment..." }: {
 export function AssessmentError({ error, retry, readOnly = false }: { error: unknown; retry?: () => void; readOnly?: boolean }) {
   const code = error instanceof ApiError ? error.code : "unavailable";
   const message = code === "attempt_limit" ? "The attempt limit or waiting period for this assessment has been reached. Review the published rules before trying again."
+    : code === "assessment_access_denied" ? "This assessment needs active purchased access on your account. Check the existing order before continuing."
+    : code === "assessment_legacy_attempt" ? "This earlier attempt cannot be continued in the purchase-first flow. Open your purchased assessment to start an eligible attempt."
+    : code === "purchase_exists" ? "Your account already has an order covering this assessment. Refresh your purchases to open that order."
     : code === "operation_pending" ? "The order check is still pending. Keep this order and check its status again before opening another payment."
     : code === "storage_unavailable" ? "This tab could not read or save a recovery reference. Keep this page open and restore browser storage before continuing with the existing request."
-    : code === "not_found" ? "This record is not available in this browser or account. Check the link and use the browser where you started."
+    : code === "not_found" ? "This record is not available to this account. Check the link and sign in with the account that owns it."
     : code === "validation" ? "The request could not be accepted. Check your details and the published assessment rules."
     : code === "operation_conflict" || code === "revision_conflict" ? "This record changed or this request needs checking. Reload its saved state before continuing."
     : code === "quote_expired" ? "The payment window has expired. Check this order for its current status."
-    : error instanceof ApiError && (error.status === 401 || error.status === 403) ? "This action needs the original browser session and an eligible, verified account. Check your account before continuing."
+    : error instanceof ApiError && (error.status === 401 || error.status === 403) ? "This action needs an eligible, verified account with current access. Check your account before continuing."
     : readOnly ? "We cannot load this information right now. Please try again when the connection is available."
     : "We could not confirm the latest update. Keep the current request and check its saved state when the connection is available.";
   return <div role="alert" className="assessment-error"><p>{message}</p>{retry && <Button className="mt-4" variant="outline" onClick={retry}>Try again</Button>}</div>;
@@ -36,6 +39,11 @@ export function TrainingNotice() {
 
 export function PreviewNotice({ preview }: { preview: boolean }) {
   return preview ? <p className="assessment-preview-label">Test offer. Nonproduction data, not available for purchase.</p> : null;
+}
+
+export function AssessmentJourney({ current }: { current: "access" | "assessment" | "certificate" }) {
+  const steps = [{ id: "access", label: "Purchase access" }, { id: "assessment", label: "Take assessment" }, { id: "certificate", label: "Included certificate" }];
+  return <ol className="assessment-journey" aria-label="Your assessment journey">{steps.map((step, index) => <li key={step.id} aria-current={step.id === current ? "step" : undefined}><span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>{step.label}</li>)}</ol>;
 }
 
 export function rupees(value: number) {
@@ -54,7 +62,7 @@ export function ChoiceSummary({ choice }: { choice: AssessmentChoice }) {
     <PreviewNotice preview={choice.nonproduction} /><h2>{choice.title}</h2>
     <ul>{choice.items.map(item => <li key={item.offer_id}><span>{item.title}</span><strong>{rupees(item.amount_paise)}</strong></li>)}</ul>
     <p className="assessment-total"><span>Order total</span><strong>{rupees(choice.total_paise)}</strong></p>
-    <p className="text-xs text-muted-foreground">One-time payment in INR. Each included certificate requires its own passed assessment.</p>
+    <p className="text-xs text-muted-foreground">One-time payment in INR. Access to every listed assessment is included. Each certificate is included after its own assessment requirements are met, with no second certificate charge.</p>
     <details className="mt-5 text-sm"><summary>Published offer terms</summary><p className="mt-3 whitespace-pre-wrap">{choice.terms}</p></details>
   </div>;
 }

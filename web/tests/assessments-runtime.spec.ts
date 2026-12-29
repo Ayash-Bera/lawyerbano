@@ -1,119 +1,196 @@
+import { randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 
 const apiOrigin = process.env.ASSESSMENT_TEST_API;
-const evidence = process.env.ASSESSMENT_CAPTURE === "true";
-test.use({ video: evidence ? { mode: "on", size: { width: 1280, height: 720 } } : "off" });
+test.use({ screenshot: "off", video: "off", trace: "off" });
 test.beforeEach(() => {
-  test.skip(!apiOrigin, "Requires the explicit disposable assessment API.");
+  test.skip(!apiOrigin, "Requires the explicit disposable paid assessment API.");
   expect(apiOrigin).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
 });
 
-async function capture(page: Page, path: string) {
-  if (!evidence) return;
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    window.scrollTo({ top: 0, behavior: "instant" });
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
-  await page.screenshot({ path, fullPage: true });
-  await page.waitForTimeout(2500);
+async function fitsViewport(page: Page) {
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
 
-test("real guest attempt persists answers and shows only the server-confirmed result", async ({ page, request }) => {
-  const response = await request.get(`${apiOrigin}/v1/assessment-offers`);
-  expect(response.ok()).toBe(true);
-  const { data } = await response.json();
-  const offer = data.offers.find((item: { nonproduction: boolean }) => item.nonproduction);
-  expect(offer, "Disposable offer must be explicitly marked nonproduction").toBeTruthy();
-  await page.goto(`/assessments/${offer.id}`);
+test("paid access survives recovery and closes after a verified refund", async ({ page, request, baseURL }) => {
+  test.setTimeout(240_000);
+  expect(baseURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+  const origin = new URL(baseURL!).origin;
+  const fixtureResponse = await request.get(`${apiOrigin}/__test/fixture`);
+  expect(fixtureResponse.status()).toBe(200);
+  const fixture = await fixtureResponse.json();
+  expect(fixture.nonproduction).toBe(true);
+  expect(fixture.choice.nonproduction).toBe(true);
+  const [offer, deadlineOffer] = fixture.offers;
+  expect(offer.nonproduction && deadlineOffer.nonproduction).toBe(true);
+  expect(deadlineOffer.duration_seconds).toBeLessThanOrEqual(120);
+  const name = "Aaradhya Krishnamurthy Venkataraman Subramanian Ramanathan Iyer";
+  const offerPath = `/assessments/${offer.id}`;
+  let withdrawn = false;
+  const payment = async (state: "fail" | "capture" | "refund", id: string) => {
+    const response = await request.post(`${apiOrigin}/__test/payment/${state}/${id}`, { headers: { Origin: origin } });
+    expect(response.status()).toBe(200);
+  };
+  const signIn = async (role: "learner" | "outsider") => {
+    await page.goto(`${apiOrigin}/__test/session/${role}`);
+    await page.goto(offerPath);
+    expect((await page.request.get(`${apiOrigin}/v1/me`)).status()).toBe(200);
+    if (role === "learner" || !withdrawn) await expect(page.getByRole("heading", { level: 1 })).toHaveText(offer.title);
+  };
+
+  await page.goto(offerPath);
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(offer.title);
-  await page.getByLabel("Your full name").fill("Practice Learner");
-  await expect(page.getByLabel("Personalized sample certificate, not an issued credential")).toContainText("Practice Learner");
-  await capture(page, "/tmp/lawyerbano-assessment-offer-desktop.png");
+  await page.getByLabel("Preview your name").fill(name);
+  await expect(page.getByLabel("Personalized sample certificate, not an issued credential")).toContainText(name);
+  await expect(page.getByRole("button", { name: "Start assessment", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fitsViewport(page);
+  expect((await request.get(`${apiOrigin}/v1/assessment-attempts/${randomUUID()}`)).status()).toBe(401);
+
+  await signIn("outsider");
+  const me = await (await page.request.get(`${apiOrigin}/v1/me`)).json();
+  const unpaid = await page.request.post(`${apiOrigin}/v1/assessment-attempts`, {
+    headers: { Origin: origin, "X-CSRF-Token": me.data.session.csrf_token, "Idempotency-Key": randomUUID() },
+    data: { offer_id: offer.id, name },
+  });
+  expect(unpaid.status()).toBe(403);
+  expect((await unpaid.json()).error.code).toBe("assessment_access_denied");
+  await expect(page.getByRole("button", { name: "Start assessment", exact: true })).toHaveCount(0);
+
+  await signIn("learner");
+  await page.getByRole("radio", { name: new RegExp(fixture.choice.title) }).check();
+  await page.getByRole("checkbox", { name: /I accept the selected offer/ }).check();
+  await page.getByRole("button", { name: "Continue to checkout", exact: true }).click();
+  await expect(page).toHaveURL(/\/assessments\/checkout\/[a-f0-9-]+$/);
+  const orderPath = new URL(page.url()).pathname;
+  const orderId = orderPath.split("/").at(-1)!;
+  await expect(page.getByRole("heading", { name: "Payment is not confirmed.", exact: true })).toBeVisible();
+  await page.goto(offerPath);
+  await page.getByRole("link", { name: "View existing order", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${orderPath}$`));
+  const history = await (await page.request.get(`${apiOrigin}/v1/me/assessment-orders`)).json();
+  expect(history.data.orders.map((order: { id: string }) => order.id)).toEqual([orderId]);
+
+  await payment("fail", orderId);
+  await page.getByRole("button", { name: "Check payment status", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Payment was not completed.", exact: true })).toBeVisible();
+  await expect(page.locator(".assessment-paid-item")).toHaveCount(0);
+  await payment("capture", orderId);
+  await page.getByRole("button", { name: "Check payment status", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Payment confirmed.", exact: true })).toBeVisible();
+  const withdrawal = await request.post(`${apiOrigin}/__test/offer/withdraw/${offer.id}`, { headers: { Origin: origin } });
+  expect(withdrawal.status()).toBe(204);
+  withdrawn = true;
+  expect((await request.get(`${apiOrigin}/v1/assessment-offers/${offer.id}`)).status()).toBe(404);
+  const purchased = await page.request.get(`${apiOrigin}/v1/me/assessment-offers/${offer.id}`);
+  expect(purchased.status()).toBe(200);
+  expect((await purchased.json()).data.offer.id).toBe(offer.id);
+  await page.getByRole("link", { name: new RegExp(`ASSESSMENT ACCESS ${offer.title}`) }).click();
+  await page.getByLabel("Your full name", { exact: true }).fill(name);
   await page.getByRole("button", { name: "Start assessment", exact: true }).click();
   await expect(page).toHaveURL(/\/assessments\/attempts\/[a-f0-9-]+$/);
   const attemptPath = new URL(page.url()).pathname;
-  await expect(page.getByRole("radio").first()).toBeEnabled();
-  await page.getByRole("radio").first().check();
-  await expect(page.getByText(`1 of ${offer.question_count} answers saved`)).toBeVisible();
-  await page.reload();
-  await expect(page.getByRole("radio").first()).toBeChecked();
-  await expect(page.getByText(`1 of ${offer.question_count} answers saved`)).toBeVisible();
-  await capture(page, "/tmp/lawyerbano-assessment-saved-desktop.png");
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await capture(page, "/tmp/lawyerbano-assessment-saved-mobile.png");
-  for (let index = 1; index < offer.question_count; index++) {
-    await page.getByRole("button", { name: "Next", exact: true }).click();
-    await page.getByRole("radio").first().check();
-    await expect(page.getByText(`${index + 1} of ${offer.question_count} answers saved`)).toBeVisible();
-  }
-  await page.getByRole("button", { name: "Review & finish", exact: true }).click();
-  const submitted = page.waitForResponse(item => item.url().endsWith("/submit") && item.request().method() === "POST");
-  await page.getByRole("button", { name: "Submit saved answers" }).click();
-  const result = (await (await submitted).json()).data.attempt.result;
-  await expect(page).toHaveURL(new RegExp(`${attemptPath}/result$`));
-  await expect(page.locator(".assessment-score > strong")).toHaveText(`${result.score} / ${result.total}`);
-  await expect(page.locator(".assessment-score .assessment-status-badge")).toHaveText(result.passed ? "Passed" : "Not passed");
-  await expect(page.getByRole("heading", { name: "Your account comes first." })).toBeVisible();
-  await expect(page.getByRole("button", { name: /Open secure payment|Request certificate/ })).toHaveCount(0);
-  if (evidence) {
-    await page.setViewportSize({ width: 1280, height: 720 });
-    await capture(page, "/tmp/lawyerbano-assessment-result-desktop.png");
-    await page.setViewportSize({ width: 390, height: 844 });
-    await capture(page, "/tmp/lawyerbano-assessment-result-mobile.png");
-  }
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-});
+  const attemptId = attemptPath.split("/").at(-1)!;
+  const started = (await (await page.request.get(`${apiOrigin}/v1/assessment-attempts/${attemptId}`)).json()).data.attempt;
+  expect(started.bound).toBe(true);
 
-test("real saved answers recover after a deliberately dropped save response", async ({ page, request }) => {
-  const { data } = await (await request.get(`${apiOrigin}/v1/assessment-offers`)).json();
-  const offer = data.offers.find((item: { nonproduction: boolean }) => item.nonproduction);
-  expect(offer).toBeTruthy();
-  await page.goto(`/assessments/${offer.id}`);
-  await page.getByLabel("Your full name").fill("Recovery Practice");
-  await page.getByRole("button", { name: "Start assessment", exact: true }).click();
-  await expect(page.getByRole("radio").first()).toBeEnabled();
-  let writes = 0;
+  let saves = 0;
   await page.route("**/v1/assessment-attempts/*/answers", async route => {
-    writes++;
-    const response = await route.fetch();
-    expect(response.ok()).toBe(true);
+    saves++;
+    expect((await route.fetch()).status()).toBe(200);
     await route.abort("failed");
   });
   await page.getByRole("radio").first().check();
-  await expect(page.getByRole("button", { name: "Reload saved answers" })).toBeVisible();
-  await capture(page, "/tmp/lawyerbano-assessment-recovery.png");
-  await page.getByRole("button", { name: "Reload saved answers" }).click();
-  await expect(page.getByText(`1 of ${offer.question_count} answers saved`)).toBeVisible();
-  expect(writes).toBe(1);
+  await page.getByRole("button", { name: "Reload saved answers", exact: true }).click();
+  await expect(page.getByText("1 of 3 answers saved", { exact: true })).toBeVisible();
+  expect(saves).toBe(1);
+  await page.unroute("**/v1/assessment-attempts/*/answers");
+  await page.reload();
   await expect(page.getByRole("radio").first()).toBeChecked();
-});
+  const resumed = (await (await page.request.get(`${apiOrigin}/v1/assessment-attempts/${attemptId}`)).json()).data.attempt;
+  expect(resumed.deadline_at).toBe(started.deadline_at);
+  await fitsViewport(page);
+  for (let index = 1; index < offer.question_count; index++) {
+    await page.getByRole("button", { name: "Next", exact: true }).click();
+    await page.getByRole("radio").first().check();
+    await expect(page.getByText(`${index + 1} of ${offer.question_count} answers saved`, { exact: true })).toBeVisible();
+  }
+  await page.getByRole("button", { name: "Review & finish", exact: true }).click();
+  await page.getByRole("button", { name: "Submit saved answers", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`${attemptPath}/result$`));
+  await expect(page.locator(".assessment-score > strong")).toHaveText("3 / 3");
+  await expect(page.getByRole("button", { name: /Open secure payment|Continue to checkout/ })).toHaveCount(0);
+  await page.getByRole("link", { name: "View my included certificate", exact: true }).click();
+  await page.getByRole("button", { name: "Request certificate", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Download certificate", exact: true })).toBeVisible();
+  const certificates = (await (await page.request.get(`${apiOrigin}/v1/me/assessment-certificates`)).json()).data.certificates;
+  expect(certificates).toHaveLength(1);
+  const certificate = certificates[0];
+  const document = await page.request.get(`${apiOrigin}/v1/assessment-certificates/${certificate.id}/download`);
+  expect(document.status()).toBe(200);
+  expect(document.headers()["content-type"]).toContain("text/html");
+  expect(await document.text()).toContain(name);
+  const documentPage = await page.context().newPage();
+  await documentPage.goto(`${apiOrigin}/__test/certificate/${certificate.id}`);
+  await documentPage.setViewportSize({ width: 390, height: 844 });
+  await fitsViewport(documentPage);
+  await documentPage.emulateMedia({ media: "print" });
+  await documentPage.setViewportSize({ width: 1032, height: 703 });
+  const printHeight = await documentPage.locator(".certificate").evaluate(element => element.getBoundingClientRect().height);
+  expect(printHeight).toBeLessThanOrEqual(703);
+  await fitsViewport(documentPage);
+  await documentPage.close();
+  await page.getByRole("link", { name: "View public verification", exact: true }).click();
+  await expect(page.getByText("Valid certificate", { exact: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(name);
+  await fitsViewport(page);
 
-test("the real deadline finalizes saved answers without a client submission", async ({ page, request }) => {
-  test.setTimeout(165_000);
-  const { data } = await (await request.get(`${apiOrigin}/v1/assessment-offers`)).json();
-  const offer = data.offers.find((item: { nonproduction: boolean; duration_seconds: number }) => item.nonproduction && item.duration_seconds <= 120);
-  expect(offer, "Requires a disposable offer with a deadline of at most two minutes").toBeTruthy();
-  await page.goto(`/assessments/${offer.id}`);
-  await page.getByLabel("Your full name").fill("Deadline Practice");
+  await page.goto(`/assessments/${deadlineOffer.id}`);
+  await page.getByLabel("Your full name", { exact: true }).fill("Deadline Practice");
   await page.getByRole("button", { name: "Start assessment", exact: true }).click();
   await expect(page.getByRole("radio").first()).toBeEnabled();
   await page.getByRole("radio").first().check();
-  await expect(page.getByText(`1 of ${offer.question_count} answers saved`)).toBeVisible();
+  await expect(page.getByText("1 of 3 answers saved", { exact: true })).toBeVisible();
   let submissions = 0;
-  page.on("request", request => {
-    if (request.url().endsWith("/submit") && request.method() === "POST") submissions++;
-  });
-  const finalized = page.waitForResponse(async response => {
-    if (response.request().method() !== "GET" || !/\/v1\/assessment-attempts\/[a-f0-9-]+$/.test(response.url()) || !response.ok()) return false;
-    return (await response.json()).data.attempt.status === "timed_out";
-  }, { timeout: 145_000 });
-  const attempt = (await (await finalized).json()).data.attempt;
-  await expect(page).toHaveURL(/\/result$/);
+  page.on("request", item => { if (item.url().endsWith("/submit") && item.method() === "POST") submissions++; });
+  await expect(page).toHaveURL(/\/result$/, { timeout: 145_000 });
   await expect(page.getByText("The time limit ended this attempt.", { exact: false })).toBeVisible();
-  await expect(page.locator(".assessment-score > strong")).toHaveText(`${attempt.result.score} / ${attempt.result.total}`);
-  expect(attempt.answers).toHaveLength(1);
+  await expect(page.locator(".assessment-score > strong")).toHaveText("1 / 3");
   expect(submissions).toBe(0);
-  await capture(page, "/tmp/lawyerbano-assessment-expired.png");
+
+  for (let index = 1; index < deadlineOffer.max_attempts; index++) {
+    await page.goto(`/assessments/${deadlineOffer.id}`);
+    await page.getByLabel("Your full name", { exact: true }).fill("Allowance Practice");
+    await page.getByRole("button", { name: "Start another allowed attempt", exact: true }).click();
+    await expect(page.getByRole("radio").first()).toBeEnabled();
+    await page.getByRole("button", { name: "Review submission", exact: true }).click();
+    await page.getByRole("button", { name: "Submit saved answers", exact: true }).click();
+    await expect(page).toHaveURL(/\/result$/);
+    await expect(page.locator(".assessment-score > strong")).toHaveText("0 / 3");
+  }
+  await page.goto(`/assessments/${deadlineOffer.id}`);
+  await page.getByLabel("Your full name", { exact: true }).fill("Allowance Practice");
+  await page.getByRole("button", { name: "Start another allowed attempt", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Your included attempts are used.", exact: true })).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Recover my attempt", exact: true })).toHaveCount(0);
+
+  await signIn("outsider");
+  expect((await page.request.get(`${apiOrigin}/v1/me/assessment-offers/${offer.id}`)).status()).toBe(403);
+  await page.goto(attemptPath);
+  await expect(page.getByText(/This record is not available to this account/)).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await signIn("learner");
+  await payment("refund", orderId);
+  expect((await page.request.get(`${apiOrigin}/v1/me/assessment-offers/${offer.id}`)).status()).toBe(403);
+  await page.goto(orderPath);
+  await expect(page.getByRole("heading", { name: "Payment refunded. Access closed.", exact: true })).toBeVisible();
+  await page.goto(attemptPath);
+  await expect(page.getByText(/This assessment needs active purchased access/)).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  expect((await page.request.get(`${apiOrigin}/v1/assessment-certificates/${certificate.id}/download`)).status()).toBe(409);
+  await page.goto(`/assessments/verify/${certificate.id}`);
+  await expect(page.getByText("Revoked certificate", { exact: true })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText(name);
 });

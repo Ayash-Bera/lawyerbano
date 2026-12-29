@@ -11,6 +11,7 @@ it("keeps the server deadline across refresh and charges elapsed request time", 
 it("accepts text question identifiers but rejects answer keys, unknown answers and contradictory results", () => {
   const attempt = assessmentAttemptFixture();
   expect(assessmentAttemptSchema.safeParse(attempt).success).toBe(true);
+  expect(assessmentAttemptSchema.safeParse({ ...attempt, bound: false }).success).toBe(false);
   expect(assessmentAttemptSchema.safeParse({ ...attempt, questions: [{ ...attempt.questions[0], correct_option_id: "a" }, attempt.questions[1]] }).success).toBe(false);
   expect(assessmentAttemptSchema.safeParse({ ...attempt, answers: [{ question_id: "missing", option_id: "a" }] }).success).toBe(false);
   expect(assessmentAttemptSchema.safeParse({ ...attempt, status: "submitted" }).success).toBe(false);
@@ -35,4 +36,11 @@ it("validates name and optional profile byte limits before a start request", () 
   expect(assessmentStartSchema.safeParse({ offer_id, name: "   " }).success).toBe(false);
   expect(assessmentStartSchema.safeParse({ offer_id, name: "অ".repeat(54) }).success).toBe(false);
   expect(assessmentStartSchema.safeParse({ offer_id, name: "অ".repeat(53) }).success).toBe(true);
+});
+
+it("rejects payment states that contradict the access status", () => {
+  const order = assessmentOrderFixture();
+  expect(assessmentOrderSchema.safeParse({ ...order, status: "paid", payment_state: "pending" }).success).toBe(false);
+  expect(assessmentOrderSchema.safeParse({ ...order, status: "pending", payment_state: "paid" }).success).toBe(false);
+  expect(assessmentOrderSchema.safeParse({ ...order, status: "revoked", payment_state: "refunded" }).success).toBe(true);
 });
