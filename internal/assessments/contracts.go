@@ -120,6 +120,7 @@ type Attempt struct {
 }
 type CreateOrder struct {
 	ChoiceID    string `json:"choice_id"`
+	AttemptID   string `json:"attempt_id,omitempty"`
 	AcceptTerms bool   `json:"accept_terms"`
 }
 type Order struct {

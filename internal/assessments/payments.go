@@ -20,6 +20,9 @@ func Matches(w PaymentWork, p payments.ProviderOrder) bool {
 	return p.ID != "" && p.Receipt == w.Receipt && p.MerchantContext == w.Merchant && !p.PartialPayment && p.Total.AmountPaise == w.Order.Choice.TotalPaise && p.Total.Currency == w.Order.Choice.Currency
 }
 func (s *Service) Create(ctx context.Context, session identity.Session, key string, in CreateOrder) (Order, error) {
+	if !ID(key) || in.Validate() != nil {
+		return Order{}, ErrValidation
+	}
 	o, e := s.repository.Prepare(ctx, session, key, in)
 	if e != nil {
 		return o, e

@@ -64,6 +64,12 @@ func (s Start) Validate() error {
 	}
 	return nil
 }
+func (c CreateOrder) Validate() error {
+	if !ID(c.ChoiceID) || !c.AcceptTerms || (c.AttemptID != "" && !ID(c.AttemptID)) {
+		return ErrValidation
+	}
+	return nil
+}
 func Score(b Bank, answers []Answer, pass int) (Result, error) {
 	result := Result{Total: len(b.Questions)}
 	if b.Validate() != nil || pass < 1 || pass > 100 || len(answers) > len(b.Questions) {

@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -155,8 +156,11 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 	return v, nil
 }
 func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session, key string, in assessments.CreateOrder) (out assessments.Order, err error) {
-	if !canonicalID(key) || !canonicalID(in.ChoiceID) || !in.AcceptTerms {
+	if !canonicalID(key) || in.Validate() != nil {
 		return out, assessments.ErrValidation
+	}
+	if in.AttemptID != "" {
+		return s.replayLegacyOrder(ctx, session, key, in)
 	}
 	data, err := s.change(ctx, session, key, "assessment_order", key, in, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
 		if e := s.payments.student(ctx, tx, session, true); e != nil {
@@ -222,6 +226,39 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 		return out, checkout.ErrRecovery
 	}
 	return s.Order(ctx, session, created.ID)
+}
+
+func (s *AssessmentStore) replayLegacyOrder(ctx context.Context, session identity.Session, key string, in assessments.CreateOrder) (out assessments.Order, err error) {
+	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if e := s.actor(ctx, tx, session, false); e != nil {
+			return e
+		}
+		v, e := s.orderAt(ctx, tx, key)
+		if e != nil {
+			return e
+		}
+		if v.Created.AccountID != session.Account.ID {
+			return assessments.ErrNotFound
+		}
+		if v.Created.AttemptID != in.AttemptID || v.Created.Choice.ID != in.ChoiceID {
+			return assessments.ErrConflict
+		}
+		op, e := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", key))
+		if e != nil {
+			return e
+		}
+		var intent struct{ Request json.RawMessage }
+		if op.ActorID != session.Account.ID || op.OrderID != key || validateCertificateReadFinancialOriginal(op) != nil || json.Unmarshal(op.Intent, &intent) != nil {
+			return checkout.ErrRecovery
+		}
+		// Preserve the original v1 bytes and hash without reserving any new operation.
+		if !bytes.Equal(intent.Request, assessmentJSON(in)) {
+			return assessments.ErrConflict
+		}
+		out = v.View
+		return nil
+	})
+	return
 }
 func (s *AssessmentStore) Orders(ctx context.Context, session identity.Session) (out []assessments.Order, err error) {
 	out = []assessments.Order{}

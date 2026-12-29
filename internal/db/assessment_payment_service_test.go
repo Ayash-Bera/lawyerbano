@@ -16,6 +16,7 @@ import (
 type assessmentProvider struct {
 	checkout.Provider
 	order     payments.ProviderOrder
+	orderID   string
 	payment   payments.ProviderPayment
 	calls     int
 	unsent    bool
@@ -30,6 +31,9 @@ func (p *assessmentProvider) CreateOrder(_ context.Context, in payments.CreateOr
 		return payments.ProviderOrder{}, &payments.ProviderError{Kind: payments.Unsent}
 	}
 	p.order = payments.ProviderOrder{ID: "order_fixture_service", Receipt: in.Receipt, MerchantContext: "acc_test:test", Total: in.Total}
+	if p.orderID != "" {
+		p.order.ID = p.orderID
+	}
 	return payments.ProviderOrder{}, &payments.ProviderError{Kind: payments.OutcomeUnknown}
 }
 func (p *assessmentProvider) FindOrdersByReceipt(context.Context, payments.ReceiptQuery) (payments.OrderPage, error) {
