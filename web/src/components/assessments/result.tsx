@@ -27,6 +27,7 @@ export function AssessmentResultPage({ id }: { id: string }) {
       </div>
       {attempt.status === "timed_out" && <p className="assessment-notice mt-6">The time limit ended this attempt. The result uses the answers saved before the deadline.</p>}
       <div className="assessment-section-heading mt-10"><div><p className="assessment-kicker">Keep your progress</p><h2>Connect your result.</h2></div><p>Use your own verified account. A connected result cannot be transferred to another account.</p></div>
+      <p className="assessment-notice mb-6">Keep this result link and this browser’s cookies. Results without a purchase are not listed in your account history, even after connecting your account.</p>
       <SessionGate roles={["student"]} returnTo={returnTo}><ConnectedResult key={state.status === "authenticated" ? `${state.me.account.id}:${state.me.account.revision}` : "signed-out"} attempt={attempt} /></SessionGate>
       {!attempt.result.passed && <Link className="assessment-text-link inline-block mt-8" href={`/assessments/${attempt.offer_id}`}>Review assessment and retake rules</Link>}
       <TrainingNotice />
@@ -57,7 +58,7 @@ function ConnectedResult({ attempt }: { attempt: AssessmentAttempt }) {
   }
   return <div className="assessment-stack">{!bound ? <div className="assessment-card"><h2>Save this result to your account.</h2><p className="mt-4 text-sm text-muted-foreground">Signed in as {account?.email}. Confirm this is the account that should keep this result.</p>{error !== undefined && <div className="mt-5"><AssessmentError error={error} /></div>}<Button className="mt-6" disabled={busy} onClick={() => void bind()}>{busy ? "Checking account and result..." : "Connect result to this account"}</Button></div> : <>
     <p className="assessment-success" role="status"><CheckCircle2 size={18} />Your result is connected to this account.</p>
-    {attempt.result?.passed ? <PurchaseChoices attempt={attempt} /> : <Link href="/assessments/certificates" className="assessment-text-link">View my assessment records</Link>}
+    {attempt.result?.passed ? <PurchaseChoices attempt={attempt} /> : <Link href="/assessments/certificates" className="assessment-text-link">View my purchased assessments and certificates</Link>}
   </>}</div>;
 }
 
