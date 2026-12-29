@@ -32,6 +32,7 @@ type Options struct {
 	Identity               *IdentityOptions
 	PasswordChange         http.Handler
 	Payments               *PaymentOptions
+	Assessments            *AssessmentOptions
 	Finance                *FinanceOptions
 	FinanceReports         *FinanceReportOptions
 	FinanceAssets          *FinanceAssetOptions
@@ -275,6 +276,7 @@ func New(o Options) http.Handler {
 	o.FinanceReports.mount(r, o.Identity)
 	o.FinanceAssets.mount(r, o.Identity)
 	MountDiscussions(r, o.Identity, o.Discussions)
+	MountAssessments(r, o.Identity, o.Assessments, o.Origins)
 	MountAnnouncements(r, o.Identity, o.Announcements)
 	MountNotifications(r, o.Identity, o.Notifications)
 	MountFollowup(r, o.Identity, o.Followup)

@@ -1,0 +1,2 @@
+DROP TABLE app.assessment_revocations,app.assessment_certificates,app.assessment_order_items,app.assessment_orders,app.assessment_attempts,app.assessment_publications,app.assessment_choices,app.assessment_offers,app.assessment_banks;
+DROP FUNCTION app.immutable_assessment_order_terms();

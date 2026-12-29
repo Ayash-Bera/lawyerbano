@@ -143,7 +143,8 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 			if event.Payment != nil && event.Refund.PaymentID != event.Payment.ID {
 				return "", checkout.ErrConflict
 			}
-			rows, err := tx.Query(ctx, `SELECT DISTINCT o.provider_order_id FROM app.payment_observations p JOIN app.financial_operations evidence ON evidence.id=p.id AND evidence.state='confirmed' JOIN app.checkout_orders o ON o.id=p.order_id AND o.merchant_context=p.merchant_context JOIN app.financial_operations current ON current.id=o.change_operation_id AND current.state='confirmed' WHERE p.merchant_context=$1 AND p.payment_id=$2 AND o.provider_order_id IS NOT NULL LIMIT 2`, s.options.MerchantContext, event.Refund.PaymentID)
+			rows, err := tx.Query(ctx, `SELECT DISTINCT o.provider_order_id FROM app.payment_observations p JOIN app.financial_operations evidence ON evidence.id=p.id AND evidence.state='confirmed' JOIN app.checkout_orders o ON o.id=p.order_id AND o.merchant_context=p.merchant_context JOIN app.financial_operations current ON current.id=o.change_operation_id AND current.state='confirmed' WHERE p.merchant_context=$1 AND p.payment_id=$2 AND o.provider_order_id IS NOT NULL
+ UNION SELECT a.provider_order_id FROM app.assessment_orders a JOIN app.financial_operations f ON f.id=a.change_operation_id AND f.state='confirmed' WHERE a.merchant_context=$1 AND a.payment_id=$2 AND a.provider_order_id IS NOT NULL LIMIT 2`, s.options.MerchantContext, event.Refund.PaymentID)
 			if err != nil {
 				return "", err
 			}
@@ -162,12 +163,21 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 		if providerID == "" {
 			return "", checkout.ErrPending
 		}
-		var order string
-		err := tx.QueryRow(ctx, "SELECT id FROM app.checkout_orders WHERE provider_order_id=$1 AND merchant_context=$2", providerID, s.options.MerchantContext).Scan(&order)
-		if errors.Is(err, pgx.ErrNoRows) {
+		rows, err := tx.Query(ctx, "SELECT id::text FROM app.checkout_orders WHERE provider_order_id=$1 AND merchant_context=$2 UNION ALL SELECT id::text FROM app.assessment_orders WHERE provider_order_id=$1 AND merchant_context=$2 LIMIT 2", providerID, s.options.MerchantContext)
+		if err != nil {
+			return "", err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return "", err
+		}
+		if len(ids) == 0 {
 			return "", checkout.ErrPending
 		}
-		return order, err
+		if len(ids) != 1 {
+			return "", checkout.ErrConflict
+		}
+		return ids[0], nil
 	})
 }
 func (s *PaymentStore) CompleteEvent(ctx context.Context, id string) error {
@@ -187,6 +197,9 @@ func (s *PaymentStore) EnqueueReconciliation(ctx context.Context) error {
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `WITH due AS (SELECT id FROM app.checkout_orders WHERE dispatch_state IN ('unknown','associated') AND (reconcile_enqueued_at IS NULL OR reconcile_enqueued_at<clock_timestamp()-interval '5 minutes') ORDER BY reconcile_enqueued_at NULLS FIRST,id LIMIT 100 FOR UPDATE SKIP LOCKED), marked AS (UPDATE app.checkout_orders o SET reconcile_enqueued_at=clock_timestamp() FROM due WHERE o.id=due.id RETURNING o.id) SELECT app.enqueue_payment_job('payment_reconcile',id) FROM marked`)
 		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx, `WITH due AS (SELECT id FROM app.assessment_orders WHERE dispatch_state IN ('unknown','associated') AND (reconcile_enqueued_at IS NULL OR reconcile_enqueued_at<clock_timestamp()-interval '5 minutes') ORDER BY reconcile_enqueued_at NULLS FIRST,id LIMIT 100 FOR UPDATE SKIP LOCKED), marked AS (UPDATE app.assessment_orders o SET reconcile_enqueued_at=clock_timestamp() FROM due WHERE o.id=due.id RETURNING o.id) SELECT app.enqueue_payment_job('payment_reconcile',id) FROM marked`); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `WITH due AS (SELECT id FROM app.payment_events WHERE processed_at IS NULL AND NOT conflict AND (reconcile_enqueued_at IS NULL OR reconcile_enqueued_at<clock_timestamp()-interval '5 minutes') ORDER BY reconcile_enqueued_at NULLS FIRST,id LIMIT 100 FOR UPDATE SKIP LOCKED), marked AS (UPDATE app.payment_events e SET reconcile_enqueued_at=clock_timestamp() FROM due WHERE e.id=due.id RETURNING e.id) SELECT app.enqueue_payment_job('payment_event',id) FROM marked`)

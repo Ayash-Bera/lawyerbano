@@ -1,0 +1,379 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
+	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
+	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/payments"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+type assessmentOrderCreated struct {
+	ID, AccountID, AttemptID, Merchant, Receipt string
+	Choice                                      assessments.Choice
+	CreatedAt, ExpiresAt                        time.Time
+	Epoch                                       int64
+}
+type assessmentOrderState struct {
+	OrderID                                      string
+	Revision                                     int64
+	Status, Dispatch, ProviderOrderID, PaymentID string
+	RefundedPaise                                int64
+	Observation                                  *payments.VerifiedObservation `json:",omitempty"`
+}
+type assessmentStoredOrder struct {
+	Created    assessmentOrderCreated
+	State      assessmentOrderState
+	View       assessments.Order
+	CapturedBy time.Time
+	Ambiguous  bool
+}
+
+func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (assessmentStoredOrder, error) {
+	var v assessmentStoredOrder
+	var snapshot []byte
+	var change string
+	c, st := &v.Created, &v.State
+	err := tx.QueryRow(ctx, `SELECT id,account_id,attempt_id,merchant_context,receipt,snapshot,created_at,expires_at,coalesce(provider_order_id,''),dispatch_state,status,coalesce(payment_id,''),refunded_paise,revision,change_operation_id FROM app.assessment_orders WHERE id=$1 FOR UPDATE`, id).Scan(&c.ID, &c.AccountID, &c.AttemptID, &c.Merchant, &c.Receipt, &snapshot, &c.CreatedAt, &c.ExpiresAt, &st.ProviderOrderID, &st.Dispatch, &st.Status, &st.PaymentID, &st.RefundedPaise, &st.Revision, &change)
+	if err != nil {
+		return v, assessmentMissing(err)
+	}
+	st.OrderID = id
+	if json.Unmarshal(snapshot, &c.Choice) != nil || c.Choice.Validate() != nil {
+		return v, checkout.ErrRecovery
+	}
+	if err = tx.QueryRow(ctx, "SELECT epoch FROM app.financial_operations WHERE id=$1", id).Scan(&c.Epoch); err != nil {
+		return v, err
+	}
+	if err = assessmentReceipt(ctx, tx, id, "assessment_order", *c); err != nil {
+		return v, err
+	}
+	var epoch int64
+	if err = tx.QueryRow(ctx, "SELECT epoch FROM app.recovery_barrier WHERE singleton").Scan(&epoch); err != nil || epoch != c.Epoch {
+		return v, checkout.ErrRecovery
+	}
+	own, _ := ctx.Value(assessmentOperationContext{}).(string)
+	rows, err := tx.Query(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE order_id=$1 AND NOT (id::text=$2 AND state='prepared') AND kind IN ('assessment_dispatch','assessment_associate','assessment_observe','assessment_revoke','assessment_unsent') ORDER BY id", id, own)
+	if err != nil {
+		return v, err
+	}
+	ops, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (financialOperation, error) { return scanFinancial(row) })
+	if err != nil {
+		return v, err
+	}
+	expected := assessmentOrderState{OrderID: id, Revision: 1, Status: "pending", Dispatch: "prepared"}
+	latest := id
+	for _, op := range ops {
+		if validateCertificateReadFinancialOriginal(op) != nil {
+			return v, checkout.ErrRecovery
+		}
+		var result financialResult
+		if json.Unmarshal(op.Result, &result) != nil {
+			return v, checkout.ErrRecovery
+		}
+		if result.Error != "" {
+			continue
+		}
+		var state assessmentOrderState
+		if json.Unmarshal(result.Data, &state) != nil || state.OrderID != id || state.Revision < 2 {
+			return v, checkout.ErrRecovery
+		}
+		if observed := state.Observation; observed != nil && observed.Payment.Captured && (observed.Payment.Status == "captured" || observed.Payment.Status == "refunded") {
+			if st.PaymentID != "" && observed.Payment.ID != st.PaymentID {
+				v.Ambiguous = true
+			}
+			timing := observed.CaptureTiming
+			if observed.Payment.ID == st.PaymentID && timing.Kind == payments.ServerObserved && timing.Reference != "" && !timing.CapturedBy.IsZero() && (v.CapturedBy.IsZero() || timing.CapturedBy.Before(v.CapturedBy)) {
+				v.CapturedBy = timing.CapturedBy
+			}
+		}
+		if state.Revision > expected.Revision {
+			expected = state
+			latest = op.ID
+		} else if state.Revision == expected.Revision {
+			return v, checkout.ErrRecovery
+		}
+	}
+	expected.Observation = nil
+	if !sameRecoveryHistory(expected, *st) || change != latest {
+		return v, checkout.ErrRecovery
+	}
+	rows, err = tx.Query(ctx, "SELECT offer_id::text,title,amount_paise FROM app.assessment_order_items WHERE order_id=$1 ORDER BY offer_id", id)
+	if err != nil {
+		return v, err
+	}
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (assessments.Item, error) {
+		var i assessments.Item
+		e := row.Scan(&i.OfferID, &i.Title, &i.AmountPaise)
+		return i, e
+	})
+	if err != nil {
+		return v, err
+	}
+	if len(items) != len(c.Choice.Items) {
+		return v, checkout.ErrRecovery
+	}
+	for _, i := range items {
+		found := false
+		for _, want := range c.Choice.Items {
+			if i == want {
+				found = true
+			}
+		}
+		if !found {
+			return v, checkout.ErrRecovery
+		}
+	}
+	v.View = assessments.Order{ID: id, Choice: c.Choice, Status: st.Status, CreatedAt: c.CreatedAt, ExpiresAt: c.ExpiresAt}
+	if err = tx.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&v.View.ServerNow); err != nil {
+		return v, err
+	}
+	if st.Status == "pending" && st.ProviderOrderID != "" && v.View.ServerNow.Before(c.ExpiresAt) {
+		v.View.Checkout = &checkout.CheckoutParameters{KeyID: s.payments.options.KeyID, ProviderOrderID: st.ProviderOrderID, AmountPaise: c.Choice.TotalPaise, Currency: c.Choice.Currency, ExpiresAt: c.ExpiresAt}
+	}
+	return v, nil
+}
+func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session, key string, in assessments.CreateOrder) (out assessments.Order, err error) {
+	if !canonicalID(key) || !canonicalID(in.ChoiceID) || !canonicalID(in.AttemptID) || !in.AcceptTerms {
+		return out, assessments.ErrValidation
+	}
+	_, err = s.change(ctx, session, key, "assessment_order", key, in, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		if e := s.payments.student(ctx, tx, session, true); e != nil {
+			return nil, e
+		}
+		c, e := s.choiceAt(ctx, tx, in.ChoiceID, true)
+		if e != nil {
+			return nil, e
+		}
+		if c.TotalPaise > s.payments.options.MaximumPaise {
+			return nil, assessments.ErrValidation
+		}
+		a, e := s.attemptAt(ctx, tx, in.AttemptID)
+		if e != nil {
+			return nil, e
+		}
+		if a.Owner != session.Account.ID || a.View.Result == nil || !a.View.Result.Passed {
+			return nil, assessments.ErrConflict
+		}
+		included := false
+		for _, i := range c.Items {
+			if i.OfferID == a.View.OfferID {
+				included = true
+			}
+			var exists bool
+			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.assessment_order_items i JOIN app.assessment_orders o ON o.id=i.order_id WHERE o.account_id=$1 AND i.offer_id=$2)`, session.Account.ID, i.OfferID).Scan(&exists); e != nil {
+				return nil, e
+			}
+			if exists {
+				return nil, checkout.ErrPurchaseExists
+			}
+		}
+		if !included {
+			return nil, assessments.ErrValidation
+		}
+		created := assessmentOrderCreated{ID: key, AccountID: session.Account.ID, AttemptID: in.AttemptID, Merchant: s.payments.options.MerchantContext, Receipt: "a_" + strings.ReplaceAll(key, "-", ""), Choice: c}
+		if e = tx.QueryRow(ctx, "SELECT clock_timestamp(),epoch FROM app.recovery_barrier WHERE singleton").Scan(&created.CreatedAt, &created.Epoch); e != nil {
+			return nil, e
+		}
+		created.ExpiresAt = created.CreatedAt.Add(20 * time.Minute)
+		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_orders(id,account_id,choice_id,attempt_id,snapshot,merchant_context,receipt,created_at,expires_at,change_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$1)`, key, session.Account.ID, c.ID, in.AttemptID, assessmentText(c), created.Merchant, created.Receipt, created.CreatedAt, created.ExpiresAt)
+		if e != nil {
+			return nil, e
+		}
+		for _, i := range c.Items {
+			if _, e = tx.Exec(ctx, "INSERT INTO app.assessment_order_items(order_id,offer_id,title,amount_paise) VALUES($1,$2,$3,$4)", key, i.OfferID, i.Title, i.AmountPaise); e != nil {
+				return nil, e
+			}
+		}
+		return created, nil
+	})
+	if err != nil {
+		return out, err
+	}
+	return s.Order(ctx, session, key)
+}
+func (s *AssessmentStore) Order(ctx context.Context, session identity.Session, id string) (out assessments.Order, err error) {
+	if !canonicalID(id) {
+		return out, assessments.ErrValidation
+	}
+	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if e := s.actor(ctx, tx, session, false); e != nil {
+			return e
+		}
+		v, e := s.orderAt(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if v.Created.AccountID != session.Account.ID {
+			return assessments.ErrNotFound
+		}
+		out = v.View
+		return nil
+	})
+	return
+}
+func assessmentWork(v assessmentStoredOrder) assessments.PaymentWork {
+	return assessments.PaymentWork{Order: v.View, AccountID: v.Created.AccountID, Receipt: v.Created.Receipt, Merchant: v.Created.Merchant, ProviderOrderID: v.State.ProviderOrderID, Dispatch: v.State.Dispatch, Epoch: v.Created.Epoch}
+}
+func (s *AssessmentStore) Work(ctx context.Context, id string) (out assessments.PaymentWork, err error) {
+	if !canonicalID(id) {
+		return out, assessments.ErrValidation
+	}
+	err = s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		v, e := s.orderAt(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		out = assessmentWork(v)
+		return nil
+	})
+	return
+}
+func assessmentWriteState(ctx context.Context, tx pgx.Tx, key string, state assessmentOrderState) error {
+	_, err := tx.Exec(ctx, `UPDATE app.assessment_orders SET status=$2,dispatch_state=$3,provider_order_id=nullif($4,''),payment_id=nullif($5,''),refunded_paise=$6,revision=$7,change_operation_id=$8 WHERE id=$1`, state.OrderID, state.Status, state.Dispatch, state.ProviderOrderID, state.PaymentID, state.RefundedPaise, state.Revision, key)
+	return err
+}
+func (s *AssessmentStore) Claim(ctx context.Context, session identity.Session, id string) (work assessments.PaymentWork, claimed bool, err error) {
+	if _, err = s.Order(ctx, session, id); err != nil {
+		return
+	}
+	key := uuid.NewString()
+	// Each contender owns a distinct journal operation. A replay cannot claim twice.
+	_, err = s.change(ctx, session, key, "assessment_dispatch", id, struct{ ID string }{id}, false, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		if e := s.payments.student(ctx, tx, session, true); e != nil {
+			return nil, e
+		}
+		v, e := s.orderAt(ctx, tx, id)
+		if e != nil {
+			return nil, e
+		}
+		if v.Created.AccountID != session.Account.ID {
+			return nil, assessments.ErrNotFound
+		}
+		if _, e = s.choiceAt(ctx, tx, v.Created.Choice.ID, true); e != nil {
+			return nil, e
+		}
+		if v.State.Dispatch != "prepared" || !v.View.ServerNow.Before(v.Created.ExpiresAt) {
+			return nil, assessments.ErrConflict
+		}
+		v.State.Dispatch = "unknown"
+		v.State.Revision++
+		claimed = true
+		return v.State, assessmentWriteState(ctx, tx, key, v.State)
+	})
+	if errors.Is(err, assessments.ErrConflict) {
+		err = nil
+		claimed = false
+	}
+	if err != nil {
+		claimed = false
+		return
+	}
+	work, err = s.Work(ctx, id)
+	return
+}
+func (s *AssessmentStore) paymentChange(ctx context.Context, id, kind string, body any, apply func(context.Context, pgx.Tx, assessmentStoredOrder) (assessmentOrderState, error)) error {
+	work, err := s.Work(ctx, id)
+	if err != nil {
+		return err
+	}
+	key := uuid.NewString()
+	_, err = s.payments.critical(ctx, key, kind, work.AccountID, id, body, nil, func(ctx context.Context, tx pgx.Tx) (any, error) {
+		ctx = context.WithValue(ctx, assessmentOperationContext{}, key)
+		v, e := s.orderAt(ctx, tx, id)
+		if e != nil {
+			return nil, e
+		}
+		state, e := apply(ctx, tx, v)
+		if e != nil {
+			return nil, e
+		}
+		state.Revision = v.State.Revision + 1
+		return state, assessmentWriteState(ctx, tx, key, state)
+	})
+	return err
+}
+func (s *AssessmentStore) Associate(ctx context.Context, id string, p payments.ProviderOrder) error {
+	return s.paymentChange(ctx, id, "assessment_associate", p, func(_ context.Context, _ pgx.Tx, v assessmentStoredOrder) (assessmentOrderState, error) {
+		st := v.State
+		if st.Dispatch == "prepared" || !assessments.Matches(assessmentWork(v), p) || (st.ProviderOrderID != "" && st.ProviderOrderID != p.ID) {
+			return st, assessments.ErrConflict
+		}
+		st.ProviderOrderID = p.ID
+		st.Dispatch = "associated"
+		return st, nil
+	})
+}
+func (s *AssessmentStore) Observe(ctx context.Context, id string, observation payments.VerifiedObservation) error {
+	return s.paymentChange(ctx, id, "assessment_observe", observation, func(_ context.Context, _ pgx.Tx, v assessmentStoredOrder) (assessmentOrderState, error) {
+		st := v.State
+		w := assessmentWork(v)
+		p := observation.Payment
+		if !assessments.Matches(w, observation.Order) || observation.Order.ID != st.ProviderOrderID || p.OrderID != st.ProviderOrderID || p.ID == "" || p.MerchantContext != w.Merchant || p.Total.AmountPaise != w.Order.Choice.TotalPaise || p.Total.Currency != w.Order.Choice.Currency {
+			return st, assessments.ErrConflict
+		}
+		if timing := observation.CaptureTiming; timing.Kind != payments.ServerObserved || timing.Reference == "" || timing.CapturedBy.IsZero() || timing.CapturedBy.After(v.View.ServerNow) {
+			observation.CaptureTiming = payments.CaptureEvidence{}
+		}
+		st.Observation = &observation
+		if st.Status == "revoked" {
+			return st, nil
+		}
+		if !p.Captured || (p.Status != "captured" && p.Status != "refunded") {
+			return st, nil
+		}
+		if st.PaymentID != "" && st.PaymentID != p.ID {
+			st.Status = "held"
+			return st, nil
+		}
+		st.PaymentID = p.ID
+		if !observation.RefundsComplete {
+			st.Status = "held"
+			return st, nil
+		}
+		sum := int64(0)
+		seen := map[string]bool{}
+		for _, r := range observation.Refunds {
+			if r.ID == "" || seen[r.ID] || r.PaymentID != p.ID || r.Total.Currency != p.Total.Currency || r.Total.AmountPaise <= 0 || r.Total.AmountPaise > p.Total.AmountPaise-sum {
+				return st, assessments.ErrConflict
+			}
+			seen[r.ID] = true
+			if r.Status == "processed" {
+				sum += r.Total.AmountPaise
+			}
+		}
+		if sum != observation.ProcessedRefundPaise || sum != p.AmountRefundedPaise || sum < st.RefundedPaise {
+			st.Status = "held"
+			return st, nil
+		}
+		st.RefundedPaise = sum
+		if sum > 0 || p.Status == "refunded" {
+			st.Status = "revoked"
+			return st, nil
+		}
+		if v.Ambiguous {
+			st.Status = "held"
+			return st, nil
+		}
+		if st.Status == "paid" {
+			return st, nil
+		}
+		capture := v.CapturedBy
+		if timing := observation.CaptureTiming; timing.Kind == payments.ServerObserved && timing.Reference != "" && !timing.CapturedBy.IsZero() && !timing.CapturedBy.After(v.View.ServerNow) && (capture.IsZero() || timing.CapturedBy.Before(capture)) {
+			capture = timing.CapturedBy
+		}
+		if capture.IsZero() || capture.After(v.View.ServerNow) || !capture.Before(v.Created.ExpiresAt) {
+			st.Status = "held"
+			return st, nil
+		}
+		st.Status = "paid"
+		return st, nil
+	})
+}

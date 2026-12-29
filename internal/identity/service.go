@@ -488,6 +488,9 @@ func allowedReturnPath(value string) bool {
 }
 
 func purchaseReturnPath(value string) bool {
+	if assessmentReturnPath(value) {
+		return true
+	}
 	var id string
 	switch {
 	case strings.HasPrefix(value, "/checkout?batch="):

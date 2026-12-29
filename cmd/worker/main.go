@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/announcements"
+	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificatebootstrap"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
@@ -52,6 +53,7 @@ func run() error {
 	var accounts *db.IdentityStore
 	var financial *db.PaymentStore
 	var service *checkout.Service
+	var assessmentService *assessments.Service
 	financeJobs := financeJobHandler{reports: cfg.Finance.Reports, assets: cfg.Finance.Assets}
 	if cfg.Payments.Configured {
 		securityJournal, err := recovery.NewR2Journal(cfg.Identity.Journal)
@@ -69,6 +71,7 @@ func run() error {
 		accounts = db.NewIdentityStore(pool, securityJournal)
 		financial = db.NewPaymentStore(pool, accounts, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
 		service = checkout.NewService(financial, provider)
+		assessmentService = assessments.NewService(db.NewAssessmentStore(financial, cfg.Environment == "production"), provider)
 		financeJobs.store = financial
 		if cfg.Finance.Reports {
 			financeJobs.report = finance.NewReportService(financial, provider).Process
@@ -159,7 +162,16 @@ func run() error {
 				return err
 			}
 		}
-		if err := service.Reconcile(ctx, id); err != nil {
+		assessmentOrder, err := financial.IsAssessmentOrder(ctx, id)
+		if err != nil {
+			return err
+		}
+		if assessmentOrder {
+			err = assessmentService.Reconcile(ctx, id)
+		} else {
+			err = service.Reconcile(ctx, id)
+		}
+		if err != nil {
 			return err
 		}
 		if message.Kind == "payment_event" {

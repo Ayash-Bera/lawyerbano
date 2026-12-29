@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
+	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
 	"github.com/Ayash-Bera/lawyerbano/internal/attachmentruntime"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificatebootstrap"
 	"github.com/Ayash-Bera/lawyerbano/internal/certificateruntime"
@@ -57,6 +58,7 @@ func run() error {
 	var accounts *api.IdentityOptions
 	var passwordEvents http.Handler
 	var paymentAPI *api.PaymentOptions
+	var assessmentAPI *api.AssessmentOptions
 	var financeAPI *api.FinanceOptions
 	var reportAPI *api.FinanceReportOptions
 	var assetAPI *api.FinanceAssetOptions
@@ -111,6 +113,8 @@ func run() error {
 			}
 			financial = db.NewPaymentStore(pool, repository, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
 			purchaseService := checkout.NewService(financial, paymentProvider)
+			assessmentStore := db.NewAssessmentStore(financial, cfg.Environment == "production")
+			assessmentAPI = &api.AssessmentOptions{Repository: assessmentStore, RateLimiter: store, Service: assessments.NewService(assessmentStore, paymentProvider), Secure: cfg.Environment == "production", PaymentsEnabled: cfg.Payments.Enabled}
 			paymentAPI = &api.PaymentOptions{Enabled: cfg.Payments.Enabled, Repository: financial, Provider: paymentProvider, Service: purchaseService}
 			paymentAPI.SetReady(financial.CheckHistory(ctx) == nil)
 			financeAPI = &api.FinanceOptions{Enabled: cfg.Finance.Refunds, Repository: financial, Service: finance.NewRefundService(financial, paymentProvider, purchaseService)}
@@ -208,7 +212,7 @@ func run() error {
 	if cfg.Environment == "production" {
 		host = ""
 	}
-	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, CallbackTrustedProxies: cfg.CallbackTrustedProxies, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Media: mediaAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI, Operations: operationsAPI, Certificates: certificateRuntime.API()}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: serverWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
+	server := &http.Server{Addr: net.JoinHostPort(host, strconv.Itoa(cfg.Port)), Handler: api.New(api.Options{Catalog: store, Leads: store, Ready: pool.Ping, Origins: cfg.AllowedOrigins, CallbackTrustedProxies: cfg.CallbackTrustedProxies, Logger: log, Identity: accounts, PasswordChange: passwordEvents, Payments: paymentAPI, Assessments: assessmentAPI, Finance: financeAPI, FinanceReports: reportAPI, FinanceAssets: assetAPI, Scheduling: scheduleAPI, Live: liveAPI, LiveWebhooks: webhookAPI, Discussions: discussionAPI, Announcements: announcementAPI, Coursework: courseworkAPI, Attachments: attachmentAPI, Media: mediaAPI, Notifications: notificationAPI, Followup: followupAPI, Teaching: teachingAPI, Operations: operationsAPI, Certificates: certificateRuntime.API()}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: serverWriteTimeout, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10, BaseContext: func(net.Listener) context.Context { return ctx }}
 	server.Handler, err = api.IsolatedFilesHost(server.Handler, api.IsolatedFilesOptions{Attachments: attachmentAPI, Certificates: certificateRuntime.API(), CertificateOrigin: cfg.Certificates.FilesOrigin, AppOrigins: append(append([]string{}, cfg.AllowedOrigins...), cfg.Identity.FrontendOrigin, cfg.Identity.CallbackURL)})
 	if err != nil {
 		return fmt.Errorf("initialize isolated file delivery: %w", err)
