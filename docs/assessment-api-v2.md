@@ -43,7 +43,7 @@ Create, verify and reconcile may return 202 with the current order when provider
 
 `Entitlement` is `offer_id,title,order_id,state,passed,certificate_id:null|string,attempt_id:null|string`. State uses payment_state values with `paid` represented as `active`. Pending orders are included. For an active item, attempt_id is the latest verified paid attempt and supports resume from another browser. Buying a bundle never marks its items passed. Inactive items expose neither a resumable attempt nor an active pass.
 
-Additional errors: 403 `assessment_access_denied`; 409 `assessment_legacy_attempt`. Existing 409 `operation_conflict`/`attempt_limit`, 404 ownership isolation, identity, rate limiting and recovery errors remain unchanged. A stale submit checks revision before reserving its stable completion operation, allowing a later valid submission. Refresh or submission resumes interrupted completion receipts before returning any content.
+Additional errors: 403 `assessment_access_denied`; 409 `assessment_legacy_attempt`. Existing 409 `operation_conflict`/`attempt_limit`, 404 ownership isolation, identity, rate limiting and recovery errors remain unchanged. A stale submit checks revision before reserving its stable completion operation, allowing a later valid submission. Refresh or submission resumes interrupted completion receipts before returning any content. A reconciled completion abort permits a successor only after its original receipt is verified. Recovery preserves the same attempt, saved answers, deadline and consumed allowance.
 
 ## Certificate document
 

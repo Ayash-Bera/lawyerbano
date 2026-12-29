@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -249,6 +250,40 @@ func (s *AssessmentStore) legacyFundingAt(ctx context.Context, tx pgx.Tx, accoun
 func assessmentCompletionKey(id string) string {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("lawyerbano/assessment/complete/"+id)).String()
 }
+
+type assessmentCompletion struct {
+	ID      string
+	Pending bool
+}
+
+func assessmentCompletionAt(ctx context.Context, tx pgx.Tx, account, attempt string) (assessmentCompletion, error) {
+	key := assessmentCompletionKey(attempt)
+	for n := 0; n < 100; n++ {
+		o, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1", key))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return assessmentCompletion{ID: key}, nil
+		}
+		if err != nil {
+			return assessmentCompletion{}, err
+		}
+		if o.ActorID != account {
+			return assessmentCompletion{}, assessments.ErrNotFound
+		}
+		if o.Kind != "assessment_bind" || o.OrderID != "" {
+			return assessmentCompletion{}, checkout.ErrRecovery
+		}
+		if o.State != "confirmed" || string(o.Result) != `{"error":"operation_aborted"}` {
+			return assessmentCompletion{ID: key, Pending: o.State != "confirmed"}, nil
+		}
+		var intent struct{ Request json.RawMessage }
+		if validateCertificateReadFinancialOriginal(o) != nil || json.Unmarshal(o.Intent, &intent) != nil || !bytes.Equal(intent.Request, assessmentJSON(struct{ ID string }{attempt})) {
+			return assessmentCompletion{}, checkout.ErrRecovery
+		}
+		key = uuid.NewSHA1(uuid.NameSpaceOID, []byte("lawyerbano/assessment/complete-retry/"+attempt+"/"+key)).String()
+	}
+	return assessmentCompletion{}, checkout.ErrRecovery
+}
+
 func (s *AssessmentStore) complete(ctx context.Context, session identity.Session, id string, revision int64, expiredOnly bool) error {
 	for n := 0; ; n++ {
 		err := s.completeOnce(ctx, session, id, revision, expiredOnly)
@@ -270,9 +305,15 @@ func (s *AssessmentStore) complete(ctx context.Context, session identity.Session
 	}
 }
 func (s *AssessmentStore) completeOnce(ctx context.Context, session identity.Session, id string, revision int64, expiredOnly bool) error {
-	key := assessmentCompletionKey(id)
+	completion, err := withTx(ctx, s.payments.pool, func(ctx context.Context, tx pgx.Tx) (assessmentCompletion, error) {
+		return assessmentCompletionAt(ctx, tx, session.Account.ID, id)
+	})
+	if err != nil {
+		return err
+	}
+	key := completion.ID
 	ctx = context.WithValue(ctx, assessmentOperationContext{}, key)
-	_, err := s.payments.criticalReview(ctx, key, "assessment_bind", session, "", nil, struct{ ID string }{id}, func(ctx context.Context, tx pgx.Tx) error {
+	_, err = s.payments.criticalReview(ctx, key, "assessment_bind", session, "", nil, struct{ ID string }{id}, func(ctx context.Context, tx pgx.Tx) error {
 		a, e := s.paidAttemptAt(ctx, tx, session, id)
 		if e != nil {
 			return e
@@ -304,8 +345,18 @@ func (s *AssessmentStore) completeOnce(ctx context.Context, session identity.Ses
 		e = tx.QueryRow(ctx, `UPDATE app.assessment_attempts SET status=CASE WHEN deadline_at<=clock_timestamp() THEN 'timed_out' ELSE 'submitted' END,result=$2,revision=$3,bind_operation_id=$4 WHERE id=$1 RETURNING status,clock_timestamp()`, id, assessmentText(result), a.View.Revision, key).Scan(&a.View.Status, &a.View.ServerNow)
 		return a.binding(), e
 	}, func(ctx context.Context, tx pgx.Tx, _ financialAuthorityPhase) error {
-		_, e := s.paidAttemptAt(ctx, tx, session, id)
-		return e
+		if _, e := s.paidAttemptAt(ctx, tx, session, id); e != nil {
+			return e
+		}
+		// Recheck the abort chain under the verified history locks before any write or replay.
+		current, e := assessmentCompletionAt(ctx, tx, session.Account.ID, id)
+		if e != nil {
+			return e
+		}
+		if current.ID != key {
+			return checkout.ErrRecovery
+		}
+		return nil
 	})
 	return err
 }
@@ -317,11 +368,13 @@ func (s *AssessmentStore) attemptChange(ctx context.Context, session identity.Se
 		return out, assessments.ErrUnavailable
 	}
 	// This probe routes a retry only. All content and authority are checked below.
-	var pending bool
-	if err = s.payments.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.financial_operations WHERE id=$1 AND state<>'confirmed')", assessmentCompletionKey(id)).Scan(&pending); err != nil {
+	completion, err := withTx(ctx, s.payments.pool, func(ctx context.Context, tx pgx.Tx) (assessmentCompletion, error) {
+		return assessmentCompletionAt(ctx, tx, session.Account.ID, id)
+	})
+	if err != nil {
 		return out, err
 	}
-	if pending {
+	if completion.Pending {
 		if err = s.complete(ctx, session, id, 0, false); err != nil {
 			return out, err
 		}
