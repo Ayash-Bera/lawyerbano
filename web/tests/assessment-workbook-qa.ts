@@ -12,7 +12,12 @@ export const workbookQAInfoSchema = z.object({
 type Question = AssessmentAttempt["questions"][number] & { correct_option_id: string; topic_id: string; review_status: string };
 export type WorkbookBank = { id: string; subject_id: string; questions: Question[] };
 type Package = { drafts: { bank?: WorkbookBank; offer?: AssessmentOffer; choice?: AssessmentChoice }[]; publications: unknown[] };
-export const contentDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function ordered(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([left], [right]) => left.localeCompare(right)).map(([key, item]) => [key, ordered(item)]));
+  return value;
+}
+export const contentDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(ordered(value))).digest("hex");
 const route = (offer: AssessmentOffer) => `${offer.quiz?.audience}/${offer.quiz?.advocate_field ?? ""}`;
 
 export async function loadWorkbookQA(path: string, expectedHash: string, offers: AssessmentOffer[], choices: AssessmentChoice[]) {
