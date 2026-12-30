@@ -32,6 +32,20 @@ function setup(children: React.ReactNode, handle: (url: URL, init: RequestInit) 
   render(<SessionProvider controller={controller}>{children}</SessionProvider>);
   return controller;
 }
+it("keeps a large question map accessible without saving answers when navigating", async () => {
+  const attempt = assessmentAttemptFixture();
+  attempt.questions = Array.from({ length: 15 }, (_, index) => ({ ...attempt.questions[0], id: `q${index + 1}`, prompt: `Practice question ${index + 1}` }));
+  const mutations: string[] = [];
+  setup(<AttemptRunner initial={{ attempt, receivedAt: performance.now() }} />, (_url, init) => { if (init.method && init.method !== "GET") mutations.push(init.method); return undefined; });
+  const disclosure = screen.getByText("Jump to a question");
+  expect(disclosure.closest("details")).not.toHaveAttribute("open");
+  await userEvent.click(disclosure);
+  expect(disclosure.closest("details")).toHaveAttribute("open");
+  await userEvent.click(screen.getByRole("button", { name: "Question 15, unanswered" }));
+  expect(screen.getByRole("heading", { name: "Practice question 15" })).toBeVisible();
+  expect(screen.getByText("0 of 15 answers saved")).toBeVisible();
+  expect(mutations).toEqual([]);
+});
 it("serializes answer saves and reloads the authoritative state after a lost save response", async () => {
   const attempt = assessmentAttemptFixture();
   const saves: unknown[] = [];

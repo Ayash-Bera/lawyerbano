@@ -226,6 +226,7 @@
 .assessment-saved-progress::-moz-progress-bar { background: var(--foreground); }
 .assessment-site .assessment-small-heading { font-family: Inter, Arial, sans-serif; font-size: 15px; font-weight: 600; }
 .assessment-question-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 20px; }
+.assessment-question-map { margin-top: 12px; font-size: 13px; }
 .assessment-question-nav button { border: 1px solid var(--input); border-radius: 8px; font-size: 13px; background: var(--card); }
 .assessment-question-nav button.is-answered { background: var(--foreground); color: var(--background); border-color: var(--foreground); }
 .assessment-question-nav button[aria-current] { outline: 2px solid var(--ring); outline-offset: 3px; }
@@ -379,7 +380,7 @@
   .assessment-attempt-layout { margin-top: 16px; gap: 16px; }
   .assessment-progress-card { display: grid; grid-template-columns: 1fr auto; gap: 8px; padding: 16px; align-items: center; }
   .assessment-progress-label { margin: 0; text-align: right; }
-  .assessment-progress-card > progress, .assessment-progress-card > p, .assessment-progress-card > nav { grid-column: 1 / -1; margin: 0; }
+  .assessment-progress-card > progress, .assessment-progress-card > p, .assessment-progress-card > nav, .assessment-progress-card > details { grid-column: 1 / -1; margin: 0; }
   .assessment-saved-progress { height: 4px; }
   .assessment-question-nav { gap: 8px; }
   .assessment-question { padding: 20px; }
