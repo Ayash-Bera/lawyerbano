@@ -4,6 +4,8 @@ The Cashfree adapter is for new assessment purchases. Existing course checkout a
 
 This work is local implementation with HTTP loopback fixtures. It does not establish merchant activation, working Cashfree credentials, sandbox checkout, bank settlement, provider webhook delivery or a production deployment.
 
+Migration `054` belongs to the local candidate and has not been applied to hosted databases. An authorized release must coordinate the migration with compatible API, frontend and worker versions before enabling Cashfree. Its down migration refuses once gateway-bound assessment history exists, including Cashfree orders. Older API versions cannot safely interpret Cashfree records, so reverting application binaries alone is not a safe rollback. The external validation and release gates below still apply.
+
 ## Observed external blockers
 
 The read-only audit on 30 December 2026 reached only the [Cashfree sign-in page](https://merchant.cashfree.com/auth/login). No signed-in merchant account, activation status, keys or webhook settings were verified. The configured Railway bundles and API services had no payment-provider or payment-release variables. This describes what was observable, not whether the business has an account elsewhere.
