@@ -16,6 +16,14 @@ import { Button } from "../ui/button";
 import { AssessmentBack, AssessmentError, AssessmentLoading, AssessmentJourney, ChoiceSummary, TrainingNotice } from "./common";
 
 type TimedOrder = { order: AssessmentOrder; receivedAt: number };
+type CheckoutProvider = "cashfree" | "razorpay";
+declare global {
+  interface Window {
+    Cashfree?: (options: { mode: "sandbox" | "production" }) => {
+      checkout: (options: { paymentSessionId: string; redirectTarget: "_self" }) => Promise<unknown>;
+    };
+  }
+}
 
 export function AssessmentCheckoutPage({ id }: { id: string }) {
   const { state } = useSession();
@@ -41,7 +49,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
   const [error, setError] = useState<unknown>();
   const [pendingCheck, setPendingCheck] = useState(false);
   const [message, setMessage] = useState("");
-  const [loadScript, setLoadScript] = useState(false);
+  const [loadScript, setLoadScript] = useState<CheckoutProvider | null>(null);
   const [scriptFailed, setScriptFailed] = useState(false);
   const [remaining, setRemaining] = useState(() => secondsLeft(initial));
   const flight = useRef(false);
@@ -72,17 +80,22 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
   }
   useEffect(() => { live.current = true; return () => { live.current = false; intent.current = false; instance.current?.close?.(); }; }, []);
   useEffect(() => { const timer = window.setInterval(() => setRemaining(secondsLeft(snapshot)), 1000); return () => window.clearInterval(timer); }, [snapshot]);
+  async function refreshPayment() {
+    const receivedAt = performance.now();
+    let result = await controller.request(csrf => controller.client.assessments.reconcile(order.id, csrf));
+    if (!current()) return;
+    if (order.checkout?.provider === "cashfree") result = await controller.request(() => controller.client.assessments.order(order.id));
+    if (!current()) return;
+    accept({ ...result, receivedAt });
+    clearRecovery(openedKey);
+    await recovery.refetch();
+    if (current()) setMessage("The server returned the current order status. A pending order does not confirm payment.");
+  }
   async function check() {
     if (flight.current) return;
     flight.current = true; setBusy(true); setError(undefined);
     try {
-      const receivedAt = performance.now();
-      const result = await controller.request(csrf => controller.client.assessments.reconcile(order.id, csrf));
-      if (!current()) return;
-      accept({ ...result, receivedAt });
-      clearRecovery(openedKey);
-      await recovery.refetch();
-      setMessage("The server returned the current order status. A pending order does not confirm payment.");
+      await refreshPayment();
     } catch (failure) { recordError(failure); }
     finally { flight.current = false; if (current()) setBusy(false); }
   }
@@ -100,7 +113,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
     finally { flight.current = false; if (current()) setBusy(false); }
   }
   async function verify(value: unknown, prepared: AssessmentOrder) {
-    if (!current()) return;
+    if (!current() || prepared.checkout?.provider === "cashfree") return;
     const parsed = paymentProofSchema.safeParse(value);
     if (!parsed.success || parsed.data.razorpay_order_id !== prepared.checkout?.provider_order_id) { setError(new ApiError("invalid_response")); return; }
     if (proofs.current.has(parsed.data.razorpay_payment_id)) return;
@@ -127,14 +140,24 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       if (!current() || !intent.current) return;
       if (!capabilities.checkout || prepared.status !== "pending" || !prepared.checkout || prepared.choice.nonproduction || readRecovery(openedKey, z.literal(true))) throw new ApiError("checkout_unavailable", 503);
       if (secondsLeft(timed) <= 0) throw new ApiError("quote_expired", 409);
-      if (!window.Razorpay) throw new ApiError("checkout_script_unavailable");
+      const checkout = prepared.checkout;
+      if (checkout.provider === "cashfree" ? !window.Cashfree : !window.Razorpay) throw new ApiError("checkout_script_unavailable");
       writeRecovery(openedKey, true);
       await recovery.refetch();
       if (!current() || secondsLeft(timed) <= 0) return;
       intent.current = false;
-      const payment = new window.Razorpay({
-        key: prepared.checkout.key_id, order_id: prepared.checkout.provider_order_id,
-        amount: prepared.checkout.amount_paise, currency: prepared.checkout.currency,
+      if (checkout.provider === "cashfree") {
+        const cashfree = window.Cashfree!({ mode: checkout.environment });
+        if (!current() || secondsLeft(timed) <= 0) return;
+        await cashfree.checkout({ paymentSessionId: checkout.payment_session_id, redirectTarget: "_self" });
+        if (!current()) return;
+        setMessage("Checking payment with the server...");
+        await refreshPayment();
+        return;
+      }
+      const payment = new window.Razorpay!({
+        key: checkout.key_id, order_id: checkout.provider_order_id,
+        amount: checkout.amount_paise, currency: checkout.currency,
         name: "LawyerBano", description: prepared.choice.title,
         theme: { color: "#14263D" },
         handler: (proof: unknown) => { void verify(proof, prepared); },
@@ -143,14 +166,15 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       payment.on("payment.failed", () => { if (current()) setMessage("The provider reported a payment problem. Check the existing order before trying again."); });
       instance.current = payment;
       payment.open();
-    } catch (failure) { intent.current = false; if (current()) setError(failure); }
+    } catch (failure) { intent.current = false; recordError(failure); }
     finally { flight.current = false; if (current()) setBusy(false); }
   }
   function start() {
     if (busy || flight.current || intent.current) return;
     intent.current = true;
-    if (window.Razorpay) void openPrepared();
-    else { setLoadScript(true); setBusy(true); }
+    const provider = order.checkout?.provider ?? "razorpay";
+    if (provider === "cashfree" ? window.Cashfree : window.Razorpay) void openPrepared();
+    else { setLoadScript(provider); setBusy(true); }
   }
   const canPay = order.status === "pending" && !!order.checkout && remaining > 0 && !order.choice.nonproduction && capability.data?.checkout && !capability.isFetching && !capability.isError && !recovery.isPending && !recovery.isError && !recovery.data?.opened && !scriptFailed && error === undefined;
   return <div className="assessment-two-column">
@@ -165,7 +189,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       {order.status === "pending" && capability.isError && <div className="mt-5"><AssessmentError error={capability.error} retry={() => void capability.refetch()} /></div>}
       {order.status === "pending" && !capability.isFetching && !capability.isError && !capability.data?.checkout && <p className="text-sm text-muted-foreground mt-5">Payment service is currently unavailable. Your existing order can still be checked.</p>}
     </section>{message && <p className="assessment-notice" role="status">{message}</p>}{error !== undefined && <AssessmentError error={error} />}</div>
-    {loadScript && <Script src="https://checkout.razorpay.com/v1/checkout.js" strategy="afterInteractive" onReady={() => void openPrepared()} onError={() => { intent.current = false; setBusy(false); setScriptFailed(true); setMessage("The payment window could not load. Refresh and check this existing order before opening payment again."); }} />}
+    {loadScript && <Script src={loadScript === "cashfree" ? "https://sdk.cashfree.com/js/v3/cashfree.js" : "https://checkout.razorpay.com/v1/checkout.js"} strategy="afterInteractive" onReady={() => void openPrepared()} onError={() => { intent.current = false; if (!current()) return; setBusy(false); setScriptFailed(true); setMessage("The payment window could not load. Refresh and check this existing order before opening payment again."); }} />}
   </div>;
 }
 

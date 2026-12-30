@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { assessmentAttemptSchema, assessmentChoiceSchema, assessmentOrderSchema, assessmentRemainingSeconds, assessmentStartSchema } from "./assessments-contract";
+import { assessmentAttemptSchema, assessmentCheckoutSchema, assessmentChoiceSchema, assessmentOrderSchema, assessmentRemainingSeconds, assessmentStartSchema } from "./assessments-contract";
 import { assessmentAttemptFixture, assessmentChoiceFixture, assessmentOrderFixture } from "../../tests/assessment-fixture";
 
 it("keeps the server deadline across refresh and charges elapsed request time", () => {
@@ -43,4 +43,22 @@ it("rejects payment states that contradict the access status", () => {
   expect(assessmentOrderSchema.safeParse({ ...order, status: "paid", payment_state: "pending" }).success).toBe(false);
   expect(assessmentOrderSchema.safeParse({ ...order, status: "pending", payment_state: "paid" }).success).toBe(false);
   expect(assessmentOrderSchema.safeParse({ ...order, status: "revoked", payment_state: "refunded" }).success).toBe(true);
+});
+
+it("separates Cashfree sessions from historical Razorpay checkout fields", () => {
+  const order = assessmentOrderFixture();
+  const common = { provider_order_id: "unit-order", amount_paise: order.choice.total_paise, currency: "INR", expires_at: order.expires_at };
+  const cashfree = { ...common, provider: "cashfree", api_version: "2025-01-01", environment: "sandbox", payment_session_id: "unit-session" };
+  const razorpay = { ...common, key_id: "unit-key" };
+  expect(assessmentOrderSchema.parse({ ...order, checkout: cashfree }).checkout).toEqual(cashfree);
+  expect(assessmentCheckoutSchema.parse(razorpay)).toEqual(razorpay);
+  expect(assessmentCheckoutSchema.safeParse({ ...razorpay, provider: "razorpay" }).success).toBe(true);
+  for (const bad of [
+    { ...cashfree, provider: undefined }, { ...cashfree, provider: "unknown" },
+    { ...cashfree, key_id: "other-key" }, { ...cashfree, environment: "test" },
+    { ...cashfree, payment_session_id: " " }, { ...cashfree, api_version: "invalid" },
+    { ...razorpay, payment_session_id: "unit-session" }, { ...razorpay, provider: "cashfree" },
+  ]) expect(assessmentCheckoutSchema.safeParse(bad).success).toBe(false);
+  expect(assessmentOrderSchema.safeParse({ ...order, checkout: { ...cashfree, amount_paise: 1 } }).success).toBe(false);
+  expect(assessmentOrderSchema.safeParse({ ...order, status: "paid", payment_state: "paid", checkout: cashfree }).success).toBe(false);
 });

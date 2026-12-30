@@ -35,11 +35,16 @@ export const assessmentAttemptSchema = z.object({
     && (value.status === "in_progress" ? value.result === null : !!value.result)
     && (!value.result || (value.result.score <= value.result.total && value.result.total === value.questions.length));
 }, "Invalid assessment snapshot");
+const checkoutAmount = { provider_order_id: text, amount_paise: money.positive(), currency: z.literal("INR"), expires_at: time };
+export const assessmentCheckoutSchema = z.union([
+  z.object({ ...checkoutAmount, provider: z.literal("razorpay").optional(), key_id: text }).strict(),
+  z.object({ ...checkoutAmount, provider: z.literal("cashfree"), api_version: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), environment: z.enum(["sandbox", "production"]), payment_session_id: text }).strict(),
+]);
 export const assessmentOrderSchema = z.object({
   id, choice: assessmentChoiceSchema, status: z.enum(["pending", "paid", "held", "revoked"]),
   payment_state: z.enum(["pending", "paid", "held", "revoked", "refunded", "expired", "failed", "processing"]),
   created_at: time, expires_at: time, server_now: time,
-  checkout: z.object({ key_id: text, provider_order_id: text, amount_paise: money.positive(), currency: z.literal("INR"), expires_at: time }).nullable(),
+  checkout: assessmentCheckoutSchema.nullable(),
 }).refine(value => !value.checkout || (value.status === "pending" && value.checkout.amount_paise === value.choice.total_paise
   && value.checkout.currency === value.choice.currency && Date.parse(value.checkout.expires_at) <= Date.parse(value.expires_at)), "Checkout does not match the order")
   .refine(value => value.status === "pending" ? ["pending", "expired", "failed", "processing"].includes(value.payment_state)
