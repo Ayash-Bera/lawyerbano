@@ -21,6 +21,8 @@ type assessmentOrderCreated struct {
 	Choice                                      assessments.Choice
 	CreatedAt, ExpiresAt                        time.Time
 	Epoch                                       int64
+	Gateway                                     *payments.GatewayBinding `json:",omitempty"`
+	Customer                                    *payments.Customer       `json:",omitempty"`
 }
 type assessmentOrderState struct {
 	OrderID                                      string
@@ -28,6 +30,7 @@ type assessmentOrderState struct {
 	Status, Dispatch, ProviderOrderID, PaymentID string
 	RefundedPaise                                int64
 	Observation                                  *payments.VerifiedObservation `json:",omitempty"`
+	PaymentSessionID                             string                        `json:",omitempty"`
 }
 type assessmentStoredOrder struct {
 	Created    assessmentOrderCreated
@@ -40,15 +43,22 @@ type assessmentStoredOrder struct {
 
 func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (assessmentStoredOrder, error) {
 	var v assessmentStoredOrder
-	var snapshot []byte
+	var snapshot, gateway, customer []byte
 	var change string
 	c, st := &v.Created, &v.State
-	err := tx.QueryRow(ctx, `SELECT id,account_id,coalesce(attempt_id::text,''),merchant_context,receipt,snapshot,created_at,expires_at,coalesce(provider_order_id,''),dispatch_state,status,coalesce(payment_id,''),refunded_paise,revision,change_operation_id FROM app.assessment_orders WHERE id=$1 FOR UPDATE`, id).Scan(&c.ID, &c.AccountID, &c.AttemptID, &c.Merchant, &c.Receipt, &snapshot, &c.CreatedAt, &c.ExpiresAt, &st.ProviderOrderID, &st.Dispatch, &st.Status, &st.PaymentID, &st.RefundedPaise, &st.Revision, &change)
+	err := tx.QueryRow(ctx, `SELECT id,account_id,coalesce(attempt_id::text,''),merchant_context,receipt,snapshot,created_at,expires_at,coalesce(provider_order_id,''),dispatch_state,status,coalesce(payment_id,''),refunded_paise,revision,change_operation_id,gateway,payment_customer,coalesce(payment_session_id,'') FROM app.assessment_orders WHERE id=$1 FOR UPDATE`, id).Scan(&c.ID, &c.AccountID, &c.AttemptID, &c.Merchant, &c.Receipt, &snapshot, &c.CreatedAt, &c.ExpiresAt, &st.ProviderOrderID, &st.Dispatch, &st.Status, &st.PaymentID, &st.RefundedPaise, &st.Revision, &change, &gateway, &customer, &st.PaymentSessionID)
 	if err != nil {
 		return v, assessmentMissing(err)
 	}
 	st.OrderID = id
 	if json.Unmarshal(snapshot, &c.Choice) != nil || c.Choice.Validate() != nil {
+		return v, checkout.ErrRecovery
+	}
+	if len(gateway) > 0 {
+		if json.Unmarshal(gateway, &c.Gateway) != nil || c.Gateway == nil || c.Gateway.Validate() != nil || c.Gateway.Provider != "cashfree" || c.Gateway.MerchantContext != c.Merchant || json.Unmarshal(customer, &c.Customer) != nil || c.Customer == nil || c.Customer.ID != c.AccountID || !payments.ValidCustomerPhone(c.Customer.Phone) {
+			return v, checkout.ErrRecovery
+		}
+	} else if len(customer) > 0 || st.PaymentSessionID != "" {
 		return v, checkout.ErrRecovery
 	}
 	if err = tx.QueryRow(ctx, "SELECT epoch FROM app.financial_operations WHERE id=$1", id).Scan(&c.Epoch); err != nil {
@@ -152,6 +162,17 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 	}
 	if st.Status == "pending" && st.ProviderOrderID != "" && v.View.ServerNow.Before(c.ExpiresAt) {
 		v.View.Checkout = &checkout.CheckoutParameters{KeyID: s.payments.options.KeyID, ProviderOrderID: st.ProviderOrderID, AmountPaise: c.Choice.TotalPaise, Currency: c.Choice.Currency, ExpiresAt: c.ExpiresAt}
+		if c.Gateway != nil {
+			if st.PaymentSessionID == "" {
+				v.View.Checkout = nil
+			} else {
+				v.View.Checkout.KeyID = ""
+				v.View.Checkout.Provider = c.Gateway.Provider
+				v.View.Checkout.APIVersion = c.Gateway.APIVersion
+				v.View.Checkout.Environment = c.Gateway.Environment
+				v.View.Checkout.PaymentSessionID = st.PaymentSessionID
+			}
+		}
 	}
 	return v, nil
 }
@@ -175,11 +196,18 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 		if !errors.Is(e, pgx.ErrNoRows) {
 			return nil, e
 		}
+		if s.payments.options.RequireAssessmentGateway && s.payments.options.AssessmentGateway == nil {
+			return nil, checkout.ErrUnavailable
+		}
 		c, e := s.choiceAt(ctx, tx, in.ChoiceID, true)
 		if e != nil {
 			return nil, e
 		}
-		if c.TotalPaise > s.payments.options.MaximumPaise {
+		maximum := s.payments.options.MaximumPaise
+		if s.payments.options.AssessmentGateway != nil {
+			maximum = s.payments.options.AssessmentMaximumPaise
+		}
+		if c.TotalPaise > maximum {
 			return nil, assessments.ErrValidation
 		}
 		for _, i := range c.Items {
@@ -203,11 +231,32 @@ func (s *AssessmentStore) Prepare(ctx context.Context, session identity.Session,
 			}
 		}
 		created := assessmentOrderCreated{ID: key, AccountID: session.Account.ID, Merchant: s.payments.options.MerchantContext, Receipt: "a_" + strings.ReplaceAll(key, "-", ""), Choice: c}
+		var gateway, customer any
+		if binding := s.payments.options.AssessmentGateway; binding != nil {
+			if !s.payments.options.AssessmentEnabled || binding.Provider != "cashfree" || binding.Validate() != nil {
+				return nil, checkout.ErrUnavailable
+			}
+			a, e := s.payments.accounts.currentActor(ctx, tx, session, false)
+			if e != nil {
+				return nil, e
+			}
+			phone := in.CustomerPhone
+			if phone == "" {
+				phone = strings.TrimPrefix(a.Phone, "+91")
+			}
+			if !payments.ValidCustomerPhone(phone) {
+				return nil, assessments.ErrValidation
+			}
+			copy := *binding
+			created.Gateway, created.Merchant = &copy, binding.MerchantContext
+			created.Customer = &payments.Customer{ID: a.ID, Name: a.Name, Email: a.Email, Phone: phone}
+			gateway, customer = assessmentText(created.Gateway), assessmentText(created.Customer)
+		}
 		if e = tx.QueryRow(ctx, "SELECT clock_timestamp(),epoch FROM app.recovery_barrier WHERE singleton").Scan(&created.CreatedAt, &created.Epoch); e != nil {
 			return nil, e
 		}
 		created.ExpiresAt = created.CreatedAt.Add(20 * time.Minute)
-		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_orders(id,account_id,choice_id,snapshot,merchant_context,receipt,created_at,expires_at,change_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$1)`, key, session.Account.ID, c.ID, assessmentText(c), created.Merchant, created.Receipt, created.CreatedAt, created.ExpiresAt)
+		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_orders(id,account_id,choice_id,snapshot,merchant_context,receipt,created_at,expires_at,change_operation_id,gateway,payment_customer) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$1,$9,$10)`, key, session.Account.ID, c.ID, assessmentText(c), created.Merchant, created.Receipt, created.CreatedAt, created.ExpiresAt, gateway, customer)
 		if e != nil {
 			return nil, e
 		}
@@ -306,7 +355,7 @@ func (s *AssessmentStore) Order(ctx context.Context, session identity.Session, i
 	return
 }
 func assessmentWork(v assessmentStoredOrder) assessments.PaymentWork {
-	return assessments.PaymentWork{Order: v.View, AccountID: v.Created.AccountID, Receipt: v.Created.Receipt, Merchant: v.Created.Merchant, ProviderOrderID: v.State.ProviderOrderID, Dispatch: v.State.Dispatch, Epoch: v.Created.Epoch}
+	return assessments.PaymentWork{Order: v.View, AccountID: v.Created.AccountID, Receipt: v.Created.Receipt, Merchant: v.Created.Merchant, ProviderOrderID: v.State.ProviderOrderID, Dispatch: v.State.Dispatch, Epoch: v.Created.Epoch, Binding: v.Created.Gateway, Customer: v.Created.Customer}
 }
 func (s *AssessmentStore) Work(ctx context.Context, id string) (out assessments.PaymentWork, err error) {
 	if !canonicalID(id) {
@@ -323,7 +372,7 @@ func (s *AssessmentStore) Work(ctx context.Context, id string) (out assessments.
 	return
 }
 func assessmentWriteState(ctx context.Context, tx pgx.Tx, key string, state assessmentOrderState) error {
-	_, err := tx.Exec(ctx, `UPDATE app.assessment_orders SET status=$2,dispatch_state=$3,provider_order_id=nullif($4,''),payment_id=nullif($5,''),refunded_paise=$6,revision=$7,change_operation_id=$8 WHERE id=$1`, state.OrderID, state.Status, state.Dispatch, state.ProviderOrderID, state.PaymentID, state.RefundedPaise, state.Revision, key)
+	_, err := tx.Exec(ctx, `UPDATE app.assessment_orders SET status=$2,dispatch_state=$3,provider_order_id=nullif($4,''),payment_id=nullif($5,''),refunded_paise=$6,revision=$7,change_operation_id=$8,payment_session_id=nullif($9,'') WHERE id=$1`, state.OrderID, state.Status, state.Dispatch, state.ProviderOrderID, state.PaymentID, state.RefundedPaise, state.Revision, key, state.PaymentSessionID)
 	return err
 }
 func (s *AssessmentStore) Claim(ctx context.Context, session identity.Session, id string) (work assessments.PaymentWork, claimed bool, err error) {
@@ -393,6 +442,12 @@ func (s *AssessmentStore) Associate(ctx context.Context, id string, p payments.P
 			return st, assessments.ErrConflict
 		}
 		st.ProviderOrderID = p.ID
+		if v.Created.Gateway != nil {
+			if (p.Status == "created" && p.PaymentSessionID == "") || len(p.PaymentSessionID) > 4096 {
+				return st, assessments.ErrConflict
+			}
+			st.PaymentSessionID = p.PaymentSessionID
+		}
 		st.Dispatch = "associated"
 		return st, nil
 	})
@@ -402,10 +457,13 @@ func (s *AssessmentStore) Observe(ctx context.Context, id string, observation pa
 		st := v.State
 		w := assessmentWork(v)
 		p := observation.Payment
-		if !assessments.Matches(w, observation.Order) || observation.Order.ID != st.ProviderOrderID || p.OrderID != st.ProviderOrderID || p.ID == "" || p.MerchantContext != w.Merchant || p.Total.AmountPaise != w.Order.Choice.TotalPaise || p.Total.Currency != w.Order.Choice.Currency {
+		if !assessments.Matches(w, observation.Order) || !payments.SameGateway(w.Binding, p.Binding) || observation.Order.ID != st.ProviderOrderID || p.OrderID != st.ProviderOrderID || p.ID == "" || p.MerchantContext != w.Merchant || p.Total.AmountPaise != w.Order.Choice.TotalPaise || p.Total.Currency != w.Order.Choice.Currency {
 			return st, assessments.ErrConflict
 		}
 		if timing := observation.CaptureTiming; timing.Kind != payments.ServerObserved || timing.Reference == "" || timing.CapturedBy.IsZero() || timing.CapturedBy.After(v.View.ServerNow) {
+			observation.CaptureTiming = payments.CaptureEvidence{}
+		}
+		if w.Binding != nil && observation.Order.Status != "paid" {
 			observation.CaptureTiming = payments.CaptureEvidence{}
 		}
 		st.Observation = &observation
@@ -427,7 +485,7 @@ func (s *AssessmentStore) Observe(ctx context.Context, id string, observation pa
 		sum := int64(0)
 		seen := map[string]bool{}
 		for _, r := range observation.Refunds {
-			if r.ID == "" || seen[r.ID] || r.PaymentID != p.ID || r.Total.Currency != p.Total.Currency || r.Total.AmountPaise <= 0 || r.Total.AmountPaise > p.Total.AmountPaise-sum {
+			if !payments.SameGateway(w.Binding, r.Binding) || r.ID == "" || seen[r.ID] || r.PaymentID != p.ID || r.Total.Currency != p.Total.Currency || r.Total.AmountPaise <= 0 || r.Total.AmountPaise > p.Total.AmountPaise-sum {
 				return st, assessments.ErrConflict
 			}
 			seen[r.ID] = true
@@ -442,6 +500,10 @@ func (s *AssessmentStore) Observe(ctx context.Context, id string, observation pa
 		st.RefundedPaise = sum
 		if sum > 0 || p.Status == "refunded" {
 			st.Status = "revoked"
+			return st, nil
+		}
+		if w.Binding != nil && observation.Order.Status != "paid" {
+			st.Status = "held"
 			return st, nil
 		}
 		if v.Ambiguous {

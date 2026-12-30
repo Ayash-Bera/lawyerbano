@@ -14,6 +14,7 @@ import (
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/Ayash-Bera/lawyerbano/internal/finance"
 	"github.com/Ayash-Bera/lawyerbano/internal/identity"
+	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/Ayash-Bera/lawyerbano/internal/recovery"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -21,8 +22,13 @@ import (
 )
 
 type PaymentOptions struct {
-	MerchantContext, KeyID string
-	MaximumPaise           int64
+	MerchantContext, KeyID   string
+	MaximumPaise             int64
+	AssessmentGateway        *payments.GatewayBinding
+	AssessmentMaximumPaise   int64
+	AssessmentEnabled        bool
+	RequireAssessmentGateway bool
+	GatewayBindings          []payments.GatewayBinding
 }
 type PaymentStore struct {
 	pool             *pgxpool.Pool

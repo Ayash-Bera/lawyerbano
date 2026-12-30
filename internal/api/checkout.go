@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"mime"
@@ -24,11 +25,13 @@ type PaymentService interface {
 	List(context.Context, identity.Session, int, string) (checkout.OrderPage, error)
 }
 type PaymentOptions struct {
-	Enabled    bool
-	Service    PaymentService
-	Repository checkout.Repository
-	Provider   checkout.Provider
-	ready      atomic.Bool
+	Enabled          bool
+	Service          PaymentService
+	Repository       checkout.Repository
+	Provider         checkout.Provider
+	ready            atomic.Bool
+	CashfreeEnabled  bool
+	CashfreeVerifier payments.CashfreeWebhookVerifier
 }
 
 func (o *PaymentOptions) SetReady(value bool) { o.ready.Store(value) }
@@ -121,6 +124,9 @@ func (o *PaymentOptions) orderResponse(w http.ResponseWriter, r *http.Request, s
 func (o *PaymentOptions) mount(router chi.Router, account *IdentityOptions) {
 	if o.Provider != nil && o.Repository != nil {
 		router.Post("/webhooks/razorpay", o.webhook)
+	}
+	if !nilLiveDependency(o.CashfreeVerifier) && !nilLiveDependency(o.Repository) {
+		router.Post("/webhooks/cashfree", o.cashfreeWebhook)
 	}
 	if account == nil || o.Repository == nil || o.Service == nil {
 		return
@@ -310,6 +316,35 @@ func (o *PaymentOptions) webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	duplicate, err := o.Repository.Intake(r.Context(), r.Header.Get("X-Razorpay-Event-Id"), event)
+	if err != nil {
+		purchaseError(w, r, err)
+		return
+	}
+	respond(w, r, 200, map[string]bool{"received": true, "duplicate": duplicate})
+}
+
+func (o *PaymentOptions) cashfreeWebhook(w http.ResponseWriter, r *http.Request) {
+	if !o.CashfreeEnabled {
+		purchaseError(w, r, checkout.ErrUnavailable)
+		return
+	}
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "application/json" {
+		failure(w, r, 415, "unsupported_media_type", "Use application/json.", nil)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		failure(w, r, 413, "body_too_large", "Webhook exceeds the supported body limit.", nil)
+		return
+	}
+	event, err := o.CashfreeVerifier.VerifyCashfreeWebhook(body, r.Header.Get("x-webhook-signature"), r.Header.Get("x-webhook-timestamp"))
+	if err != nil || event.Binding == nil || event.Binding.Provider != "cashfree" || event.EventID == "" || event.BodySHA256 != sha256.Sum256(body) {
+		failure(w, r, 401, "invalid_signature", "Webhook authentication failed.", nil)
+		return
+	}
+	duplicate, err := o.Repository.Intake(r.Context(), event.EventID, event)
 	if err != nil {
 		purchaseError(w, r, err)
 		return

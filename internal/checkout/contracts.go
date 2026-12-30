@@ -85,11 +85,15 @@ type AllowedActions struct {
 	Reconcile    bool `json:"reconcile"`
 }
 type CheckoutParameters struct {
-	KeyID           string    `json:"key_id"`
-	ProviderOrderID string    `json:"provider_order_id"`
-	AmountPaise     int64     `json:"amount_paise"`
-	Currency        string    `json:"currency"`
-	ExpiresAt       time.Time `json:"expires_at"`
+	KeyID            string    `json:"key_id,omitempty"`
+	ProviderOrderID  string    `json:"provider_order_id"`
+	AmountPaise      int64     `json:"amount_paise"`
+	Currency         string    `json:"currency"`
+	ExpiresAt        time.Time `json:"expires_at"`
+	Provider         string    `json:"provider,omitempty"`
+	APIVersion       string    `json:"api_version,omitempty"`
+	Environment      string    `json:"environment,omitempty"`
+	PaymentSessionID string    `json:"payment_session_id,omitempty"`
 }
 type Order struct {
 	ID                  string              `json:"id"`

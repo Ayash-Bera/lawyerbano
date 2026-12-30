@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Ayash-Bera/lawyerbano/internal/payments"
 	"github.com/google/uuid"
 )
 
@@ -65,7 +66,7 @@ func (s Start) Validate() error {
 	return nil
 }
 func (c CreateOrder) Validate() error {
-	if !ID(c.ChoiceID) || !c.AcceptTerms || (c.AttemptID != "" && !ID(c.AttemptID)) {
+	if !ID(c.ChoiceID) || !c.AcceptTerms || (c.AttemptID != "" && !ID(c.AttemptID)) || (c.CustomerPhone != "" && !payments.ValidCustomerPhone(c.CustomerPhone)) {
 		return ErrValidation
 	}
 	return nil

@@ -59,7 +59,11 @@ func (s *PaymentStore) QueueReconciliation(ctx context.Context, session identity
 }
 
 func (s *PaymentStore) Intake(parent context.Context, eventID string, v payments.VerifiedWebhook) (bool, error) {
-	if !eventKey.MatchString(eventID) || v.AccountID != strings.Split(s.options.MerchantContext, ":")[0] {
+	merchant := s.options.MerchantContext
+	if v.Binding != nil {
+		merchant = v.Binding.MerchantContext
+	}
+	if !eventKey.MatchString(eventID) || !s.paymentEventBinding(merchant, v) || (v.Binding != nil && v.EventID != eventID) {
 		return false, checkout.ErrValidation
 	}
 	body, err := json.Marshal(v)
@@ -74,13 +78,13 @@ func (s *PaymentStore) Intake(parent context.Context, eventID string, v payments
 	type result struct{ duplicate, conflict bool }
 	value, err := withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (result, error) {
 		id := uuid.NewString()
-		tag, err := tx.Exec(ctx, `INSERT INTO app.payment_events(id,merchant_context,event_id,body_hash,verified_event) VALUES($1,$2,$3,$4,$5) ON CONFLICT(merchant_context,event_id) DO NOTHING`, id, s.options.MerchantContext, eventID, v.BodySHA256[:], body)
+		tag, err := tx.Exec(ctx, `INSERT INTO app.payment_events(id,merchant_context,event_id,body_hash,verified_event) VALUES($1,$2,$3,$4,$5) ON CONFLICT(merchant_context,event_id) DO NOTHING`, id, merchant, eventID, v.BodySHA256[:], body)
 		if err != nil {
 			return result{}, err
 		}
 		var hash []byte
 		var conflict bool
-		if err = tx.QueryRow(ctx, "SELECT id,body_hash,conflict FROM app.payment_events WHERE merchant_context=$1 AND event_id=$2 FOR UPDATE", s.options.MerchantContext, eventID).Scan(&id, &hash, &conflict); err != nil {
+		if err = tx.QueryRow(ctx, "SELECT id,body_hash,conflict FROM app.payment_events WHERE merchant_context=$1 AND event_id=$2 FOR UPDATE", merchant, eventID).Scan(&id, &hash, &conflict); err != nil {
 			return result{}, err
 		}
 		if conflict {
@@ -112,6 +116,30 @@ func (s *PaymentStore) Intake(parent context.Context, eventID string, v payments
 	return value.duplicate, nil
 }
 
+func (s *PaymentStore) paymentEventBinding(merchant string, event payments.VerifiedWebhook) bool {
+	if event.Binding == nil {
+		return merchant != "" && merchant == s.options.MerchantContext && event.AccountID == strings.Split(merchant, ":")[0]
+	}
+	b := *event.Binding
+	if b.Provider != "cashfree" || b.Validate() != nil || b.MerchantContext != merchant || !eventKey.MatchString(event.EventID) {
+		return false
+	}
+	allowed := false
+	for _, configured := range s.options.GatewayBindings {
+		allowed = allowed || configured == b
+	}
+	if !allowed || event.AccountID != strings.Split(merchant, ":")[1] || len(event.OrderID) < 3 || len(event.OrderID) > 45 || !eventKey.MatchString(event.OrderID) {
+		return false
+	}
+	if event.Order != nil && (!payments.SameGateway(&b, event.Order.Binding) || event.Order.MerchantContext != merchant || event.Order.ID != event.OrderID) {
+		return false
+	}
+	if event.Payment != nil && (!payments.SameGateway(&b, event.Payment.Binding) || event.Payment.MerchantContext != merchant || event.Payment.OrderID != event.OrderID) {
+		return false
+	}
+	return event.Refund == nil || payments.SameGateway(&b, event.Refund.Binding)
+}
+
 func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error) {
 	if !canonicalID(id) {
 		return "", checkout.ErrValidation
@@ -119,18 +147,22 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 	return withTx(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (string, error) {
 		var raw []byte
 		var conflict bool
-		if err := tx.QueryRow(ctx, "SELECT verified_event,conflict FROM app.payment_events WHERE id=$1 AND merchant_context=$2", id, s.options.MerchantContext).Scan(&raw, &conflict); err != nil {
+		var merchant string
+		if err := tx.QueryRow(ctx, "SELECT verified_event,conflict,merchant_context FROM app.payment_events WHERE id=$1", id).Scan(&raw, &conflict, &merchant); err != nil {
 			return "", err
 		}
 		if conflict {
 			return "", checkout.ErrConflict
 		}
 		var event payments.VerifiedWebhook
-		if json.Unmarshal(raw, &event) != nil {
+		if json.Unmarshal(raw, &event) != nil || !s.paymentEventBinding(merchant, event) {
 			return "", checkout.ErrRecovery
 		}
-		providerID := ""
+		providerID := event.OrderID
 		if event.Order != nil {
+			if providerID != "" && providerID != event.Order.ID {
+				return "", checkout.ErrConflict
+			}
 			providerID = event.Order.ID
 		}
 		if event.Payment != nil {
@@ -139,12 +171,12 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 			}
 			providerID = event.Payment.OrderID
 		}
-		if event.Refund != nil {
+		if event.Refund != nil && event.Binding == nil {
 			if event.Payment != nil && event.Refund.PaymentID != event.Payment.ID {
 				return "", checkout.ErrConflict
 			}
 			rows, err := tx.Query(ctx, `SELECT DISTINCT o.provider_order_id FROM app.payment_observations p JOIN app.financial_operations evidence ON evidence.id=p.id AND evidence.state='confirmed' JOIN app.checkout_orders o ON o.id=p.order_id AND o.merchant_context=p.merchant_context JOIN app.financial_operations current ON current.id=o.change_operation_id AND current.state='confirmed' WHERE p.merchant_context=$1 AND p.payment_id=$2 AND o.provider_order_id IS NOT NULL
- UNION SELECT a.provider_order_id FROM app.assessment_orders a JOIN app.financial_operations f ON f.id=a.change_operation_id AND f.state='confirmed' WHERE a.merchant_context=$1 AND a.payment_id=$2 AND a.provider_order_id IS NOT NULL LIMIT 2`, s.options.MerchantContext, event.Refund.PaymentID)
+ UNION SELECT a.provider_order_id FROM app.assessment_orders a JOIN app.financial_operations f ON f.id=a.change_operation_id AND f.state='confirmed' WHERE a.merchant_context=$1 AND a.payment_id=$2 AND a.provider_order_id IS NOT NULL LIMIT 2`, merchant, event.Refund.PaymentID)
 			if err != nil {
 				return "", err
 			}
@@ -163,7 +195,7 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 		if providerID == "" {
 			return "", checkout.ErrPending
 		}
-		rows, err := tx.Query(ctx, "SELECT id::text FROM app.checkout_orders WHERE provider_order_id=$1 AND merchant_context=$2 UNION ALL SELECT id::text FROM app.assessment_orders WHERE provider_order_id=$1 AND merchant_context=$2 LIMIT 2", providerID, s.options.MerchantContext)
+		rows, err := tx.Query(ctx, "SELECT id::text FROM app.checkout_orders WHERE provider_order_id=$1 AND merchant_context=$2 UNION ALL SELECT id::text FROM app.assessment_orders WHERE provider_order_id=$1 AND merchant_context=$2 LIMIT 2", providerID, merchant)
 		if err != nil {
 			return "", err
 		}
@@ -182,7 +214,17 @@ func (s *PaymentStore) EventOrder(ctx context.Context, id string) (string, error
 }
 func (s *PaymentStore) CompleteEvent(ctx context.Context, id string) error {
 	return withTxErr(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "UPDATE app.payment_events SET processed_at=clock_timestamp() WHERE id=$1 AND merchant_context=$2 AND NOT conflict", id, s.options.MerchantContext)
+		var raw []byte
+		var merchant string
+		var conflict bool
+		if err := tx.QueryRow(ctx, "SELECT verified_event,merchant_context,conflict FROM app.payment_events WHERE id=$1 FOR UPDATE", id).Scan(&raw, &merchant, &conflict); err != nil {
+			return err
+		}
+		var event payments.VerifiedWebhook
+		if conflict || json.Unmarshal(raw, &event) != nil || !s.paymentEventBinding(merchant, event) {
+			return checkout.ErrConflict
+		}
+		tag, err := tx.Exec(ctx, "UPDATE app.payment_events SET processed_at=clock_timestamp() WHERE id=$1 AND merchant_context=$2 AND NOT conflict", id, merchant)
 		if err != nil {
 			return err
 		}

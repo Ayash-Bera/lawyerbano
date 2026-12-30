@@ -102,7 +102,7 @@ func run() error {
 		}
 		accounts = &api.IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, Cookies: identity.CookieConfig{Secure: cfg.Environment == "production"}, FrontendOrigin: cfg.Identity.FrontendOrigin}
 		accounts.SetReady(repository.CheckHistory(ctx) == nil)
-		if cfg.Payments.Configured {
+		if cfg.Payments.Configured || cfg.Cashfree.Configured {
 			financialJournal, err := recovery.NewFinancialR2Journal(cfg.Identity.Journal)
 			if err != nil {
 				return fmt.Errorf("initialize financial journal: %w", err)
@@ -111,14 +111,42 @@ func run() error {
 			if err != nil {
 				return fmt.Errorf("initialize payment provider: %w", err)
 			}
-			financial = db.NewPaymentStore(pool, repository, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
+			cashfree, err := payments.NewCashfree(cfg.Cashfree.Provider, nil)
+			if err != nil {
+				return fmt.Errorf("initialize cashfree provider: %w", err)
+			}
+			options := db.PaymentOptions{KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise, RequireAssessmentGateway: true}
+			var entries []payments.GatewayEntry
+			if cfg.Payments.Configured {
+				options.MerchantContext = cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode
+				binding, err := payments.LegacyRazorpayBinding(options.MerchantContext)
+				if err != nil {
+					return err
+				}
+				entries = append(entries, payments.GatewayEntry{Binding: binding, Provider: paymentProvider})
+			}
+			if cfg.Cashfree.Configured {
+				binding := cfg.Cashfree.Binding()
+				options.AssessmentGateway, options.AssessmentMaximumPaise, options.AssessmentEnabled = &binding, cfg.Cashfree.MaximumPaise, cfg.Cashfree.Enabled
+				options.GatewayBindings = append(options.GatewayBindings, binding)
+				entries = append(entries, payments.GatewayEntry{Binding: binding, Provider: cashfree})
+			}
+			gateways, err := payments.NewGatewayRegistry(entries...)
+			if err != nil {
+				return fmt.Errorf("initialize payment routing: %w", err)
+			}
+			financial = db.NewPaymentStore(pool, repository, financialJournal, options)
 			purchaseService := checkout.NewService(financial, paymentProvider)
 			assessmentStore := db.NewAssessmentStore(financial, cfg.Environment == "production")
 			assessmentAPI.Catalogue = db.NewAssessmentCatalogue(pool, assessmentStore)
 			assessmentAPI.Repository = assessmentStore
-			assessmentAPI.Service = assessments.NewService(assessmentStore, paymentProvider)
-			assessmentAPI.PaymentsEnabled = cfg.Payments.Enabled
-			paymentAPI = &api.PaymentOptions{Enabled: cfg.Payments.Enabled, Repository: financial, Provider: paymentProvider, Service: purchaseService}
+			assessmentAPI.Service = assessments.NewGatewayService(assessmentStore, gateways)
+			assessmentAPI.PaymentsEnabled = cfg.Payments.Enabled || cfg.Cashfree.Enabled
+			assessmentAPI.NewPurchasesDisabled = !cfg.Cashfree.Enabled
+			assessmentAPI.CheckoutAvailable = func(provider string) bool {
+				return (provider == "cashfree" && cfg.Cashfree.Enabled) || (provider == "" && cfg.Payments.Enabled)
+			}
+			paymentAPI = &api.PaymentOptions{Enabled: cfg.Payments.Enabled, Repository: financial, Provider: paymentProvider, Service: purchaseService, CashfreeEnabled: cfg.Cashfree.Enabled, CashfreeVerifier: cashfree}
 			paymentAPI.SetReady(financial.CheckHistory(ctx) == nil)
 			financeAPI = &api.FinanceOptions{Enabled: cfg.Finance.Refunds, Repository: financial, Service: finance.NewRefundService(financial, paymentProvider, purchaseService)}
 			reportAPI = &api.FinanceReportOptions{Enabled: cfg.Finance.Reports, Repository: financial}

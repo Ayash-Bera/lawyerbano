@@ -20,6 +20,8 @@ type AssessmentOptions struct {
 	Repository              assessments.Repository
 	Service                 *assessments.Service
 	Secure, PaymentsEnabled bool
+	NewPurchasesDisabled    bool
+	CheckoutAvailable       func(string) bool
 	RateLimiter             AssessmentRateLimiter
 }
 type AssessmentRateLimiter interface {
@@ -167,8 +169,8 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 
 			r.Get("/v1/me/assessment-orders", func(w http.ResponseWriter, r *http.Request) {
 				v, e := o.Repository.Orders(r.Context(), productSession(r))
-				if !o.PaymentsEnabled {
-					for i := range v {
+				for i := range v {
+					if !o.checkoutAvailable(v[i].Checkout) {
 						v[i].Checkout = nil
 					}
 				}
@@ -177,7 +179,7 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 
 			r.Get("/v1/assessment-orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 				v, e := o.Repository.Order(r.Context(), productSession(r), chi.URLParam(r, "id"))
-				if !o.PaymentsEnabled {
+				if !o.checkoutAvailable(v.Checkout) {
 					v.Checkout = nil
 				}
 				assessmentResult(w, r, "order", v, e)
@@ -254,6 +256,9 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 					assessmentResult(w, r, "attempt", v, e)
 				})
 				orderResult := func(w http.ResponseWriter, r *http.Request, v assessments.Order, e error) {
+					if !o.checkoutAvailable(v.Checkout) {
+						v.Checkout = nil
+					}
 					if v.ID != "" && (errors.Is(e, checkout.ErrPending) || errors.Is(e, checkout.ErrPaymentUnavailable)) {
 						current, err := o.Repository.Order(r.Context(), productSession(r), v.ID)
 						if err != nil {
@@ -261,6 +266,9 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 							return
 						}
 						v = current
+						if !o.checkoutAvailable(v.Checkout) {
+							v.Checkout = nil
+						}
 						respond(w, r, 202, map[string]any{"order": v})
 						return
 					}
@@ -340,4 +348,8 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 			})
 		})
 	})
+}
+
+func (o *AssessmentOptions) checkoutAvailable(c *checkout.CheckoutParameters) bool {
+	return o.PaymentsEnabled && (c == nil || o.CheckoutAvailable == nil || o.CheckoutAvailable(c.Provider))
 }

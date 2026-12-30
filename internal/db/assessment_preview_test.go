@@ -34,6 +34,9 @@ func TestAssessmentPreview(t *testing.T) {
 	if os.Getenv("TEST_ASSESSMENT_PREVIEW_PAID") == "1" {
 		handler = assessmentPaidPreview(t, f, origin, addr, stop)
 	}
+	if os.Getenv("TEST_ASSESSMENT_PREVIEW_CASHFREE") == "1" {
+		handler = assessmentCashfreePreview(t, f, origin, addr, stop)
+	}
 	listener, e := net.Listen("tcp", addr)
 	if e != nil {
 		t.Fatal(e)

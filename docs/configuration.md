@@ -251,6 +251,20 @@ Primary references: [Go releases](https://go.dev/doc/devel/release), [Supabase c
 
 ## Optional payments and remaining gates
 
+New assessment purchases use a separate optional Cashfree group. Course checkout and historical Razorpay purchases retain the configuration below. Leave all Cashfree values empty and `CASHFREE_RELEASE_APPROVED=false` to keep new assessment checkout closed. A partial group fails startup; configuration alone does not release payment acceptance. Both API and worker must receive the same original merchant/environment/API binding. See [Cashfree setup and external proof requirements](cashfree-setup.md).
+
+| Variable | Meaning |
+| --- | --- |
+| CASHFREE_CLIENT_ID / CASHFREE_CLIENT_SECRET | Backend-only Payment Gateway credentials for the verified merchant |
+| CASHFREE_MERCHANT_ID | Explicit merchant identifier, retained with each new order |
+| CASHFREE_ENVIRONMENT | `sandbox` or `production`; no arbitrary API base URL |
+| CASHFREE_API_VERSION | Required exact adapter version `2026-01-01` |
+| CASHFREE_RETURN_URL | Exact `AUTH_FRONTEND_ORIGIN` plus `/assessments/checkout/{local_order_id}`; HTTPS required |
+| CASHFREE_MAX_ORDER_PAISE | Explicit maximum in integer paise, 100 through 9000000000000000; does not set catalogue prices |
+| CASHFREE_RELEASE_APPROVED | Default false; requires enabled identity and independent recovery configuration |
+
+Cashfree uses `/webhooks/cashfree`; keep `/webhooks/razorpay` for historical/course events. Cashfree signatures use the original request body and timestamp with the configured client secret. The webhook acknowledges durable intake only. Current provider reads determine eligibility and refund revocation. The worker performs reads and original-order association, never create/refund mutations. Migration 054 preserves old receipts without backfill and refuses downgrade after a gateway-bound order. Cashfree credentials never replace original Razorpay credentials for recovery. The browser receives only its owned checkout session and environment. Merchant activation, domains, real sandbox/live acceptance, webhook delivery and refund permissions remain external release gates.
+
 Leave the complete payment group empty and PAYMENTS_RELEASE_APPROVED=false for public development. Configured payments require enabled managed identity and the independently retained journal. Keys are server-only; only the public key ID may enter eligible checkout data. Partial or invalid settings fail startup without echoing values.
 
 | Variable | Meaning |

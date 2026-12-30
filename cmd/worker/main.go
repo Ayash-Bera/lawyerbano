@@ -55,7 +55,7 @@ func run() error {
 	var service *checkout.Service
 	var assessmentService *assessments.Service
 	financeJobs := financeJobHandler{reports: cfg.Finance.Reports, assets: cfg.Finance.Assets}
-	if cfg.Payments.Configured {
+	if cfg.Payments.Configured || cfg.Cashfree.Configured {
 		securityJournal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
 			return fmt.Errorf("initialize security journal: %w", err)
@@ -69,9 +69,33 @@ func run() error {
 			return fmt.Errorf("initialize payment provider: %w", err)
 		}
 		accounts = db.NewIdentityStore(pool, securityJournal)
-		financial = db.NewPaymentStore(pool, accounts, financialJournal, db.PaymentOptions{MerchantContext: cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode, KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise})
+		cashfree, err := payments.NewCashfree(cfg.Cashfree.Provider, nil)
+		if err != nil {
+			return fmt.Errorf("initialize cashfree provider: %w", err)
+		}
+		options := db.PaymentOptions{KeyID: cfg.Payments.Provider.KeyID, MaximumPaise: cfg.Payments.MaximumPaise, RequireAssessmentGateway: true}
+		var entries []payments.GatewayEntry
+		if cfg.Payments.Configured {
+			options.MerchantContext = cfg.Payments.Provider.MerchantAccountID + ":" + cfg.Payments.Provider.Mode
+			binding, err := payments.LegacyRazorpayBinding(options.MerchantContext)
+			if err != nil {
+				return err
+			}
+			entries = append(entries, payments.GatewayEntry{Binding: binding, Provider: provider})
+		}
+		if cfg.Cashfree.Configured {
+			binding := cfg.Cashfree.Binding()
+			options.AssessmentGateway, options.AssessmentMaximumPaise, options.AssessmentEnabled = &binding, cfg.Cashfree.MaximumPaise, cfg.Cashfree.Enabled
+			options.GatewayBindings = append(options.GatewayBindings, binding)
+			entries = append(entries, payments.GatewayEntry{Binding: binding, Provider: cashfree})
+		}
+		gateways, err := payments.NewGatewayRegistry(entries...)
+		if err != nil {
+			return fmt.Errorf("initialize payment routing: %w", err)
+		}
+		financial = db.NewPaymentStore(pool, accounts, financialJournal, options)
 		service = checkout.NewService(financial, provider)
-		assessmentService = assessments.NewService(db.NewAssessmentStore(financial, cfg.Environment == "production"), provider)
+		assessmentService = assessments.NewGatewayService(db.NewAssessmentStore(financial, cfg.Environment == "production"), gateways)
 		financeJobs.store = financial
 		if cfg.Finance.Reports {
 			financeJobs.report = finance.NewReportService(financial, provider).Process
@@ -145,7 +169,7 @@ func run() error {
 		if message.Kind != "payment_reconcile" && message.Kind != "payment_event" {
 			return store.HandleJob(ctx, message)
 		}
-		if !cfg.Payments.Enabled || financial == nil {
+		if (!cfg.Payments.Enabled && !cfg.Cashfree.Enabled) || financial == nil {
 			return payments.ErrProviderDisabled
 		}
 		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -230,7 +254,7 @@ func run() error {
 					if err := financial.ReconcileFinancial(cycle); err != nil {
 						log.Warn("financial receipt reconciliation deferred")
 					}
-					if cfg.Payments.Enabled && financial.CheckHistory(cycle) == nil {
+					if (cfg.Payments.Enabled || cfg.Cashfree.Enabled) && financial.CheckHistory(cycle) == nil {
 						if err := financial.EnqueueReconciliation(cycle); err != nil {
 							log.Warn("payment reconciliation enqueue deferred")
 						}
@@ -250,7 +274,7 @@ func run() error {
 			}
 		}
 	}()
-	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
+	log.Info("maintenance worker starting", "payment_reads_configured", cfg.Payments.Enabled || cfg.Cashfree.Enabled, "report_reads_configured", cfg.Finance.Reports, "finance_assets_configured", cfg.Finance.Assets)
 	queue := db.NewMediaDiscoveryQueue(store, liveRuntime.store, cfg.Live.Webhooks, cfg.Live.Scheduling, cfg.Live.Joining, cfg.Media.DiscoveryPlanning)
 	queue = db.NewProductQueue(queue, coursework, attachmentService.Available())
 	workers := []jobs.Worker{{Queue: queue, Handle: attachmentruntime.Route(attachmentService, routeLiveJobs(liveRuntime.handler, handle)), PollInterval: time.Second, Logger: log, ObserveCycle: observeCycle}}

@@ -13,11 +13,48 @@ import (
 type Service struct {
 	repository Repository
 	provider   checkout.Provider
+	gateways   *payments.GatewayRegistry
 }
 
-func NewService(r Repository, p checkout.Provider) *Service { return &Service{r, p} }
+func NewService(r Repository, p checkout.Provider) *Service {
+	return &Service{repository: r, provider: p}
+}
+func NewGatewayService(r Repository, gateways *payments.GatewayRegistry) *Service {
+	return &Service{repository: r, gateways: gateways}
+}
+func (s *Service) providerFor(w PaymentWork) (payments.Provider, error) {
+	if s.gateways == nil {
+		if w.Binding != nil || s.provider == nil {
+			return nil, payments.ErrProviderDisabled
+		}
+		return s.provider, nil
+	}
+	var binding payments.GatewayBinding
+	if w.Binding == nil {
+		var err error
+		binding, err = payments.LegacyRazorpayBinding(w.Merchant)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		binding = *w.Binding
+	}
+	if binding.MerchantContext != w.Merchant {
+		return nil, payments.ErrInvalidProviderConfig
+	}
+	return s.gateways.Resolve(binding)
+}
 func Matches(w PaymentWork, p payments.ProviderOrder) bool {
-	return p.ID != "" && p.Receipt == w.Receipt && p.MerchantContext == w.Merchant && !p.PartialPayment && p.Total.AmountPaise == w.Order.Choice.TotalPaise && p.Total.Currency == w.Order.Choice.Currency
+	if w.Binding != nil {
+		if p.CheckoutIdentity == nil || w.Customer == nil {
+			return false
+		}
+		identity := p.CheckoutIdentity
+		if identity.LocalOrderID != w.Order.ID || identity.QuoteID != w.Order.Choice.ID || identity.CustomerID != w.Customer.ID || identity.CustomerPhone != w.Customer.Phone || !identity.ExpiresAt.Equal(w.Order.ExpiresAt.Truncate(time.Second)) {
+			return false
+		}
+	}
+	return payments.SameGateway(w.Binding, p.Binding) && p.ID != "" && p.Receipt == w.Receipt && p.MerchantContext == w.Merchant && !p.PartialPayment && p.Total.AmountPaise == w.Order.Choice.TotalPaise && p.Total.Currency == w.Order.Choice.Currency
 }
 func (s *Service) Create(ctx context.Context, session identity.Session, key string, in CreateOrder) (Order, error) {
 	if !ID(key) || in.Validate() != nil {
@@ -37,6 +74,10 @@ func (s *Service) Create(ctx context.Context, session identity.Session, key stri
 	if w.ProviderOrderID != "" {
 		return o, nil
 	}
+	provider, e := s.providerFor(w)
+	if e != nil {
+		return o, errors.Join(checkout.ErrPaymentUnavailable, e)
+	}
 	if w.Dispatch == "prepared" {
 		var claimed bool
 		w, claimed, e = s.repository.Claim(ctx, session, o.ID)
@@ -48,7 +89,7 @@ func (s *Service) Create(ctx context.Context, session identity.Session, key stri
 			if e != nil {
 				return o, e
 			}
-			p, err := s.provider.CreateOrder(ctx, payments.CreateOrderRequest{Total: payments.Money{AmountPaise: w.Order.Choice.TotalPaise, Currency: w.Order.Choice.Currency}, Receipt: w.Receipt, LocalOrderID: o.ID, QuoteID: w.Order.Choice.ID})
+			p, err := provider.CreateOrder(ctx, payments.CreateOrderRequest{Total: payments.Money{AmountPaise: w.Order.Choice.TotalPaise, Currency: w.Order.Choice.Currency}, Receipt: w.Receipt, LocalOrderID: o.ID, QuoteID: w.Order.Choice.ID, Customer: w.Customer, ExpiresAt: w.Order.ExpiresAt, IdempotencyKey: o.ID})
 			if err == nil {
 				if !Matches(w, p) {
 					return o, checkout.ErrPending
@@ -73,6 +114,10 @@ func (s *Service) Create(ctx context.Context, session identity.Session, key stri
 	return s.repository.Order(ctx, session, o.ID)
 }
 func (s *Service) recover(ctx context.Context, w PaymentWork) error {
+	provider, err := s.providerFor(w)
+	if err != nil {
+		return errors.Join(checkout.ErrPaymentUnavailable, err)
+	}
 	var found *payments.ProviderOrder
 	skip := 0
 	for n := 0; n < 20; n++ {
@@ -84,7 +129,7 @@ func (s *Service) recover(ctx context.Context, w PaymentWork) error {
 		if current.ProviderOrderID != "" {
 			return nil
 		}
-		p, e := s.provider.FindOrdersByReceipt(ctx, payments.ReceiptQuery{Receipt: w.Receipt, Page: payments.PageQuery{Count: 100, Skip: skip}})
+		p, e := provider.FindOrdersByReceipt(ctx, payments.ReceiptQuery{Receipt: w.Receipt, Page: payments.PageQuery{Count: 100, Skip: skip}})
 		if e != nil {
 			return errors.Join(checkout.ErrPaymentUnavailable, e)
 		}
@@ -123,17 +168,27 @@ func (s *Service) Verify(ctx context.Context, session identity.Session, id strin
 	if e != nil {
 		return o, e
 	}
-	if w.ProviderOrderID == "" || in.OrderID != w.ProviderOrderID || in.PaymentID == "" || s.provider.VerifyCheckout(in.OrderID, in.PaymentID, in.Signature) != nil {
+	if w.Binding != nil {
 		return o, ErrValidation
 	}
-	p, e := s.provider.FetchOrder(ctx, w.ProviderOrderID)
+	provider, e := s.providerFor(w)
+	if e != nil {
+		return o, errors.Join(checkout.ErrPaymentUnavailable, e)
+	}
+	verifier, ok := provider.(interface {
+		VerifyCheckout(string, string, string) error
+	})
+	if !ok || w.ProviderOrderID == "" || in.OrderID != w.ProviderOrderID || in.PaymentID == "" || verifier.VerifyCheckout(in.OrderID, in.PaymentID, in.Signature) != nil {
+		return o, ErrValidation
+	}
+	p, e := provider.FetchOrder(ctx, w.ProviderOrderID)
 	if e != nil {
 		return o, errors.Join(checkout.ErrPaymentUnavailable, e)
 	}
 	if !Matches(w, p) {
 		return o, ErrConflict
 	}
-	payment, e := s.provider.FetchPayment(ctx, in.PaymentID)
+	payment, e := provider.FetchPayment(ctx, in.PaymentID)
 	if e != nil {
 		return o, errors.Join(checkout.ErrPaymentUnavailable, e)
 	}
@@ -144,6 +199,13 @@ func (s *Service) Verify(ctx context.Context, session identity.Session, id strin
 	return s.repository.Order(ctx, session, id)
 }
 func (s *Service) observe(ctx context.Context, w PaymentWork, o payments.ProviderOrder, p payments.ProviderPayment) error {
+	provider, err := s.providerFor(w)
+	if err != nil {
+		return errors.Join(checkout.ErrPaymentUnavailable, err)
+	}
+	if !payments.SameGateway(w.Binding, p.Binding) {
+		return ErrConflict
+	}
 	v := payments.VerifiedObservation{Order: o, Payment: p, Refunds: []payments.ProviderRefund{}, RefundsObservedAt: time.Now().UTC()}
 	if p.Captured && (p.Status == "captured" || p.Status == "refunded") {
 		v.CaptureTiming = payments.CaptureEvidence{Kind: payments.ServerObserved, CapturedBy: time.Now().UTC(), Reference: "provider payment response:" + p.ID}
@@ -157,7 +219,13 @@ func (s *Service) observe(ctx context.Context, w PaymentWork, o payments.Provide
 				if _, e := s.repository.Work(ctx, w.Order.ID); e != nil {
 					return e
 				}
-				page, e := s.provider.ListPaymentRefunds(ctx, p.ID, payments.PageQuery{Count: 100, Skip: skip})
+				var page payments.RefundPage
+				var e error
+				if reader, ok := provider.(payments.OrderPaymentRefundReader); ok {
+					page, e = reader.ListOrderPaymentRefunds(ctx, o.ID, p.ID, payments.PageQuery{Count: 100, Skip: skip})
+				} else {
+					page, e = provider.ListPaymentRefunds(ctx, p.ID, payments.PageQuery{Count: 100, Skip: skip})
+				}
 				if e != nil {
 					return e
 				}
@@ -165,7 +233,7 @@ func (s *Service) observe(ctx context.Context, w PaymentWork, o payments.Provide
 					return checkout.ErrPaymentUnavailable
 				}
 				for _, r := range page.Items {
-					if r.ID == "" || seen[r.ID] || r.PaymentID != p.ID || r.Total.Currency != p.Total.Currency || r.Total.AmountPaise <= 0 || r.Total.AmountPaise > p.Total.AmountPaise-v.ProcessedRefundPaise {
+					if !payments.SameGateway(w.Binding, r.Binding) || r.ID == "" || seen[r.ID] || r.PaymentID != p.ID || r.Total.Currency != p.Total.Currency || r.Total.AmountPaise <= 0 || r.Total.AmountPaise > p.Total.AmountPaise-v.ProcessedRefundPaise {
 						return ErrConflict
 					}
 					seen[r.ID] = true
@@ -187,6 +255,9 @@ func (s *Service) observe(ctx context.Context, w PaymentWork, o payments.Provide
 		}()
 	}
 	v.RefundsObservedAt = time.Now().UTC()
+	if w.Binding != nil && v.RefundsComplete {
+		v.Payment.AmountRefundedPaise = v.ProcessedRefundPaise
+	}
 	if err := s.repository.Observe(ctx, w.Order.ID, v); err != nil {
 		return err
 	}
@@ -203,6 +274,10 @@ func (s *Service) Reconcile(ctx context.Context, id string) error {
 	if w.Dispatch == "prepared" {
 		return nil
 	}
+	provider, e := s.providerFor(w)
+	if e != nil {
+		return errors.Join(checkout.ErrPaymentUnavailable, e)
+	}
 	if w.ProviderOrderID == "" {
 		if e = s.recover(ctx, w); e != nil {
 			return e
@@ -212,7 +287,7 @@ func (s *Service) Reconcile(ctx context.Context, id string) error {
 			return e
 		}
 	}
-	o, e := s.provider.FetchOrder(ctx, w.ProviderOrderID)
+	o, e := provider.FetchOrder(ctx, w.ProviderOrderID)
 	if e != nil {
 		return errors.Join(checkout.ErrPaymentUnavailable, e)
 	}
@@ -226,7 +301,16 @@ func (s *Service) Reconcile(ctx context.Context, id string) error {
 		if _, e = s.repository.Work(ctx, id); e != nil {
 			return e
 		}
-		page, e := s.provider.ListOrderPayments(ctx, o.ID, payments.PageQuery{Count: 100, Skip: skip})
+		var page payments.PaymentPage
+		if w.Binding != nil {
+			reader, ok := provider.(payments.OrderPaymentStateReader)
+			if !ok {
+				return checkout.ErrPaymentUnavailable
+			}
+			page, e = reader.ListOrderPaymentStates(ctx, o.ID, payments.PageQuery{Count: 100, Skip: skip})
+		} else {
+			page, e = provider.ListOrderPayments(ctx, o.ID, payments.PageQuery{Count: 100, Skip: skip})
+		}
 		if e != nil {
 			return errors.Join(checkout.ErrPaymentUnavailable, e)
 		}
@@ -234,7 +318,7 @@ func (s *Service) Reconcile(ctx context.Context, id string) error {
 			return checkout.ErrPending
 		}
 		for _, p := range page.Items {
-			if p.ID == "" || seen[p.ID] || p.OrderID != o.ID || p.MerchantContext != w.Merchant {
+			if !payments.SameGateway(w.Binding, p.Binding) || p.ID == "" || seen[p.ID] || p.OrderID != o.ID || p.MerchantContext != w.Merchant {
 				return ErrConflict
 			}
 			seen[p.ID] = true

@@ -181,8 +181,15 @@ func newAssessmentFixture(t *testing.T) assessmentFixture {
 	return newAssessmentDurationFixture(t, 120)
 }
 func newAssessmentDurationFixture(t *testing.T, duration int) assessmentFixture {
+	return newAssessmentCheckoutFixture(t, duration, true)
+}
+func newAssessmentCheckoutFixture(t *testing.T, duration int, nonproduction bool) assessmentFixture {
 	t.Helper()
 	f := newFinanceBaseFixture(t)
+	return seedAssessmentCheckoutFixture(t, f, duration, nonproduction)
+}
+func seedAssessmentCheckoutFixture(t *testing.T, f financeFixture, duration int, nonproduction bool) assessmentFixture {
+	t.Helper()
 	staff := f.actor(t, "super_admin")
 	if _, e := f.owner.Exec(f.ctx, "UPDATE app.recovery_barrier SET held=false"); e != nil {
 		t.Fatal(e)
@@ -193,7 +200,7 @@ func newAssessmentDurationFixture(t *testing.T, duration int) assessmentFixture 
 		if e := a.api.Draft(f.ctx, staff, uuid.NewString(), assessments.Draft{Bank: &b}); e != nil {
 			t.Fatal("bank", e)
 		}
-		o := assessments.Offer{ID: uuid.NewString(), SubjectID: b.SubjectID, Version: 1, Title: title, Summary: "Original disposable practice fixture. Not a commercial course.", BankID: b.ID, QuestionCount: 3, DurationSeconds: duration, PassPercent: 67, MaxAttempts: 3, Terms: "Nonproduction test only", Nonproduction: true}
+		o := assessments.Offer{ID: uuid.NewString(), SubjectID: b.SubjectID, Version: 1, Title: title, Summary: "Original disposable practice fixture. Not a commercial course.", BankID: b.ID, QuestionCount: 3, DurationSeconds: duration, PassPercent: 67, MaxAttempts: 3, Terms: "Nonproduction test only", Nonproduction: nonproduction}
 		if e := a.api.Draft(f.ctx, staff, uuid.NewString(), assessments.Draft{Offer: &o}); e != nil {
 			t.Fatal("offer", e)
 		}
@@ -202,7 +209,7 @@ func newAssessmentDurationFixture(t *testing.T, duration int) assessmentFixture 
 		}
 		a.offers = append(a.offers, o)
 	}
-	a.choice = assessments.Choice{ID: uuid.NewString(), Version: 1, Title: "NONPRODUCTION practice bundle", Kind: "bundle", Currency: "INR", TotalPaise: 700, Terms: "Disposable fixture, no real purchase", Nonproduction: true, Items: []assessments.Item{{OfferID: a.offers[0].ID, Title: a.offers[0].Title, AmountPaise: 300}, {OfferID: a.offers[1].ID, Title: a.offers[1].Title, AmountPaise: 400}}}
+	a.choice = assessments.Choice{ID: uuid.NewString(), Version: 1, Title: "NONPRODUCTION practice bundle", Kind: "bundle", Currency: "INR", TotalPaise: 700, Terms: "Disposable fixture, no real purchase", Nonproduction: nonproduction, Items: []assessments.Item{{OfferID: a.offers[0].ID, Title: a.offers[0].Title, AmountPaise: 300}, {OfferID: a.offers[1].ID, Title: a.offers[1].Title, AmountPaise: 400}}}
 	if e := a.api.Draft(f.ctx, staff, uuid.NewString(), assessments.Draft{Choice: &a.choice}); e != nil {
 		t.Fatal(e)
 	}
@@ -210,7 +217,7 @@ func newAssessmentDurationFixture(t *testing.T, duration int) assessmentFixture 
 		t.Fatal(e)
 	}
 	for _, item := range a.choice.Items {
-		single := assessments.Choice{ID: uuid.NewString(), Version: 1, Title: "NONPRODUCTION single practice", Kind: "single", Currency: "INR", TotalPaise: item.AmountPaise, Items: []assessments.Item{item}, Terms: "Disposable fixture, no real purchase", Nonproduction: true}
+		single := assessments.Choice{ID: uuid.NewString(), Version: 1, Title: "NONPRODUCTION single practice", Kind: "single", Currency: "INR", TotalPaise: item.AmountPaise, Items: []assessments.Item{item}, Terms: "Disposable fixture, no real purchase", Nonproduction: nonproduction}
 		if e := a.api.Draft(f.ctx, staff, uuid.NewString(), assessments.Draft{Choice: &single}); e != nil {
 			t.Fatal(e)
 		}

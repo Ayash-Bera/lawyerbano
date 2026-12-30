@@ -120,9 +120,10 @@ type Attempt struct {
 	Bound      bool       `json:"bound"`
 }
 type CreateOrder struct {
-	ChoiceID    string `json:"choice_id"`
-	AttemptID   string `json:"attempt_id,omitempty"`
-	AcceptTerms bool   `json:"accept_terms"`
+	ChoiceID      string `json:"choice_id"`
+	AttemptID     string `json:"attempt_id,omitempty"`
+	AcceptTerms   bool   `json:"accept_terms"`
+	CustomerPhone string `json:"customer_phone,omitempty"`
 }
 type Order struct {
 	ID           string                       `json:"id"`
@@ -138,6 +139,8 @@ type PaymentWork struct {
 	Order                                                   Order
 	AccountID, Receipt, Merchant, ProviderOrderID, Dispatch string
 	Epoch                                                   int64
+	Binding                                                 *payments.GatewayBinding
+	Customer                                                *payments.Customer
 }
 type Entitlement struct {
 	OfferID       string  `json:"offer_id"`

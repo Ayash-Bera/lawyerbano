@@ -26,6 +26,7 @@ type Config struct {
 	Identity               Identity
 	PasswordChange         PasswordChange
 	Payments               Payments
+	Cashfree               Cashfree
 	Finance                Finance
 	Live                   Live
 	Media                  Media
@@ -107,6 +108,10 @@ func Parse(get func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Payments, err = parsePayments(get, c.Identity)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Cashfree, err = parseCashfree(get, c.Identity)
 	if err != nil {
 		return Config{}, err
 	}

@@ -105,6 +105,7 @@ func New(o Options) http.Handler {
 		catalogueAvailable := available && o.Identity.Catalogue != nil
 		purchases := available && o.Payments != nil
 		checkoutReady := purchases && o.Payments.Enabled && o.Payments.ready.Load()
+		assessmentCheckoutReady := available && o.Assessments != nil && o.Assessments.PaymentsEnabled && !o.Assessments.NewPurchasesDisabled && !nilLiveDependency(o.Assessments.Repository) && o.Assessments.Service != nil && o.Payments != nil && o.Payments.ready.Load()
 		productReady := available && liveIdentityReady(o.Identity) && o.Payments != nil && !nilLiveDependency(o.Payments.Repository) && o.Payments.ready.Load()
 		certificatesReady := productReady && o.Certificates != nil && !nilLiveDependency(o.Certificates.Repository)
 		if certificatesReady && o.Certificates.Ready != nil {
@@ -116,22 +117,23 @@ func New(o Options) http.Handler {
 			assignmentsAvailable = ok && !nilLiveDependency(repository)
 		}
 		respond(w, r, 200, map[string]bool{"authentication": available, "managed_security": o.Identity.managedSecurityAvailable(), "staff": available, "staff_catalogue": catalogueAvailable, "instructor_catalogue": catalogueAvailable, "purchases": purchases, "instructor_roster": productReady && o.Teaching != nil && !nilLiveDependency(o.Teaching.Repository), "checkout": checkoutReady, "callbacks": o.Leads != nil,
-			"operations":       available && liveIdentityReady(o.Identity) && o.Operations != nil && !nilLiveDependency(o.Operations.Repository) && observability.ValidateRules(o.Operations.Rules) == nil,
-			"refunds":          available && o.Finance != nil && o.Finance.Repository != nil,
-			"finance_reports":  available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
-			"documents":        available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
-			"payment_exports":  available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
-			"scheduling":       available && scheduleConfigured,
-			"schedule_changes": checkoutReady && scheduling.Enabled,
-			"live_classes":     checkoutReady && live.Enabled,
-			"discussions":      productReady && o.Discussions != nil && !nilLiveDependency(o.Discussions.Repository),
-			"announcements":    productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository),
-			"notifications":    productReady && o.Notifications != nil && !nilLiveDependency(o.Notifications.Repository),
-			"followup":         productReady && o.Followup != nil && !nilLiveDependency(o.Followup.Repository),
-			"coursework":       productReady && o.Coursework.Available(),
-			"assignments":      productReady && assignmentsAvailable,
-			"attachments":      productReady && o.Attachments.Available(),
-			"certificates":     certificatesReady})
+			"assessment_checkout": assessmentCheckoutReady,
+			"operations":          available && liveIdentityReady(o.Identity) && o.Operations != nil && !nilLiveDependency(o.Operations.Repository) && observability.ValidateRules(o.Operations.Rules) == nil,
+			"refunds":             available && o.Finance != nil && o.Finance.Repository != nil,
+			"finance_reports":     available && o.FinanceReports != nil && o.FinanceReports.Repository != nil,
+			"documents":           available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
+			"payment_exports":     available && o.FinanceAssets != nil && o.FinanceAssets.Repository != nil,
+			"scheduling":          available && scheduleConfigured,
+			"schedule_changes":    checkoutReady && scheduling.Enabled,
+			"live_classes":        checkoutReady && live.Enabled,
+			"discussions":         productReady && o.Discussions != nil && !nilLiveDependency(o.Discussions.Repository),
+			"announcements":       productReady && o.Announcements != nil && !nilLiveDependency(o.Announcements.Repository),
+			"notifications":       productReady && o.Notifications != nil && !nilLiveDependency(o.Notifications.Repository),
+			"followup":            productReady && o.Followup != nil && !nilLiveDependency(o.Followup.Repository),
+			"coursework":          productReady && o.Coursework.Available(),
+			"assignments":         productReady && assignmentsAvailable,
+			"attachments":         productReady && o.Attachments.Available(),
+			"certificates":        certificatesReady})
 	})
 	r.Get("/v1/courses", func(w http.ResponseWriter, r *http.Request) {
 		q := catalog.Query{Limit: 20, Search: strings.TrimSpace(r.URL.Query().Get("q"))}
