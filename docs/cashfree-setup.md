@@ -74,4 +74,4 @@ Basic Lawyer Test remains INR 999 total and Advanced Lawyer Test INR 1500 total.
 
 Provider refund API support does not add an assessment staff refund workflow. Existing in-app refund initiation is tied to course orders, and assessment refund initiation remains a separate product/integration gap. Do not describe an unimplemented manual staff process as available.
 
-Assessment order creation is not invoice issuance. Existing finance documents and invoice delivery are tied to course checkout orders. A provider payment receipt is not proof that the application issues the promised assessment invoice. Assessment invoice generation and delivery remain a separate release dependency.
+Assessment order creation is not invoice issuance. Existing finance documents and invoice delivery are tied to course checkout orders. A provider payment receipt is not proof that the application issues an assessment invoice. Assessment invoice generation and delivery remain a separate release dependency.
