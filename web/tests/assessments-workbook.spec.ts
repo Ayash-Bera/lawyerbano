@@ -20,8 +20,12 @@ const fixtureSchema = z.object({
   qa: workbookQAInfoSchema.nullable().optional(),
 });
 const captures: unknown[] = [];
+const responseFailures: { method: string; path: string; status: number }[] = [];
 let rateLimitRecoveries = 0;
 test.use({ screenshot: "off", trace: "off", video: process.env.ASSESSMENT_RECORD_VIDEO === "1" ? { mode: "on", size: { width: 1280, height: 900 } } : "off", viewport: { width: 1280, height: 900 }, actionTimeout: 10_000 });
+test.afterEach(async ({}, info) => {
+  if (info.status !== info.expectedStatus) await writeFile(info.outputPath("response-statuses.json"), JSON.stringify(responseFailures, null, 2), { mode: 0o600 });
+});
 
 async function capture(page: Page, state: string, widths = [360, 1280]) {
   const originalTheme = await page.getByLabel("Color theme", { exact: true }).inputValue();
@@ -160,6 +164,10 @@ test("eight topic quizzes preserve paid access, frozen selection and historical 
   expect(api).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   expect(baseURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
   const origin = new URL(baseURL!).origin;
+  page.on("response", response => {
+    const url = new URL(response.url());
+    if (url.origin === api && response.status() >= 400) responseFailures.push({ method: response.request().method(), path: url.pathname, status: response.status() });
+  });
   await page.route("**/*", route => [origin, api].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
   const response = await request.get(`${api}/__test/cashfree/fixture`);
   expect(response.status()).toBe(200);
