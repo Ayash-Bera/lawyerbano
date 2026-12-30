@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { assessmentCertificateSchema, assessmentOfferSchema } from "./assessments-contract";
+import { assessmentCertificateSchema, assessmentOfferSchema, assessmentPrivateCertificateSchema } from "./assessments-contract";
 import { assessmentCertificateReferenceId } from "./assessment-certificate-reference";
 import { assessmentOfferFixture, assessmentQuizCertificateFixture, assessmentQuizOfferFixture } from "../../tests/assessment-fixture";
 
@@ -19,14 +19,17 @@ it("accepts workbook metadata without changing historical offer rules", () => {
 it("preserves legacy certificates and requires complete consistent new metadata", () => {
   const certificate = assessmentQuizCertificateFixture();
   expect(assessmentCertificateSchema.parse(certificate)).toEqual(certificate);
+  expect(assessmentCertificateSchema.safeParse({ ...certificate, name: undefined, result: undefined }).success).toBe(true);
   const legacy = { ...certificate, assessment_title: undefined, certificate_number: undefined, result: undefined };
   expect(assessmentCertificateSchema.safeParse(legacy).success).toBe(true);
   for (const patch of [
-    { assessment_title: undefined }, { result: undefined }, { certificate_number: certificate.id },
+    { assessment_title: undefined }, { certificate_number: certificate.id },
     { certificate_number: "LB-CVP-11111111-1111-4111-8111-111111111111" },
-    { certificate_number: "LB-UNKNOWN-" + certificate.id },
+    { certificate_number: "../" + certificate.id },
     { result: { score: 16, total: 15, passed: true } }, { result: { score: 7, total: 15, passed: false } },
   ]) expect(assessmentCertificateSchema.safeParse({ ...certificate, ...patch }).success).toBe(false);
+  expect(assessmentPrivateCertificateSchema.safeParse({ ...certificate, result: undefined }).success).toBe(false);
+  expect(assessmentPrivateCertificateSchema.safeParse(legacy).success).toBe(true);
 });
 
 it("normalizes the eight printed prefixes while retaining canonical verification IDs", () => {
@@ -36,5 +39,6 @@ it("normalizes the eight printed prefixes while retaining canonical verification
   }
   expect(assessmentCertificateReferenceId(id)).toBe(id);
   expect(assessmentCertificateReferenceId(`  lb-cvp-${id.toUpperCase()}  `)).toBe(id);
-  for (const value of ["LB-CVP-1", "LB-NEW-" + id, id + "/download", "00000000-0000-0000-0000-000000000000"]) expect(assessmentCertificateReferenceId(value)).toBeUndefined();
+  expect(assessmentCertificateReferenceId("EXAMPLE-" + id)).toBe(id);
+  for (const value of ["LB-CVP-1", "../" + id, "X".repeat(24) + "-" + id, id + "/download", "00000000-0000-0000-0000-000000000000"]) expect(assessmentCertificateReferenceId(value)).toBeUndefined();
 });

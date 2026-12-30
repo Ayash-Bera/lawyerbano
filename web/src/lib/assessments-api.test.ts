@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createApiClient } from "./api";
-import { assessmentAttemptFixture, assessmentIds, assessmentOfferFixture, assessmentOrderFixture } from "../../tests/assessment-fixture";
+import { assessmentAttemptFixture, assessmentIds, assessmentOfferFixture, assessmentOrderFixture, assessmentQuizCertificateFixture } from "../../tests/assessment-fixture";
 
 afterEach(() => vi.unstubAllGlobals());
 const envelope = (data: unknown, status = 200, type = "application/json") => new Response(JSON.stringify({ request_id: "assessment-unit", data }), { status, headers: { "Content-Type": type } });
@@ -107,6 +107,26 @@ it("does not accept learner names in public verification", async () => {
   const certificate = { id: assessmentIds.order, offer_id: assessmentIds.offer, title: "Unit certificate", issued_at: "2026-12-01T12:00:00Z", status: "valid", verification_path: "/untrusted-path", name: "Private learner" };
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope({ certificate })));
   await expect(createApiClient("http://localhost:8080").assessments.verification(certificate.id)).rejects.toMatchObject({ code: "invalid_response" });
+});
+
+it("accepts public quiz metadata while rejecting private score disclosure", async () => {
+  const certificate = { ...assessmentQuizCertificateFixture(), name: undefined, result: undefined };
+  const fetch = vi.fn().mockResolvedValue(envelope({ certificate }));
+  vi.stubGlobal("fetch", fetch);
+  const client = createApiClient("http://localhost:8080");
+  await expect(client.assessments.verification(certificate.id)).resolves.toEqual({ certificate });
+  fetch.mockResolvedValue(envelope({ certificate: { ...certificate, result: assessmentQuizCertificateFixture().result } }));
+  await expect(client.assessments.verification(certificate.id)).rejects.toMatchObject({ code: "invalid_response" });
+});
+
+it("requires the frozen result in private quiz certificate records", async () => {
+  const certificate = assessmentQuizCertificateFixture();
+  const fetch = vi.fn().mockResolvedValue(envelope({ certificates: [certificate] }));
+  vi.stubGlobal("fetch", fetch);
+  const client = createApiClient("http://localhost:8080");
+  await expect(client.assessments.certificates()).resolves.toEqual({ certificates: [certificate] });
+  fetch.mockResolvedValue(envelope({ certificates: [{ ...certificate, result: undefined }] }));
+  await expect(client.assessments.certificates()).rejects.toMatchObject({ code: "invalid_response" });
 });
 
 it("accepts an existing matching order returned for a new request key", async () => {

@@ -11,7 +11,7 @@ export const assessmentQuizSchema = z.object({
   version: z.literal(1), audience: z.enum(["advocate", "student", "hr", "business"]),
   advocate_field: z.enum(["civil", "criminal", "corporate", "cyber_crime", "income_tax"]).optional(),
   topic_count: z.literal(5), questions_per_topic: z.literal(3), pass_count: z.literal(8),
-  certificate_title: text, certificate_prefix: z.string().regex(/^LB-(CVP|CRP|COL|CYB|ITL|LFN|HRW|BLB)-$/),
+  certificate_title: text, certificate_prefix: z.string().regex(/^[A-Z0-9-]{1,23}-$/),
 }).strict().refine(value => (value.audience === "advocate") === (value.advocate_field !== undefined), "Invalid advocate field");
 export const assessmentOfferSchema = z.object({
   id, subject_id: id, version: count.positive(), title: text, summary: z.string(), bank_id: id,
@@ -64,9 +64,10 @@ export const assessmentCertificateSchema = z.object({
   assessment_title: text.optional(), certificate_number: text.optional(),
   result: z.object({ score: count, total: count.positive(), passed: z.literal(true) }).optional(),
 }).refine(value => value.assessment_title === undefined && value.certificate_number === undefined && value.result === undefined
-  || !!value.assessment_title && !!value.certificate_number && !!value.result
+  || !!value.assessment_title && !!value.certificate_number
   && assessmentCertificateReferenceId(value.certificate_number) === value.id && value.certificate_number !== value.id
-  && value.result.score <= value.result.total, "Invalid certificate metadata");
+  && (!value.result || value.result.score <= value.result.total), "Invalid certificate metadata");
+export const assessmentPrivateCertificateSchema = assessmentCertificateSchema.refine(value => !value.assessment_title || !!value.result, "Missing certificate result");
 export const assessmentCustomerPhoneSchema = z.string().regex(/^[6-9][0-9]{9}$/);
 export const assessmentOrderInputSchema = z.object({ choice_id: id, accept_terms: z.literal(true), customer_phone: assessmentCustomerPhoneSchema.optional() }).strict();
 export const assessmentOrderRecoveryInputSchema = assessmentOrderInputSchema.extend({ attempt_id: id.optional() });

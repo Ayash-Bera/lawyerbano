@@ -8,7 +8,7 @@ export default function AssessmentPoliciesPage() {
     <AssessmentBack />
     <p className="assessment-kicker">Before you purchase</p>
     <h1>Assessment terms &amp; refunds.</h1>
-    <p className="assessment-lead">These terms apply to the Basic Lawyer Test and Advanced Lawyer Test. Review your selected offer for its question count, duration, pass mark and final price.</p>
+    <p className="assessment-lead">These terms apply to LawyerBano assessments. Review your selected offer for its question count, duration, pass mark and final price.</p>
     <div className="assessment-stack mt-8 max-w-3xl">
       <section id="terms" className="assessment-card scroll-mt-8">
         <h2>Your purchase and attempts</h2>

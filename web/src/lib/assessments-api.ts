@@ -4,7 +4,7 @@ import type { ProductTransport } from "./discussions-api";
 import { paymentProofSchema, type PaymentProof } from "./checkout-contract";
 import {
   assessmentOfferSchema, assessmentChoiceSchema, assessmentAttemptSchema, assessmentOrderSchema,
-  assessmentEntitlementSchema, assessmentCertificateSchema, assessmentStartSchema, assessmentOrderInputSchema, assessmentOrderRecoveryInputSchema,
+  assessmentEntitlementSchema, assessmentCertificateSchema, assessmentPrivateCertificateSchema, assessmentStartSchema, assessmentOrderInputSchema, assessmentOrderRecoveryInputSchema,
   assessmentAnswerSchema, type AssessmentAnswer, type AssessmentStart, type AssessmentOrderInput, type AssessmentOrderRecoveryInput,
 } from "./assessments-contract";
 
@@ -36,9 +36,9 @@ export function createAssessmentsClient(io: ProductTransport & { document: (path
     verify: (value: string, csrf: string, proof: PaymentProof) => io.request(`${order(value)}/verify`, orderResponse(value), io.mutation("POST", csrf, paymentProofSchema.parse(proof))),
     reconcile: (value: string, csrf: string) => io.request(`${order(value)}/reconcile`, orderResponse(value), io.mutation("POST", csrf, {})),
     entitlements: () => io.request("/v1/me/assessment-entitlements", z.object({ entitlements: z.array(assessmentEntitlementSchema) })),
-    certificates: () => io.request("/v1/me/assessment-certificates", z.object({ certificates: z.array(assessmentCertificateSchema) })),
-    issue: (value: string, csrf: string, key: string) => io.request(`${offer(value)}/certificate`, z.object({ certificate: assessmentCertificateSchema.refine(item => item.offer_id === value) }), io.mutation("POST", csrf, {}, id.parse(key))),
+    certificates: () => io.request("/v1/me/assessment-certificates", z.object({ certificates: z.array(assessmentPrivateCertificateSchema) })),
+    issue: (value: string, csrf: string, key: string) => io.request(`${offer(value)}/certificate`, z.object({ certificate: assessmentPrivateCertificateSchema.refine(item => item.offer_id === value) }), io.mutation("POST", csrf, {}, id.parse(key))),
     download: (value: string) => io.document(`/v1/assessment-certificates/${id.parse(value)}/download`),
-    verification: (value: string) => io.request(`/v1/assessment-certificates/${id.parse(value)}/verification`, z.object({ certificate: assessmentCertificateSchema.refine(item => item.id === value && item.name === undefined) })),
+    verification: (value: string) => io.request(`/v1/assessment-certificates/${id.parse(value)}/verification`, z.object({ certificate: assessmentCertificateSchema.refine(item => item.id === value && item.name === undefined && item.result === undefined) })),
   };
 }
