@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { z } from "zod";
-import { assessmentAttemptSchema, assessmentOfferSchema, assessmentOrderSchema, assessmentOrderRecoveryInputSchema } from "../src/lib/assessments-contract";
+import { assessmentAttemptSchema, assessmentOfferSchema, assessmentOrderSchema, assessmentOrderRecoveryInputSchema, assessmentStartSchema } from "../src/lib/assessments-contract";
 import { canonicalIdSchema } from "../src/lib/identifiers";
 
 const apiOrigin = process.env.ASSESSMENT_TEST_API;
@@ -14,7 +14,22 @@ const counters = z.object({
 const recoveryFixture = z.object({ nonproduction: z.literal(true), session_path: z.string(), counters });
 const checkoutFixture = recoveryFixture.extend({ idempotency_key: canonicalIdSchema, request: assessmentOrderRecoveryInputSchema, order: assessmentOrderSchema });
 const completionFixture = recoveryFixture.extend({ attempt: assessmentAttemptSchema, aborted_operation_id: canonicalIdSchema, offer: assessmentOfferSchema });
-type Scenario = "legacy-checkout" | "submit" | "expiry";
+const startFixture = z.object({
+  nonproduction: z.literal(true), session_path: z.string(), idempotency_key: canonicalIdSchema,
+  request: assessmentStartSchema, order: assessmentOrderSchema, offer: assessmentOfferSchema,
+  start_operation_id: canonicalIdSchema,
+  attempt: z.object({
+    id: assessmentAttemptSchema.shape.id, offer_id: assessmentAttemptSchema.shape.offer_id,
+    status: assessmentAttemptSchema.shape.status, revision: assessmentAttemptSchema.shape.revision,
+    started_at: assessmentAttemptSchema.shape.started_at, deadline_at: assessmentAttemptSchema.shape.deadline_at,
+  }).nullish(),
+  counters: z.object({
+    order_rows: z.number().int().nonnegative(), attempt_rows: z.number().int().nonnegative(),
+    start_operations: z.number().int().nonnegative(), start_aborts: z.number().int().nonnegative(), start_results: z.number().int().nonnegative(),
+    provider_create_calls: z.number().int().nonnegative(), provider_order_rows: z.number().int().nonnegative(), start_state: z.string(),
+  }),
+});
+type Scenario = "legacy-checkout" | "submit" | "expiry" | "start-abort" | "start-pending" | "start-lost-response";
 
 test.use({ screenshot: "off", video: "off", trace: "off" });
 test.beforeEach(({ baseURL }) => {
@@ -67,7 +82,7 @@ test("legacy checkout resumes the same order after an unsent call and a lost rec
       await route.abort("failed");
     });
     await page.getByRole("button", { name: "Recover original request", exact: true }).click();
-    await expect(page.getByRole("alert")).toBeVisible();
+    await expect(page.locator(".assessment-error[role=alert]")).toBeVisible();
     const afterLost = checkoutFixture.parse(await fixture(request, scenario));
     expect(afterLost.order.id).toBe(seeded.order.id);
     expect(afterLost.counters.provider_create_calls).toBe(2);
@@ -125,7 +140,7 @@ test("current checkout recovers its saved purchase request after a lost response
   await page.getByRole("radio", { name: new RegExp(metadata.choice.title) }).check();
   await page.getByRole("checkbox", { name: /I accept the selected offer/ }).check();
   await page.getByRole("button", { name: "Continue to checkout", exact: true }).click();
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator(".assessment-error[role=alert]")).toBeVisible();
   const historyResponse = await page.request.get(`${apiOrigin}/v1/me/assessment-orders`);
   expect(historyResponse.status()).toBe(200);
   const orders = z.array(assessmentOrderSchema).parse((await historyResponse.json()).data.orders);
@@ -208,3 +223,158 @@ for (const scenario of ["submit", "expiry"] as const) {
     expect(final.counters.provider_order_rows).toBe(seeded.counters.provider_order_rows);
   });
 }
+
+test("a pending start retains its key through blocked reloads and resumes after receipt restoration", async ({ page, request, baseURL }) => {
+  const scenario = "start-pending";
+  const origin = new URL(baseURL!).origin;
+  const seeded = startFixture.parse(await fixture(request, scenario, origin));
+  expect(seeded.offer.nonproduction).toBe(true);
+  expect(seeded.attempt).toBeDefined();
+  const original = seeded.attempt!;
+  expect(original.id).toBe(seeded.idempotency_key);
+  expect(seeded.counters).toMatchObject({ order_rows: 1, attempt_rows: 1, start_operations: 1, start_aborts: 0, start_results: 0, start_state: "applied" });
+  const me = await signIn(page, scenario, seeded.session_path);
+  const saved = { key: seeded.idempotency_key, input: seeded.request };
+  const storageKey = `lb:assessment:v1:start-account:${me.account.id}:${seeded.offer.id}`;
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)), { key: storageKey, value: saved });
+  const posted: { body: unknown; key: string | undefined }[] = [];
+  page.on("request", item => {
+    if (item.url() === `${apiOrigin}/v1/assessment-attempts` && item.method() === "POST") posted.push({ body: item.postDataJSON(), key: item.headers()["idempotency-key"] });
+  });
+  const metadata = page.waitForResponse(item => item.url() === `${apiOrigin}/v1/me/assessment-offers/${seeded.offer.id}`);
+  await page.goto(`/assessments/${seeded.offer.id}`);
+  expect((await metadata).status()).toBe(503);
+  await expect(page.locator(".assessment-error[role=alert]")).toBeVisible();
+  expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), storageKey)).toEqual(saved);
+  const retryOriginal = () => page.request.post(`${apiOrigin}/v1/assessment-attempts`, {
+    headers: { Origin: origin, "X-CSRF-Token": me.session.csrf_token, "Idempotency-Key": seeded.idempotency_key }, data: seeded.request,
+  });
+  const pending = await retryOriginal();
+  expect(pending.status()).toBe(503);
+  expect((await pending.json()).error.code).toBe("recovery_unavailable");
+  await page.reload();
+  await expect(page.locator(".assessment-error[role=alert]")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start assessment", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), storageKey)).toEqual(saved);
+  expect(posted).toHaveLength(0);
+  expect(startFixture.parse(await fixture(request, scenario)).counters).toEqual(seeded.counters);
+  const restored = await request.post(`${apiOrigin}/__test/recovery/start-pending/restore`, { headers: { Origin: origin } });
+  expect(restored.status()).toBe(204);
+  const confirmed = await retryOriginal();
+  expect(confirmed.status()).toBe(200);
+  const recovered = assessmentAttemptSchema.parse((await confirmed.json()).data.attempt);
+  expect(recovered).toMatchObject({ id: original.id, started_at: original.started_at, deadline_at: original.deadline_at, revision: original.revision, status: "in_progress" });
+  await page.reload();
+  await page.getByRole("button", { name: "Recover my attempt", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/assessments/attempts/${original.id}$`));
+  expect(posted).toEqual([{ body: seeded.request, key: seeded.idempotency_key }]);
+  const final = startFixture.parse(await fixture(request, scenario));
+  expect(final.counters).toMatchObject({ order_rows: 1, attempt_rows: 1, start_operations: 1, start_aborts: 0, start_results: 1, start_state: "confirmed" });
+  expect(final.counters.provider_create_calls).toBe(seeded.counters.provider_create_calls);
+  expect(final.counters.provider_order_rows).toBe(seeded.counters.provider_order_rows);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+});
+
+test("verified aborted start releases its original reference before an explicit new start", async ({ page, request, baseURL }) => {
+  const scenario = "start-abort";
+  const origin = new URL(baseURL!).origin;
+  const seeded = startFixture.parse(await fixture(request, scenario, origin));
+  expect(seeded.order.status).toBe("paid");
+  expect(seeded.offer.nonproduction).toBe(true);
+  expect(seeded.idempotency_key).toBe(seeded.start_operation_id);
+  expect(seeded.counters).toMatchObject({ order_rows: 1, attempt_rows: 0, start_operations: 1, start_aborts: 1, start_results: 0, start_state: "confirmed" });
+  const me = await signIn(page, scenario, seeded.session_path);
+  const saved = { key: seeded.idempotency_key, input: seeded.request };
+  const storageKey = `lb:assessment:v1:start-account:${me.account.id}:${seeded.offer.id}`;
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)), { key: storageKey, value: saved });
+  const posted: { body: unknown; key: string | undefined }[] = [];
+  page.on("request", item => {
+    if (item.url() === `${apiOrigin}/v1/assessment-attempts` && item.method() === "POST") posted.push({ body: item.postDataJSON(), key: item.headers()["idempotency-key"] });
+  });
+  await page.goto(`/assessments/${seeded.offer.id}`);
+  const response = page.waitForResponse(item => item.url() === `${apiOrigin}/v1/assessment-attempts` && item.request().method() === "POST");
+  await page.getByRole("button", { name: "Recover my attempt", exact: true }).click();
+  const aborted = await response;
+  expect(aborted.status()).toBe(409);
+  expect((await aborted.json()).error.code).toBe("assessment_start_aborted");
+  await expect(page.getByRole("button", { name: "Start assessment", exact: true })).toBeEnabled();
+  await expect(page.getByText("The earlier request did not create an attempt. No attempt was used. Check your details and start when you are ready.", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Your full name", { exact: true })).toHaveValue(seeded.request.name);
+  await expect(page.getByLabel(/About you/)).toHaveValue(seeded.request.profile ?? "");
+  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+  expect(posted).toEqual([{ body: seeded.request, key: seeded.idempotency_key }]);
+  const released = startFixture.parse(await fixture(request, scenario));
+  expect(released.counters.attempt_rows).toBe(0);
+  expect(released.counters.start_operations).toBe(1);
+  await page.screenshot({ path: test.info().outputPath("start-abort-released.png"), fullPage: true });
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Start assessment", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Recover my attempt", exact: true })).toHaveCount(0);
+  expect(posted).toHaveLength(1);
+  await page.getByLabel("Your full name", { exact: true }).fill(seeded.request.name);
+  if (seeded.request.profile) await page.getByLabel(/About you/).fill(seeded.request.profile);
+  await page.getByRole("button", { name: "Start assessment", exact: true }).click();
+  await expect(page).toHaveURL(/\/assessments\/attempts\/[0-9a-f-]+$/);
+  expect(posted).toHaveLength(2);
+  const newKey = canonicalIdSchema.parse(posted[1].key);
+  expect(newKey).not.toBe(seeded.idempotency_key);
+  expect(posted[1].body).toEqual(seeded.request);
+  expect(new URL(page.url()).pathname).toBe(`/assessments/attempts/${newKey}`);
+  const originalReplay = await page.request.post(`${apiOrigin}/v1/assessment-attempts`, {
+    headers: { Origin: origin, "X-CSRF-Token": me.session.csrf_token, "Idempotency-Key": seeded.idempotency_key }, data: seeded.request,
+  });
+  expect(originalReplay.status()).toBe(409);
+  expect((await originalReplay.json()).error.code).toBe("assessment_start_aborted");
+  const final = startFixture.parse(await fixture(request, scenario));
+  expect(final.counters).toMatchObject({ order_rows: 1, attempt_rows: 1, start_operations: 2, start_aborts: 1, start_results: 1 });
+  expect(final.counters.provider_create_calls).toBe(seeded.counters.provider_create_calls);
+  expect(final.counters.provider_order_rows).toBe(seeded.counters.provider_order_rows);
+});
+
+test("a lost successful start response keeps the original key across reload and recovers the same deadline", async ({ page, request, baseURL }) => {
+  test.setTimeout(90_000);
+  // The preceding recovery cases share the six-starts-per-minute IP limit.
+  const clock = await request.get(`${apiOrigin}/__test/fixture`);
+  expect(clock.status()).toBe(200);
+  const serverTime = Date.parse(clock.headers().date);
+  expect(Number.isFinite(serverTime)).toBe(true);
+  await new Promise(resolve => setTimeout(resolve, 61_000 - serverTime % 60_000));
+  const scenario = "start-lost-response";
+  const seeded = startFixture.parse(await fixture(request, scenario, new URL(baseURL!).origin));
+  expect(seeded.offer.nonproduction).toBe(true);
+  expect(seeded.attempt).toBeDefined();
+  const original = seeded.attempt!;
+  expect(original.id).toBe(seeded.idempotency_key);
+  expect(seeded.counters).toMatchObject({ order_rows: 1, attempt_rows: 1, start_operations: 1, start_aborts: 0, start_results: 1, start_state: "confirmed" });
+  const me = await signIn(page, scenario, seeded.session_path);
+  const saved = { key: seeded.idempotency_key, input: seeded.request };
+  const storageKey = `lb:assessment:v1:start-account:${me.account.id}:${seeded.offer.id}`;
+  await page.evaluate(({ key, value }) => sessionStorage.setItem(key, JSON.stringify(value)), { key: storageKey, value: saved });
+  const posted: { body: unknown; key: string | undefined }[] = [];
+  page.on("request", item => {
+    if (item.url() === `${apiOrigin}/v1/assessment-attempts` && item.method() === "POST") posted.push({ body: item.postDataJSON(), key: item.headers()["idempotency-key"] });
+  });
+  await page.goto(`/assessments/${seeded.offer.id}`);
+  await page.route("**/v1/assessment-attempts", async route => {
+    expect((await route.fetch()).status()).toBe(200);
+    await route.abort("failed");
+  });
+  await page.getByRole("button", { name: "Recover my attempt", exact: true }).click();
+  await expect(page.locator(".assessment-error[role=alert]")).toBeVisible();
+  expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), storageKey)).toEqual(saved);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Recover my attempt", exact: true })).toBeEnabled();
+  await expect(page.getByLabel("Your full name", { exact: true })).toBeDisabled();
+  expect(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), storageKey)).toEqual(saved);
+  await page.unroute("**/v1/assessment-attempts");
+  await page.getByRole("button", { name: "Recover my attempt", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/assessments/attempts/${original.id}$`));
+  expect(posted).toEqual([{ body: seeded.request, key: seeded.idempotency_key }, { body: seeded.request, key: seeded.idempotency_key }]);
+  const currentResponse = await page.request.get(`${apiOrigin}/v1/assessment-attempts/${original.id}`);
+  expect(currentResponse.status()).toBe(200);
+  const current = assessmentAttemptSchema.parse((await currentResponse.json()).data.attempt);
+  expect(current).toMatchObject({ id: original.id, started_at: original.started_at, deadline_at: original.deadline_at, revision: original.revision, status: "in_progress" });
+  const final = startFixture.parse(await fixture(request, scenario));
+  expect(final.counters).toEqual(seeded.counters);
+  expect(await page.evaluate(key => sessionStorage.getItem(key), storageKey)).toBeNull();
+});
