@@ -4,7 +4,7 @@ import Link from "../document-policy-link";
 import { ArrowLeft, LoaderCircle } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { paiseToRupees } from "@/lib/catalogue-money";
-import type { AssessmentChoice } from "@/lib/assessments-contract";
+import type { AssessmentChoice, AssessmentOffer } from "@/lib/assessments-contract";
 import { Button } from "../ui/button";
 
 export function AssessmentLoading({ children = "Loading your assessment..." }: { children?: React.ReactNode }) {
@@ -55,6 +55,10 @@ export function duration(seconds: number) {
   if (seconds < 60) return `${seconds} seconds`;
   const minutes = Math.floor(seconds / 60);
   return `${minutes} ${minutes === 1 ? "minute" : "minutes"}${seconds % 60 ? ` ${seconds % 60} seconds` : ""}`;
+}
+
+export function passMark(offer: AssessmentOffer) {
+  return offer.quiz ? `${offer.quiz.pass_count} of ${offer.question_count} correct` : `${offer.pass_percent}%`;
 }
 
 export function ChoiceSummary({ choice }: { choice: AssessmentChoice }) {

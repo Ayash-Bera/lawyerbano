@@ -98,6 +98,7 @@
 .assessment-certificate-verification > a { text-decoration: underline; white-space: nowrap; text-underline-offset: 3px; }
 .assessment-certificate-url { margin-top: 12px; font: 10px/1.6 Arial, sans-serif; overflow-wrap: anywhere; }
 .assessment-certificate-url a { text-decoration: underline; text-underline-offset: 3px; }
+.assessment-certificate-disclaimer { margin-top: 16px; padding-top: 12px; border-top: 1px solid #e5dcc8; font: 9px/1.6 Arial, sans-serif; color: #57534d; }
 .assessment-certificate figcaption { color: var(--muted-foreground); font-size: 12px; text-align: center; padding-top: 14px; }
 
 .assessment-certificate-compact .assessment-certificate-frame { padding: 22px; }
@@ -121,6 +122,19 @@
 .assessment-empty-icon { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 50%; background: var(--muted); color: var(--assessment-accent-text); margin: 0 0 20px; }
 .assessment-catalogue-note { display: flex; align-items: flex-start; gap: 10px; color: var(--muted-foreground); font-size: 12px; margin-top: 24px; }
 .assessment-catalogue-note svg { flex-shrink: 0; margin-top: 2px; }
+.assessment-audience-guide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 32px; padding: 28px; margin-bottom: 32px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.assessment-audience-guide h3 { font-size: 24px; font-weight: 500; }
+.assessment-audience-guide legend { font-size: 16px; font-weight: 500; margin-bottom: 12px; }
+.assessment-audience-guide fieldset { min-width: 0; }
+.assessment-audience-options { display: flex; flex-wrap: wrap; gap: 10px; }
+.assessment-audience-options label { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font-size: 14px; }
+.assessment-audience-options label.is-selected { border-color: var(--ring); background: var(--assessment-selected); }
+.assessment-audience-options input[type=radio] { width: 18px; height: 18px; min-height: 0; flex-shrink: 0; accent-color: var(--foreground); }
+.assessment-audience-result { border-top: 1px solid var(--border); padding-top: 20px; font-size: 16px; }
+@media (max-width: 767px) {
+  .assessment-audience-guide { grid-template-columns: 1fr; padding: 22px; gap: 24px; }
+  .assessment-audience-options label { flex: 1 0 100%; }
+}
 .assessment-faq { max-width: 900px; }
 .assessment-faq details { padding: 20px 0; border-bottom: 1px solid var(--border); }
 .assessment-faq summary { cursor: pointer; font-weight: 500; font-size: 18px; padding: 8px 0; }
@@ -176,6 +190,9 @@
 .assessment-qualification { font-size: 12px; line-height: 1.8; color: var(--muted-foreground); margin-block: 20px; }
 .assessment-preview-label { font-size: 11px; border: 1px solid var(--assessment-gold); background: var(--assessment-selected); padding: 6px 10px; color: var(--assessment-accent-text); border-radius: 5px; margin-bottom: 16px; }
 .assessment-offer-card { display: flex; flex-direction: column; }
+.assessment-catalogue-price { border-top: 1px solid var(--border); padding-top: 18px; margin-bottom: 20px; }
+.assessment-catalogue-price strong { font-size: 28px; font-weight: 500; }
+.assessment-catalogue-price p { font-size: 12px; margin-top: 6px; color: var(--muted-foreground); }
 .assessment-offer-facts { display: grid; gap: 10px; margin-block: 24px; font-size: 12px; }
 .assessment-offer-facts > div { display: flex; justify-content: space-between; gap: 16px; }
 .assessment-offer-facts dt { color: var(--muted-foreground); }

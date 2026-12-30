@@ -1,16 +1,25 @@
 import { z } from "zod";
 import { canonicalIdSchema as id } from "./identifiers";
 import { MAX_PAISE } from "./catalogue-money";
+import { assessmentCertificateReferenceId } from "./assessment-certificate-reference";
 
 const text = z.string().trim().min(1);
 const time = z.iso.datetime({ offset: true });
 const count = z.number().int().safe().nonnegative();
 const money = count.max(MAX_PAISE);
+export const assessmentQuizSchema = z.object({
+  version: z.literal(1), audience: z.enum(["advocate", "student", "hr", "business"]),
+  advocate_field: z.enum(["civil", "criminal", "corporate", "cyber_crime", "income_tax"]).optional(),
+  topic_count: z.literal(5), questions_per_topic: z.literal(3), pass_count: z.literal(8),
+  certificate_title: text, certificate_prefix: z.string().regex(/^LB-(CVP|CRP|COL|CYB|ITL|LFN|HRW|BLB)-$/),
+}).strict().refine(value => (value.audience === "advocate") === (value.advocate_field !== undefined), "Invalid advocate field");
 export const assessmentOfferSchema = z.object({
   id, subject_id: id, version: count.positive(), title: text, summary: z.string(), bank_id: id,
   question_count: count.positive(), duration_seconds: count.positive(), pass_percent: count.min(1).max(100),
   max_attempts: count.positive(), retake_delay_seconds: count, terms: text, nonproduction: z.boolean(),
-});
+  quiz: assessmentQuizSchema.optional(),
+}).refine(value => !value.quiz || (value.question_count === 15 && value.duration_seconds === 600 && value.pass_percent === 50
+  && value.max_attempts === 3 && value.retake_delay_seconds === 0), "Invalid quiz rules");
 export const assessmentChoiceSchema = z.object({
   id, version: count.positive(), title: text, kind: z.enum(["single", "bundle"]), currency: z.literal("INR"),
   total_paise: money.positive(), items: z.array(z.object({ offer_id: id, title: text, amount_paise: money })).min(1),
@@ -50,12 +59,20 @@ export const assessmentOrderSchema = z.object({
   .refine(value => value.status === "pending" ? ["pending", "expired", "failed", "processing"].includes(value.payment_state)
     : value.status === "revoked" ? ["revoked", "refunded"].includes(value.payment_state) : value.payment_state === value.status, "Payment state does not match the order");
 export const assessmentEntitlementSchema = z.object({ offer_id: id, title: text, order_id: id, state: z.enum(["active", "held", "revoked", "refunded", "pending", "expired", "failed", "processing"]), passed: z.boolean(), certificate_id: id.nullable(), attempt_id: id.nullable() });
-export const assessmentCertificateSchema = z.object({ id, offer_id: id, title: text, name: text.optional(), issued_at: time, status: z.enum(["valid", "revoked", "held"]), verification_path: text });
+export const assessmentCertificateSchema = z.object({
+  id, offer_id: id, title: text, name: text.optional(), issued_at: time, status: z.enum(["valid", "revoked", "held"]), verification_path: text,
+  assessment_title: text.optional(), certificate_number: text.optional(),
+  result: z.object({ score: count, total: count.positive(), passed: z.literal(true) }).optional(),
+}).refine(value => value.assessment_title === undefined && value.certificate_number === undefined && value.result === undefined
+  || !!value.assessment_title && !!value.certificate_number && !!value.result
+  && assessmentCertificateReferenceId(value.certificate_number) === value.id && value.certificate_number !== value.id
+  && value.result.score <= value.result.total, "Invalid certificate metadata");
 export const assessmentCustomerPhoneSchema = z.string().regex(/^[6-9][0-9]{9}$/);
 export const assessmentOrderInputSchema = z.object({ choice_id: id, accept_terms: z.literal(true), customer_phone: assessmentCustomerPhoneSchema.optional() }).strict();
 export const assessmentOrderRecoveryInputSchema = assessmentOrderInputSchema.extend({ attempt_id: id.optional() });
 
 export type AssessmentOffer = z.infer<typeof assessmentOfferSchema>;
+export type AssessmentQuiz = z.infer<typeof assessmentQuizSchema>;
 export type AssessmentChoice = z.infer<typeof assessmentChoiceSchema>;
 export type AssessmentAttempt = z.infer<typeof assessmentAttemptSchema>;
 export type AssessmentAnswer = z.infer<typeof assessmentAnswerSchema>;
