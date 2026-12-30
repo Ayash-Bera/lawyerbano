@@ -225,6 +225,23 @@ func TestQuizPendingReviewAndMigrationHold(t *testing.T) {
 	}
 }
 
+func TestQuizNeedsChangePublicationGate(t *testing.T) {
+	f := newAssessmentFixture(t)
+	b, o, c := quizDraftFixture("student", "", "Approved")
+	b.Questions[0].ReviewStatus = "Needs change"
+	storeQuizDraft(t, f, b, o, c, false)
+	if err := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: o.ID, Published: true, ApprovalRef: "must-not-override-needs-change"}); !errors.Is(err, assessments.ErrValidation) {
+		t.Fatal("review correction allowed publication", err)
+	}
+	var status string
+	if err := f.owner.QueryRow(f.ctx, "SELECT body->'questions'->0->>'review_status' FROM app.assessment_banks WHERE id=$1", b.ID).Scan(&status); err != nil || status != "Needs change" {
+		t.Fatal("review correction not preserved", err)
+	}
+	if _, err := f.api.Offer(f.ctx, o.ID); !errors.Is(err, assessments.ErrNotFound) {
+		t.Fatal("review correction offer became public", err)
+	}
+}
+
 func TestQuizExpiryAndRetakeAllowance(t *testing.T) {
 	f, _, p, service := newQuizFixture(t)
 	payQuiz(t, f, p, service)

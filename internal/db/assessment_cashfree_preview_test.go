@@ -23,12 +23,17 @@ func assessmentCashfreePreview(t *testing.T, legacyFixture assessmentFixture, or
 }
 
 func assessmentCashfreePreviewMode(t *testing.T, legacyFixture assessmentFixture, origin, address string, stop chan struct{}, workbook bool) http.Handler {
+	return assessmentCashfreePreviewContent(t, legacyFixture, origin, address, stop, workbook, nil)
+}
+
+func assessmentCashfreePreviewContent(t *testing.T, legacyFixture assessmentFixture, origin, address string, stop chan struct{}, workbook bool, content *quizQAContent) http.Handler {
 	t.Helper()
 	legacy := assessmentPaidPreview(t, legacyFixture, origin, address, stop)
 	f := legacyFixture
 	var choices []assessments.Choice
+	var qa *quizQAInfo
 	if workbook {
-		f, choices = seedQuizPreview(t, f)
+		f, choices, qa = seedQuizPreview(t, f, content)
 	} else {
 		f = seedAssessmentCheckoutFixture(t, legacyFixture.financeFixture, 120, false)
 	}
@@ -97,7 +102,7 @@ func assessmentCashfreePreviewMode(t *testing.T, legacyFixture assessmentFixture
 			http.SetCookie(w, cookie)
 			http.Redirect(w, r, origin+"/", 303)
 		case r.Method == "GET" && r.URL.Path == "/__test/cashfree/fixture":
-			write(map[string]any{"nonproduction": true, "workbook": workbook, "offers": f.offers, "choice": f.choice, "choices": choices, "sessions": sessionPaths, "historical_session": "/__test/session/learner", "customer_phone": "9876543210", "provider": "local fixture, no merchant calls"})
+			write(map[string]any{"nonproduction": true, "workbook": workbook, "qa": qa, "offers": f.offers, "choice": f.choice, "choices": choices, "sessions": sessionPaths, "historical_session": "/__test/session/learner", "customer_phone": "9876543210", "provider": "local fixture, no merchant calls"})
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/cashfree/payment/"):
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/__test/cashfree/payment/"), "/")
 			if len(parts) != 2 || !assessments.ID(parts[0]) {

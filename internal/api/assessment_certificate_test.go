@@ -54,14 +54,19 @@ func TestAssessmentCertificateDownload(t *testing.T) {
 }
 
 func TestQuizCertificateDocument(t *testing.T) {
-	c := assessments.Certificate{ID: "7d072a5a-3ead-40c3-9ecb-5466f91bc983", Name: "Practice learner", Title: "NONPRODUCTION topic result", AssessmentTitle: "NONPRODUCTION topic exercise", CertificateNumber: "TEST-7d072a5a-3ead-40c3-9ecb-5466f91bc983", Result: &assessments.Result{Score: 8, Total: 15, Passed: true}, IssuedAt: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)}
+	c := assessments.Certificate{ID: "7d072a5a-3ead-40c3-9ecb-5466f91bc983", Name: "Practice learner", Title: "NONPRODUCTION topic result", AssessmentTitle: "NONPRODUCTION topic exercise", CertificateNumber: "TEST-7d072a5a-3ead-40c3-9ecb-5466f91bc983", Result: &assessments.Result{Score: 8, Total: 15, Passed: true}, IssuedAt: time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)}
 	var out strings.Builder
 	if err := assessmentCertificateTemplate.Execute(&out, assessmentCertificateData(c, "https://example.test")); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{c.Title, c.AssessmentTitle, c.CertificateNumber, "53.33%", "Date of issue", "31 December 2026", "not a degree, licence or professional qualification", "does not entitle the holder to practise law", "/assessments/verify/" + c.ID} {
+	for _, want := range []string{c.Title, c.AssessmentTitle, c.CertificateNumber, "53.33%", "Date of issue", "31 December 2026 (IST)", "not a degree, licence or professional qualification", "does not entitle the holder to practise law", "/assessments/verify/" + c.ID} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal("missing quiz certificate content", want)
+		}
+	}
+	for _, unsupported := range []string{"passed on", "completed on", "Pass date", "(UTC)"} {
+		if strings.Contains(out.String(), unsupported) {
+			t.Fatal("unsubstantiated completion date or wrong quiz time zone")
 		}
 	}
 }

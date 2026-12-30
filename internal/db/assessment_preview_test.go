@@ -27,6 +27,9 @@ func TestAssessmentPreview(t *testing.T) {
 	if !strings.HasPrefix(origin, "http://127.0.0.1:") && !strings.HasPrefix(origin, "http://localhost:") {
 		t.Fatal("preview frontend must be loopback")
 	}
+	if os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK_FILE") != "" && os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK") != "1" {
+		t.Fatal("private workbook input requires workbook preview mode")
+	}
 	f := newAssessmentFixture(t)
 	limiter := db.NewStore(f.pool, []byte("nonproduction-preview-rate-key-91"))
 	handler := api.New(api.Options{Origins: []string{origin}, Ready: f.pool.Ping, Assessments: &api.AssessmentOptions{Repository: f.api, RateLimiter: limiter}})
@@ -38,7 +41,18 @@ func TestAssessmentPreview(t *testing.T) {
 		handler = assessmentCashfreePreview(t, f, origin, addr, stop)
 	}
 	if os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK") == "1" {
-		handler = assessmentCashfreePreviewMode(t, f, origin, addr, stop, true)
+		var content *quizQAContent
+		if path := os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK_FILE"); path != "" {
+			if os.Getenv("APP_ENV") != "test" {
+				t.Fatal("private workbook preview requires APP_ENV=test")
+			}
+			loaded, err := loadQuizQA(path, os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK_SHA256"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			content = &loaded
+		}
+		handler = assessmentCashfreePreviewContent(t, f, origin, addr, stop, true, content)
 	}
 	listener, e := net.Listen("tcp", addr)
 	if e != nil {

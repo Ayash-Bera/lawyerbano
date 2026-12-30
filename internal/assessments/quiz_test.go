@@ -134,6 +134,29 @@ func TestQuizDraftAndApprovalBoundaries(t *testing.T) {
 	}
 }
 
+func TestQuizNeedsChangeReviewStatus(t *testing.T) {
+	b, o := testQuiz()
+	b.Questions[0].ReviewStatus = "Needs change"
+	p := ContentPackage{Version: 1, Drafts: []Draft{{Bank: &b}, {Offer: &o}}}
+	if err := p.Validate(); err != nil {
+		t.Fatal("review correction draft rejected", err)
+	}
+	if b.Reviewed() {
+		t.Fatal("review correction treated as approved")
+	}
+	if _, err := NewSelection(b, o); err == nil {
+		t.Fatal("review correction question selected")
+	}
+	p.Publications = []Publication{{Kind: "offer", ID: o.ID, Published: true, ApprovalRef: "test-only"}}
+	if p.Validate() == nil {
+		t.Fatal("review correction published")
+	}
+	p.Publications[0].Published = false
+	if err := p.Validate(); err != nil {
+		t.Fatal("review correction blocked withdrawal", err)
+	}
+}
+
 func TestQuizLegacyJSONAndSelection(t *testing.T) {
 	p := testContent()
 	b, o := *p.Drafts[0].Bank, *p.Drafts[1].Offer

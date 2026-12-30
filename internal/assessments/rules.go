@@ -24,7 +24,7 @@ func (b Bank) Validate() error {
 		}
 		seen[q.ID] = true
 		if q.TopicID != "" || q.ReviewStatus != "" {
-			if !bounded(q.TopicID, 80) || (q.ReviewStatus != "Pending" && q.ReviewStatus != "Approved") {
+			if !bounded(q.TopicID, 80) || (q.ReviewStatus != "Pending" && q.ReviewStatus != "Approved" && q.ReviewStatus != "Needs change") {
 				return ErrValidation
 			}
 			tagged++

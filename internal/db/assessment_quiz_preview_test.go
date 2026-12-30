@@ -1,7 +1,9 @@
 package db_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -13,8 +15,14 @@ import (
 	"github.com/google/uuid"
 )
 
-func seedQuizPreview(t *testing.T, f assessmentFixture) (assessmentFixture, []assessments.Choice) {
+func seedQuizPreview(t *testing.T, f assessmentFixture, content *quizQAContent) (assessmentFixture, []assessments.Choice, *quizQAInfo) {
 	t.Helper()
+	if content != nil {
+		// Two private draft sets and eight flows exceed the shared 90-second fixture budget.
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		t.Cleanup(cancel)
+		f.ctx = ctx
+	}
 	f.paid(t)
 	f.pass(t, f.offers[0].ID)
 	if _, err := f.api.Issue(f.ctx, f.session, f.offers[0].ID, uuid.NewString()); err != nil {
@@ -47,6 +55,44 @@ func seedQuizPreview(t *testing.T, f assessmentFixture) (assessmentFixture, []as
 	}
 	f.offers = nil
 	choices := []assessments.Choice{}
+	if content != nil {
+		info := content.Info
+		for _, d := range content.Pending.Drafts {
+			if err := f.api.Draft(f.ctx, f.staff, uuid.NewString(), d); err != nil {
+				t.Fatal("private pending QA draft rejected")
+			}
+			if d.Offer != nil {
+				err := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: d.Offer.ID, Published: true, ApprovalRef: "SIMULATED TEST FIXTURE denial probe"})
+				if !errors.Is(err, assessments.ErrValidation) {
+					t.Fatal("private pending QA offer did not fail publication closed")
+				}
+				info.PendingPublicationDenials++
+			}
+		}
+		for _, d := range content.Approved.Drafts {
+			if err := f.api.Draft(f.ctx, f.staff, uuid.NewString(), d); err != nil {
+				t.Fatal("simulated approval QA draft rejected")
+			}
+			if d.Offer != nil {
+				f.offers = append(f.offers, *d.Offer)
+			}
+			if d.Choice != nil {
+				choices = append(choices, *d.Choice)
+			}
+		}
+		for _, o := range f.offers {
+			if err := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "offer", ID: o.ID, Published: true, ApprovalRef: "SIMULATED TEST FIXTURE: private workbook-content QA, no editorial approval"}); err != nil {
+				t.Fatal("simulated approval QA offer rejected")
+			}
+		}
+		for _, c := range choices {
+			if err := f.api.Publish(f.ctx, f.staff, uuid.NewString(), assessments.Publication{Kind: "choice", ID: c.ID, Published: true, ApprovalRef: "SIMULATED TEST FIXTURE: private workbook-content QA, no editorial approval"}); err != nil {
+				t.Fatal("simulated approval QA choice rejected")
+			}
+		}
+		f.choice = choices[0]
+		return f, choices, &info
+	}
 	for _, route := range [][2]string{{"advocate", "civil"}, {"advocate", "criminal"}, {"advocate", "corporate"}, {"advocate", "cyber_crime"}, {"advocate", "income_tax"}, {"student", ""}, {"hr", ""}, {"business", ""}} {
 		b, o, c := quizDraftFixture(route[0], route[1], "Approved")
 		storeQuizDraft(t, f, b, o, c, true)
@@ -54,7 +100,7 @@ func seedQuizPreview(t *testing.T, f assessmentFixture) (assessmentFixture, []as
 		choices = append(choices, c)
 	}
 	f.choice = choices[0]
-	return f, choices
+	return f, choices, nil
 }
 
 func TestQuizPreviewCatalogueReplacement(t *testing.T) {

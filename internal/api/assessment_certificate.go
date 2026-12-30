@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
+	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
 )
@@ -12,10 +13,15 @@ type assessmentCertificateDocument struct {
 	assessments.Certificate
 	VerificationURL string
 	ScorePercent    string
+	IssueDate       string
 }
 
 func assessmentCertificateData(c assessments.Certificate, origin string) assessmentCertificateDocument {
 	d := assessmentCertificateDocument{Certificate: c, VerificationURL: strings.TrimRight(origin, "/") + "/assessments/verify/" + c.ID}
+	d.IssueDate = c.IssuedAt.UTC().Format("2 January 2006") + " (UTC)"
+	if c.AssessmentTitle != "" {
+		d.IssueDate = c.IssuedAt.In(time.FixedZone("IST", 19800)).Format("2 January 2006") + " (IST)"
+	}
 	if c.Result != nil && c.Result.Total > 0 {
 		d.ScorePercent = fmt.Sprintf("%.2f", 100*float64(c.Result.Score)/float64(c.Result.Total))
 	}
@@ -49,7 +55,7 @@ footer{display:flex;justify-content:space-between;gap:28px;align-items:flex-star
 <header><div class="brand">LAWYERBANO<small>LEGAL LEARNING</small></div><p class="record">Assessment achievement</p></header>
 <main><h1>Certificate of Assessment</h1><p class="intro">Awarded to</p>
 <p class="name">{{.Name}}</p>{{if .AssessmentTitle}}<h2 class="subject">{{.Title}}</h2><p class="achievement">This certifies that the named learner passed the LawyerBano online assessment in {{.AssessmentTitle}} with a score of {{.ScorePercent}}%.</p>{{else}}<p class="achievement">has successfully passed the assessment for</p><h2 class="subject">{{.Title}}</h2>{{end}}<div class="rule"></div></main>
-<dl class="details"><div><dt>Date of issue</dt><dd>{{.IssuedAt.UTC.Format "2 January 2006"}} (UTC)</dd></div><div><dt>Certificate ID</dt><dd class="identifier">{{if .CertificateNumber}}{{.CertificateNumber}}{{else}}{{.ID}}{{end}}</dd></div></dl>
+<dl class="details"><div><dt>Date of issue</dt><dd>{{.IssueDate}}</dd></div><div><dt>Certificate ID</dt><dd class="identifier">{{if .CertificateNumber}}{{.CertificateNumber}}{{else}}{{.ID}}{{end}}</dd></div></dl>
 <footer><p class="operator">Issued by LawyerBano<strong>Operated by Doctem Infra LLP</strong></p><p class="verify">Verify current status<br><a href="{{.VerificationURL}}">{{.VerificationURL}}</a><br>This downloaded copy records the achievement at issue; its current status may change.</p></footer>
 <p class="disclaimer">{{if .AssessmentTitle}}This certificate records an online assessment by LawyerBano. It is not a degree, licence or professional qualification, and it does not entitle the holder to practise law.{{else}}This training certificate is not a degree or a licence to practise law and makes no claim of BCI or university recognition.{{end}}</p>
 </article></body></html>`))
