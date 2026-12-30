@@ -55,6 +55,23 @@ it.each([
   }
 });
 
+it.each([true, false])("uses Razorpay availability for a historical order when Cashfree availability differs: %s", async enabled => {
+  const order = cashfreeOrder();
+  order.checkout = { key_id: "old-key", provider_order_id: "old-order", amount_paise: order.choice.total_paise, currency: "INR", expires_at: order.expires_at };
+  const opened = vi.fn();
+  vi.stubGlobal("Razorpay", class { on = vi.fn(); open = opened; close = vi.fn(); });
+  mount(order, undefined, { checkout: enabled, assessment_checkout: !enabled });
+  await screen.findByRole("button", { name: "Check payment status" });
+  if (enabled) {
+    await open();
+    await waitFor(() => expect(opened).toHaveBeenCalledTimes(1));
+  } else {
+    expect(await screen.findByText("Payment service is currently unavailable. Your existing order can still be checked.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open secure payment" })).not.toBeInTheDocument();
+    expect(opened).not.toHaveBeenCalled();
+  }
+});
+
 it("loads only Cashfree after an explicit click, and never trusts a success-shaped SDK response", async () => {
   const { calls } = mount();
   expect(screen.queryByTestId("sdk-source")).not.toBeInTheDocument();

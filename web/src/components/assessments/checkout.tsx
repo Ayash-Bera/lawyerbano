@@ -138,7 +138,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       const timed = { ...result, receivedAt };
       accept(timed);
       if (!current() || !intent.current) return;
-      if (!(capabilities.assessment_checkout ?? capabilities.checkout) || prepared.status !== "pending" || !prepared.checkout || prepared.choice.nonproduction || readRecovery(openedKey, z.literal(true))) throw new ApiError("checkout_unavailable", 503);
+      if (!paymentAvailable(prepared.checkout, capabilities) || prepared.status !== "pending" || !prepared.checkout || prepared.choice.nonproduction || readRecovery(openedKey, z.literal(true))) throw new ApiError("checkout_unavailable", 503);
       if (secondsLeft(timed) <= 0) throw new ApiError("quote_expired", 409);
       const checkout = prepared.checkout;
       if (checkout.provider === "cashfree" ? !window.Cashfree : !window.Razorpay) throw new ApiError("checkout_script_unavailable");
@@ -176,7 +176,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
     if (provider === "cashfree" ? window.Cashfree : window.Razorpay) void openPrepared();
     else { setLoadScript(provider); setBusy(true); }
   }
-  const checkoutEnabled = capability.data?.assessment_checkout ?? capability.data?.checkout;
+  const checkoutEnabled = paymentAvailable(order.checkout, capability.data);
   const canPay = order.status === "pending" && !!order.checkout && remaining > 0 && !order.choice.nonproduction && checkoutEnabled && !capability.isFetching && !capability.isError && !recovery.isPending && !recovery.isError && !recovery.data?.opened && !scriptFailed && error === undefined;
   return <div className="assessment-two-column">
     <div className="assessment-card"><ChoiceSummary choice={order.choice} /><TrainingNotice /></div>
@@ -192,6 +192,10 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
     </section>{message && <p className="assessment-notice" role="status">{message}</p>}{error !== undefined && <AssessmentError error={error} />}</div>
     {loadScript && <Script src={loadScript === "cashfree" ? "https://sdk.cashfree.com/js/v3/cashfree.js" : "https://checkout.razorpay.com/v1/checkout.js"} strategy="afterInteractive" onReady={() => void openPrepared()} onError={() => { intent.current = false; if (!current()) return; setBusy(false); setScriptFailed(true); setMessage("The payment window could not load. Refresh and check this existing order before opening payment again."); }} />}
   </div>;
+}
+
+function paymentAvailable(checkout: AssessmentOrder["checkout"], capabilities?: { checkout: boolean; assessment_checkout?: boolean }) {
+  return checkout && checkout.provider !== "cashfree" ? capabilities?.checkout : capabilities?.assessment_checkout ?? capabilities?.checkout;
 }
 
 function secondsLeft(snapshot: TimedOrder) {
