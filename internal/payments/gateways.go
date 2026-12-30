@@ -86,6 +86,10 @@ type OrderPaymentRefundReader interface {
 	ListOrderPaymentRefunds(context.Context, string, string, PageQuery) (RefundPage, error)
 }
 
+type OrderPaymentStateReader interface {
+	ListOrderPaymentStates(context.Context, string, PageQuery) (PaymentPage, error)
+}
+
 type CashfreeWebhookVerifier interface {
 	VerifyCashfreeWebhook([]byte, string, string) (VerifiedWebhook, error)
 }
