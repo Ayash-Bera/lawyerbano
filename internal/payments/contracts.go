@@ -135,6 +135,8 @@ type ProviderOrder struct {
 	AmountPaidPaise, AmountDuePaise, Attempts int64
 	PartialPayment                            bool
 	CreatedAt                                 time.Time
+	Binding                                   *GatewayBinding `json:",omitempty"`
+	PaymentSessionID                          string          `json:",omitempty"`
 }
 
 type ProviderPayment struct {
@@ -143,12 +145,14 @@ type ProviderPayment struct {
 	Captured                                           bool
 	AmountRefundedPaise                                int64
 	CreatedAt                                          time.Time
+	Binding                                            *GatewayBinding `json:",omitempty"`
 }
 
 type ProviderRefund struct {
 	ID, PaymentID, Status string
 	Total                 Money
 	CreatedAt             time.Time
+	Binding               *GatewayBinding `json:",omitempty"`
 }
 
 type PageQuery struct{ Count, Skip int }
@@ -177,6 +181,9 @@ type RefundPage struct {
 type CreateOrderRequest struct {
 	Total                          Money
 	Receipt, LocalOrderID, QuoteID string
+	Customer                       *Customer `json:",omitempty"`
+	ExpiresAt                      time.Time `json:",omitempty"`
+	IdempotencyKey                 string    `json:",omitempty"`
 }
 
 type Provider interface {
@@ -196,6 +203,9 @@ type VerifiedWebhook struct {
 	Order           *ProviderOrder
 	Payment         *ProviderPayment
 	Refund          *ProviderRefund
+	Binding         *GatewayBinding `json:",omitempty"`
+	EventID         string          `json:",omitempty"`
+	OrderID         string          `json:",omitempty"`
 }
 
 type ProviderErrorKind string
