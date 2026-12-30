@@ -23,6 +23,7 @@ type testEvidence struct {
 	mu        sync.Mutex
 	records   map[string]string
 	failStage string
+	failID    string
 	hook      func(recovery.Evidence)
 }
 
@@ -52,7 +53,7 @@ func (j *testEvidence) Record(ctx context.Context, e recovery.Evidence) error {
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if e.Stage == j.failStage {
+	if e.Stage == j.failStage && (j.failID == "" || j.failID == e.OperationID) {
 		return recovery.ErrUnavailable
 	}
 	key := e.OperationID + e.Stage

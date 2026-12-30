@@ -47,6 +47,10 @@ func decodeAssessmentDraft(w http.ResponseWriter, r *http.Request, out any) bool
 	return true
 }
 func assessmentError(w http.ResponseWriter, r *http.Request, e error) {
+	if errors.Is(e, assessments.ErrStartAborted) {
+		failure(w, r, 409, "assessment_start_aborted", "The original start was safely aborted. Retry with a new request key.", nil)
+		return
+	}
 	if errors.Is(e, assessments.ErrAccess) {
 		failure(w, r, 403, "assessment_access_denied", "Confirmed paid access is required for this assessment.", nil)
 		return

@@ -162,10 +162,44 @@ func (s *AssessmentStore) Start(ctx context.Context, session identity.Session, k
 		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_attempts(id,offer_id,request_hash,name,profile,started_at,deadline_at,account_id,access_order_id,access_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$1)`, key, in.OfferID, a.Request, in.Name, in.Profile, a.StartedAt, a.DeadlineAt, a.AccountID, order)
 		return a, e
 	})
+	if errors.Is(err, assessments.ErrConflict) {
+		err = s.startAbortOutcome(ctx, session, key, in, err)
+	}
 	if err != nil {
 		return out, err
 	}
 	return s.Attempt(ctx, session, key)
+}
+
+func (s *AssessmentStore) startAbortOutcome(ctx context.Context, session identity.Session, key string, in assessments.Start, original error) error {
+	return s.read(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := s.actor(ctx, tx, session, false); err != nil {
+			return err
+		}
+		op, err := scanFinancial(tx.QueryRow(ctx, "SELECT "+financialColumns+" FROM app.financial_operations WHERE id=$1 FOR UPDATE", key))
+		if err != nil {
+			return err
+		}
+		var intent struct{ Request json.RawMessage }
+		if op.Kind != "assessment_start" || op.ActorID != session.Account.ID || op.OrderID != "" || json.Unmarshal(op.Intent, &intent) != nil || !bytes.Equal(intent.Request, assessmentJSON(in)) {
+			return original
+		}
+		if op.State != "confirmed" || string(op.Result) != `{"error":"operation_aborted"}` {
+			return original
+		}
+		if validateCertificateReadFinancialOriginal(op) != nil {
+			return checkout.ErrRecovery
+		}
+		// The verified-history guards serialize this absence check with starts and reconciliation.
+		var exists bool
+		if err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM app.assessment_attempts WHERE id=$1 OR access_operation_id=$1)", key).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return checkout.ErrRecovery
+		}
+		return assessments.ErrStartAborted
+	})
 }
 
 type assessmentAttemptUsage struct {

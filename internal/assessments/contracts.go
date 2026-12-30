@@ -11,14 +11,15 @@ import (
 )
 
 var (
-	ErrValidation  = checkout.ErrValidation
-	ErrConflict    = checkout.ErrConflict
-	ErrNotFound    = checkout.ErrNotFound
-	ErrUnavailable = checkout.ErrUnavailable
-	ErrLimit       = errors.New("assessment attempt limit")
-	ErrRateLimited = errors.New("assessment rate limit")
-	ErrAccess      = errors.New("assessment paid access required")
-	ErrLegacy      = errors.New("legacy assessment attempt")
+	ErrValidation   = checkout.ErrValidation
+	ErrConflict     = checkout.ErrConflict
+	ErrNotFound     = checkout.ErrNotFound
+	ErrUnavailable  = checkout.ErrUnavailable
+	ErrLimit        = errors.New("assessment attempt limit")
+	ErrRateLimited  = errors.New("assessment rate limit")
+	ErrAccess       = errors.New("assessment paid access required")
+	ErrLegacy       = errors.New("legacy assessment attempt")
+	ErrStartAborted = errors.New("assessment start aborted")
 )
 
 type Option struct {

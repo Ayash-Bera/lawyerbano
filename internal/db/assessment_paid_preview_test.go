@@ -20,7 +20,7 @@ import (
 func assessmentPaidPreview(t *testing.T, f assessmentFixture, origin, address string, stop chan struct{}) http.Handler {
 	t.Helper()
 	sessions := map[string]identity.Session{"learner": f.session, "outsider": f.actor(t, "student")}
-	for _, scenario := range []string{"legacy-checkout", "submit", "expiry"} {
+	for _, scenario := range []string{"legacy-checkout", "submit", "expiry", "start-abort", "start-pending", "start-lost-response"} {
 		sessions["recovery-"+scenario] = f.actor(t, "student")
 	}
 	auth := certificateBrowserAuth{productBrowserAuth: productBrowserAuth{accounts: f.accounts, tokens: map[string]identity.Digest{}}, states: map[identity.Key]identity.SecurityState{}}
@@ -36,6 +36,7 @@ func assessmentPaidPreview(t *testing.T, f assessmentFixture, origin, address st
 	provider := &assessmentPreviewProvider{orders: map[string]*assessmentProvider{}}
 	service := assessments.NewService(f.api, provider)
 	recoveries := map[string]assessmentRecoveryPreview{}
+	starts := map[string]assessmentStartPreview{}
 	limiter := db.NewStore(f.pool, []byte("nonproduction-paid-preview-rate-key"))
 	handler := api.New(api.Options{Identity: account, Origins: []string{origin}, Ready: f.pool.Ping, Assessments: &api.AssessmentOptions{Repository: f.api, Service: service, PaymentsEnabled: true, RateLimiter: limiter}})
 	var mu sync.Mutex
@@ -75,6 +76,47 @@ func assessmentPaidPreview(t *testing.T, f assessmentFixture, origin, address st
 		case r.Method == "GET" && r.URL.Path == "/__test/fixture":
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"nonproduction": true, "offers": f.offers, "choice": f.choice, "session_expires_at": f.session.AccessExpiresAt, "provider": "local fixture, no real payment"})
+		case r.Method == "POST" && r.URL.Path == "/__test/recovery/start-pending/restore":
+			fixture, exists := starts["start-pending"]
+			if !exists {
+				http.NotFound(w, r)
+				return
+			}
+			f.journal.mu.Lock()
+			if f.journal.failID == fixture.IdempotencyKey {
+				f.journal.failStage, f.journal.failID = "", ""
+			}
+			f.journal.mu.Unlock()
+			w.WriteHeader(204)
+		case (r.Method == "POST" || r.Method == "GET") && strings.HasPrefix(r.URL.Path, "/__test/recovery/start-"):
+			scenario := strings.TrimPrefix(r.URL.Path, "/__test/recovery/")
+			session, ok := sessions["recovery-"+scenario]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			local := f
+			local.ctx, local.session = r.Context(), session
+			fixture, exists := starts[scenario]
+			if !exists {
+				if r.Method != "POST" {
+					http.NotFound(w, r)
+					return
+				}
+				var e error
+				fixture, e = seedAssessmentStartPreview(local, scenario, provider, service)
+				if e != nil {
+					http.Error(w, "Fixture start setup unavailable", 503)
+					return
+				}
+				starts[scenario] = fixture
+			}
+			if e := fixture.refresh(local, provider); e != nil {
+				http.Error(w, "Fixture start evidence unavailable", 503)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(fixture)
 		case (r.Method == "POST" || r.Method == "GET") && strings.HasPrefix(r.URL.Path, "/__test/recovery/"):
 			scenario := strings.TrimPrefix(r.URL.Path, "/__test/recovery/")
 			session, ok := sessions["recovery-"+scenario]
