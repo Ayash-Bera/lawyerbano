@@ -208,6 +208,15 @@ func (p *Cashfree) decodePayment(obj map[string]any, orderID string, webhook boo
 }
 
 func (p *Cashfree) ListOrderPayments(ctx context.Context, orderID string, page PageQuery) (PaymentPage, error) {
+	return p.listOrderPayments(ctx, orderID, page, true)
+}
+
+// Refund totals require a separate complete refund read before reconciliation.
+func (p *Cashfree) ListOrderPaymentStates(ctx context.Context, orderID string, page PageQuery) (PaymentPage, error) {
+	return p.listOrderPayments(ctx, orderID, page, false)
+}
+
+func (p *Cashfree) listOrderPayments(ctx context.Context, orderID string, page PageQuery, withRefunds bool) (PaymentPage, error) {
 	if !cashfreeOrderID.MatchString(orderID) || !validPage(page) || page.Skip != 0 {
 		return PaymentPage{}, unsent(ErrInvalidProviderRequest)
 	}
@@ -228,6 +237,9 @@ func (p *Cashfree) ListOrderPayments(ctx context.Context, orderID string, page P
 		}
 		seen[v.ID] = true
 		items = append(items, v)
+	}
+	if !withRefunds {
+		return PaymentPage{Items: items, Complete: true}, nil
 	}
 	refunds, err := p.refunds(ctx, orderID)
 	if err != nil {
