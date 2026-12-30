@@ -265,6 +265,8 @@ New assessment purchases use a separate optional Cashfree group. Course checkout
 
 Cashfree uses `/webhooks/cashfree`; keep `/webhooks/razorpay` for historical/course events. Cashfree signatures use the original request body and timestamp with the configured client secret. The webhook acknowledges durable intake only. Current provider reads determine eligibility and refund revocation. The worker performs reads and original-order association, never create/refund mutations. Migration 054 preserves old receipts without backfill and refuses downgrade after a gateway-bound order. Cashfree credentials never replace original Razorpay credentials for recovery. The browser receives only its owned checkout session and environment. Merchant activation, domains, real sandbox/live acceptance, webhook delivery and refund permissions remain external release gates.
 
+Migration 054 is local and unapplied to hosted databases at this implementation handoff. Roll out the reviewed migration, API, worker and frontend together before enabling Cashfree acceptance. Once Cashfree history exists, schema downgrade is refused; an older API cannot safely interpret those records. Any rollback must retain provider-aware readers and recovery or keep the affected flows unavailable. A successful local migration test does not establish hosted rollout or binary rollback compatibility.
+
 Leave the complete payment group empty and PAYMENTS_RELEASE_APPROVED=false for public development. Configured payments require enabled managed identity and the independently retained journal. Keys are server-only; only the public key ID may enter eligible checkout data. Partial or invalid settings fail startup without echoing values.
 
 | Variable | Meaning |
