@@ -208,9 +208,20 @@ func TestAssessmentPaidMigrationAndLegacyAttempt(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	selectionDown, e := os.ReadFile("migrations/000055_assessment_selection.down.sql")
+	if e != nil {
+		t.Fatal(e)
+	}
+	selectionUp, e := os.ReadFile("migrations/000055_assessment_selection.up.sql")
+	if e != nil {
+		t.Fatal(e)
+	}
 	tx, e := f.owner.Begin(f.ctx)
 	if e != nil {
 		t.Fatal(e)
+	}
+	if _, e = tx.Exec(f.ctx, string(selectionDown)); e != nil {
+		t.Fatal("selection down", e)
 	}
 	if _, e = tx.Exec(f.ctx, string(down)); e != nil {
 		t.Fatal("empty down", e)
@@ -223,6 +234,9 @@ func TestAssessmentPaidMigrationAndLegacyAttempt(t *testing.T) {
 	}
 	if _, e = tx.Exec(f.ctx, string(up)); e != nil {
 		t.Fatal("legacy upgrade", e)
+	}
+	if _, e = tx.Exec(f.ctx, string(selectionUp)); e != nil {
+		t.Fatal("selection upgrade", e)
 	}
 	if e = tx.Commit(f.ctx); e != nil {
 		t.Fatal(e)

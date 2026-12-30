@@ -16,6 +16,8 @@ import (
 
 type assessmentAttempt struct {
 	View                                               assessments.Attempt
+	Bank                                               assessments.Bank
+	Selection                                          *assessments.Selection
 	Owner, BindOperation, AccessOrder, AccessOperation string
 	Browser, Request                                   []byte
 }
@@ -26,10 +28,11 @@ type assessmentStarted struct {
 	ID, AccountID, OrderID, OfferID, Name, Profile string
 	Request                                        []byte
 	StartedAt, DeadlineAt                          time.Time
+	Selection                                      *assessments.Selection `json:",omitempty"`
 }
 
 func (a assessmentAttempt) started() assessmentStarted {
-	return assessmentStarted{a.View.ID, a.Owner, a.AccessOrder, a.View.OfferID, a.View.Name, a.View.Profile, a.Request, a.View.StartedAt, a.View.DeadlineAt}
+	return assessmentStarted{a.View.ID, a.Owner, a.AccessOrder, a.View.OfferID, a.View.Name, a.View.Profile, a.Request, a.View.StartedAt, a.View.DeadlineAt, a.Selection}
 }
 
 type assessmentBinding struct {
@@ -44,8 +47,8 @@ func (a assessmentAttempt) binding() assessmentBinding {
 }
 func (s *AssessmentStore) attemptAt(ctx context.Context, tx pgx.Tx, id string) (assessmentAttempt, error) {
 	var a assessmentAttempt
-	var answers, result []byte
-	err := tx.QueryRow(ctx, `SELECT id,offer_id,name,profile,status,revision,started_at,deadline_at,answers,result,coalesce(account_id::text,''),coalesce(bind_operation_id::text,''),browser_hash,request_hash,coalesce(access_order_id::text,''),coalesce(access_operation_id::text,'') FROM app.assessment_attempts WHERE id=$1 FOR UPDATE`, id).Scan(&a.View.ID, &a.View.OfferID, &a.View.Name, &a.View.Profile, &a.View.Status, &a.View.Revision, &a.View.StartedAt, &a.View.DeadlineAt, &answers, &result, &a.Owner, &a.BindOperation, &a.Browser, &a.Request, &a.AccessOrder, &a.AccessOperation)
+	var answers, result, selection []byte
+	err := tx.QueryRow(ctx, `SELECT id,offer_id,name,profile,status,revision,started_at,deadline_at,answers,result,coalesce(account_id::text,''),coalesce(bind_operation_id::text,''),browser_hash,request_hash,coalesce(access_order_id::text,''),coalesce(access_operation_id::text,''),selection FROM app.assessment_attempts WHERE id=$1 FOR UPDATE`, id).Scan(&a.View.ID, &a.View.OfferID, &a.View.Name, &a.View.Profile, &a.View.Status, &a.View.Revision, &a.View.StartedAt, &a.View.DeadlineAt, &answers, &result, &a.Owner, &a.BindOperation, &a.Browser, &a.Request, &a.AccessOrder, &a.AccessOperation, &selection)
 	if err != nil {
 		return a, assessmentMissing(err)
 	}
@@ -60,6 +63,14 @@ func (s *AssessmentStore) attemptAt(ctx context.Context, tx pgx.Tx, id string) (
 	if err != nil {
 		return a, err
 	}
+	if len(selection) > 0 && json.Unmarshal(selection, &a.Selection) != nil {
+		return a, checkout.ErrRecovery
+	}
+	b, err = assessments.SelectedBank(b, o, a.Selection)
+	if err != nil {
+		return a, checkout.ErrRecovery
+	}
+	a.Bank = b
 	a.View.Questions = []assessments.Question{}
 	for _, q := range b.Questions {
 		a.View.Questions = append(a.View.Questions, q.Question)
@@ -75,7 +86,7 @@ func (s *AssessmentStore) attemptAt(ctx context.Context, tx pgx.Tx, id string) (
 		if json.Unmarshal(result, a.View.Result) != nil {
 			return a, checkout.ErrRecovery
 		}
-		expected, e := assessments.Score(b, a.View.Answers, o.PassPercent)
+		expected, e := assessments.ScoreOffer(b, o, a.View.Answers)
 		if e != nil || expected != *a.View.Result {
 			return a, checkout.ErrRecovery
 		}
@@ -159,7 +170,19 @@ func (s *AssessmentStore) Start(ctx context.Context, session identity.Session, k
 			return nil, assessments.ErrLimit
 		}
 		a := assessmentStarted{ID: key, AccountID: session.Account.ID, OrderID: order, OfferID: in.OfferID, Name: in.Name, Profile: in.Profile, Request: hashBytes(assessmentJSON(in)), StartedAt: now, DeadlineAt: now.Add(time.Duration(o.DurationSeconds) * time.Second)}
-		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_attempts(id,offer_id,request_hash,name,profile,started_at,deadline_at,account_id,access_order_id,access_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$1)`, key, in.OfferID, a.Request, in.Name, in.Profile, a.StartedAt, a.DeadlineAt, a.AccountID, order)
+		var selection any
+		if o.Quiz != nil {
+			b, e := s.bankAt(ctx, tx, o)
+			if e != nil {
+				return nil, e
+			}
+			a.Selection, e = assessments.NewSelection(b, o)
+			if e != nil {
+				return nil, e
+			}
+			selection = assessmentText(a.Selection)
+		}
+		_, e = tx.Exec(ctx, `INSERT INTO app.assessment_attempts(id,offer_id,request_hash,name,profile,started_at,deadline_at,account_id,access_order_id,access_operation_id,selection) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$1,$10)`, key, in.OfferID, a.Request, in.Name, in.Profile, a.StartedAt, a.DeadlineAt, a.AccountID, order, selection)
 		return a, e
 	})
 	if errors.Is(err, assessments.ErrConflict) {
@@ -366,11 +389,7 @@ func (s *AssessmentStore) completeOnce(ctx context.Context, session identity.Ses
 		if e != nil {
 			return nil, e
 		}
-		b, e := s.bankAt(ctx, tx, o)
-		if e != nil {
-			return nil, e
-		}
-		result, e := assessments.Score(b, a.View.Answers, o.PassPercent)
+		result, e := assessments.ScoreOffer(a.Bank, o, a.View.Answers)
 		if e != nil {
 			return nil, e
 		}
@@ -458,11 +477,7 @@ func (s *AssessmentStore) Save(ctx context.Context, session identity.Session, id
 		if e != nil {
 			return e
 		}
-		b, e := s.bankAt(ctx, tx, o)
-		if e != nil {
-			return e
-		}
-		if _, e = assessments.Score(b, in.Answers, o.PassPercent); e != nil {
+		if _, e = assessments.ScoreOffer(a.Bank, o, in.Answers); e != nil {
 			return e
 		}
 		if in.Answers == nil {

@@ -17,11 +17,18 @@ func (b Bank) Validate() error {
 		return ErrValidation
 	}
 	seen := map[string]bool{}
+	tagged := 0
 	for _, q := range b.Questions {
 		if !bounded(q.ID, 80) || seen[q.ID] || !bounded(q.Prompt, 2000) || len(q.Options) < 2 || len(q.Options) > 8 {
 			return ErrValidation
 		}
 		seen[q.ID] = true
+		if q.TopicID != "" || q.ReviewStatus != "" {
+			if !bounded(q.TopicID, 80) || (q.ReviewStatus != "Pending" && q.ReviewStatus != "Approved") {
+				return ErrValidation
+			}
+			tagged++
+		}
 		options := map[string]bool{}
 		for _, o := range q.Options {
 			if !bounded(o.ID, 80) || options[o.ID] || !bounded(o.Text, 1000) {
@@ -33,10 +40,16 @@ func (b Bank) Validate() error {
 			return ErrValidation
 		}
 	}
+	if tagged != 0 && tagged != len(b.Questions) {
+		return ErrValidation
+	}
 	return nil
 }
 func (o Offer) Validate() error {
 	if !ID(o.ID) || !ID(o.SubjectID) || !ID(o.BankID) || o.Version < 1 || !bounded(o.Title, 200) || len(o.Summary) > 2000 || !bounded(o.Terms, 4000) || o.QuestionCount < 1 || o.QuestionCount > 100 || o.DurationSeconds < 30 || o.DurationSeconds > 7200 || o.PassPercent < 1 || o.PassPercent > 100 || o.MaxAttempts < 1 || o.MaxAttempts > 20 || o.RetakeDelaySeconds < 0 || o.RetakeDelaySeconds > 2592000 {
+		return ErrValidation
+	}
+	if o.Quiz != nil && (o.Quiz.Validate() != nil || o.QuestionCount != 15 || o.DurationSeconds != 600 || o.PassPercent != 50 || o.MaxAttempts != 3 || o.RetakeDelaySeconds != 0) {
 		return ErrValidation
 	}
 	return nil

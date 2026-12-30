@@ -34,6 +34,8 @@ type Question struct {
 type KeyedQuestion struct {
 	Question
 	CorrectOptionID string `json:"correct_option_id"`
+	TopicID         string `json:"topic_id,omitempty"`
+	ReviewStatus    string `json:"review_status,omitempty"`
 }
 type Bank struct {
 	ID        string          `json:"id"`
@@ -42,19 +44,20 @@ type Bank struct {
 	Questions []KeyedQuestion `json:"questions"`
 }
 type Offer struct {
-	ID                 string `json:"id"`
-	SubjectID          string `json:"subject_id"`
-	Version            int    `json:"version"`
-	Title              string `json:"title"`
-	Summary            string `json:"summary"`
-	BankID             string `json:"bank_id"`
-	QuestionCount      int    `json:"question_count"`
-	DurationSeconds    int    `json:"duration_seconds"`
-	PassPercent        int    `json:"pass_percent"`
-	MaxAttempts        int    `json:"max_attempts"`
-	RetakeDelaySeconds int    `json:"retake_delay_seconds"`
-	Terms              string `json:"terms"`
-	Nonproduction      bool   `json:"nonproduction"`
+	ID                 string      `json:"id"`
+	SubjectID          string      `json:"subject_id"`
+	Version            int         `json:"version"`
+	Title              string      `json:"title"`
+	Summary            string      `json:"summary"`
+	BankID             string      `json:"bank_id"`
+	QuestionCount      int         `json:"question_count"`
+	DurationSeconds    int         `json:"duration_seconds"`
+	PassPercent        int         `json:"pass_percent"`
+	MaxAttempts        int         `json:"max_attempts"`
+	RetakeDelaySeconds int         `json:"retake_delay_seconds"`
+	Terms              string      `json:"terms"`
+	Nonproduction      bool        `json:"nonproduction"`
+	Quiz               *QuizPolicy `json:"quiz,omitempty"`
 }
 type Item struct {
 	OfferID     string `json:"offer_id"`
@@ -152,13 +155,16 @@ type Entitlement struct {
 	AttemptID     *string `json:"attempt_id"`
 }
 type Certificate struct {
-	ID               string    `json:"id"`
-	OfferID          string    `json:"offer_id"`
-	Title            string    `json:"title"`
-	Name             string    `json:"name,omitempty"`
-	IssuedAt         time.Time `json:"issued_at"`
-	Status           string    `json:"status"`
-	VerificationPath string    `json:"verification_path"`
+	ID                string    `json:"id"`
+	OfferID           string    `json:"offer_id"`
+	Title             string    `json:"title"`
+	Name              string    `json:"name,omitempty"`
+	IssuedAt          time.Time `json:"issued_at"`
+	Status            string    `json:"status"`
+	VerificationPath  string    `json:"verification_path"`
+	AssessmentTitle   string    `json:"assessment_title,omitempty"`
+	CertificateNumber string    `json:"certificate_number,omitempty"`
+	Result            *Result   `json:"result,omitempty"`
 }
 type Revocation struct {
 	Reason string `json:"reason"`

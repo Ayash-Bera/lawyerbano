@@ -125,7 +125,7 @@ func (s *AssessmentStore) bankAt(ctx context.Context, tx pgx.Tx, o assessments.O
 	if err := tx.QueryRow(ctx, "SELECT body,operation_id FROM app.assessment_banks WHERE id=$1", o.BankID).Scan(&raw, &op); err != nil {
 		return b, err
 	}
-	if json.Unmarshal(raw, &b) != nil || b.Validate() != nil || b.ID != o.BankID || b.SubjectID != o.SubjectID || len(b.Questions) != o.QuestionCount {
+	if json.Unmarshal(raw, &b) != nil || b.ValidateOffer(o) != nil {
 		return b, checkout.ErrRecovery
 	}
 	return b, assessmentReceipt(ctx, tx, op, "assessment_draft", assessments.Draft{Bank: &b})
@@ -344,6 +344,15 @@ func (s *AssessmentStore) Publish(ctx context.Context, session identity.Session,
 			}
 			if p.Published && o.Nonproduction && s.production {
 				return nil, assessments.ErrValidation
+			}
+			if p.Published {
+				b, e := s.bankAt(ctx, tx, o)
+				if e != nil {
+					return nil, e
+				}
+				if !b.Reviewed() {
+					return nil, assessments.ErrValidation
+				}
 			}
 		} else {
 			c, e := s.choiceAt(ctx, tx, p.ID, false)

@@ -19,9 +19,20 @@ import (
 )
 
 func assessmentCashfreePreview(t *testing.T, legacyFixture assessmentFixture, origin, address string, stop chan struct{}) http.Handler {
+	return assessmentCashfreePreviewMode(t, legacyFixture, origin, address, stop, false)
+}
+
+func assessmentCashfreePreviewMode(t *testing.T, legacyFixture assessmentFixture, origin, address string, stop chan struct{}, workbook bool) http.Handler {
 	t.Helper()
 	legacy := assessmentPaidPreview(t, legacyFixture, origin, address, stop)
-	f := cashfreeFixtureStore(seedAssessmentCheckoutFixture(t, legacyFixture.financeFixture, 120, false))
+	f := legacyFixture
+	var choices []assessments.Choice
+	if workbook {
+		f, choices = seedQuizPreview(t, f)
+	} else {
+		f = seedAssessmentCheckoutFixture(t, legacyFixture.financeFixture, 120, false)
+	}
+	f = cashfreeFixtureStore(f)
 	p := newCashfreeFixtureProvider()
 	service := cashfreeFixtureService(t, f, p)
 	auth := certificateBrowserAuth{productBrowserAuth: productBrowserAuth{accounts: f.accounts, tokens: map[string]identity.Digest{}}, states: map[identity.Key]identity.SecurityState{}}
@@ -86,7 +97,7 @@ func assessmentCashfreePreview(t *testing.T, legacyFixture assessmentFixture, or
 			http.SetCookie(w, cookie)
 			http.Redirect(w, r, origin+"/", 303)
 		case r.Method == "GET" && r.URL.Path == "/__test/cashfree/fixture":
-			write(map[string]any{"nonproduction": true, "offers": f.offers, "choice": f.choice, "sessions": sessionPaths, "customer_phone": "9876543210", "provider": "local fixture, no merchant calls"})
+			write(map[string]any{"nonproduction": true, "workbook": workbook, "offers": f.offers, "choice": f.choice, "choices": choices, "sessions": sessionPaths, "historical_session": "/__test/session/learner", "customer_phone": "9876543210", "provider": "local fixture, no merchant calls"})
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/cashfree/payment/"):
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/__test/cashfree/payment/"), "/")
 			if len(parts) != 2 || !assessments.ID(parts[0]) {

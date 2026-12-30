@@ -156,7 +156,18 @@ func (s *AssessmentStore) certificateAt(ctx context.Context, tx pgx.Tx, id strin
 	if blocked && status == "valid" {
 		status = "held"
 	}
-	return assessments.Certificate{ID: c.ID, OfferID: c.OfferID, Title: c.Title, Name: c.Name, IssuedAt: c.IssuedAt, Status: status, VerificationPath: "/v1/assessment-certificates/" + c.ID + "/verification"}, c.AccountID, nil
+	out = assessments.Certificate{ID: c.ID, OfferID: c.OfferID, Title: c.Title, Name: c.Name, IssuedAt: c.IssuedAt, Status: status, VerificationPath: "/v1/assessment-certificates/" + c.ID + "/verification"}
+	offer, e := s.offerAt(ctx, tx, c.OfferID, false)
+	if e != nil {
+		return assessments.Certificate{}, "", e
+	}
+	if offer.Quiz != nil {
+		out.Title = offer.Quiz.CertificateTitle
+		out.AssessmentTitle = c.Title
+		out.CertificateNumber = offer.Quiz.CertificatePrefix + c.ID
+		out.Result = a.View.Result
+	}
+	return out, c.AccountID, nil
 }
 func (s *AssessmentStore) Issue(ctx context.Context, session identity.Session, offer, key string) (out assessments.Certificate, err error) {
 	if !canonicalID(offer) || !canonicalID(key) {
@@ -253,6 +264,7 @@ func (s *AssessmentStore) PublicCertificate(ctx context.Context, id string) (out
 			return e
 		}
 		c.Name = ""
+		c.Result = nil
 		out = c
 		return nil
 	})

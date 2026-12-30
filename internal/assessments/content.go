@@ -76,7 +76,7 @@ func (p ContentPackage) Validate() error {
 		case d.Offer != nil:
 			o := *d.Offer
 			b, ok := banks[o.BankID]
-			if !ok || b.SubjectID != o.SubjectID || len(b.Questions) != o.QuestionCount {
+			if !ok || b.ValidateOffer(o) != nil {
 				return invalid()
 			}
 			id, version = o.ID, fmt.Sprintf("offer/%s/%d", o.SubjectID, o.Version)
@@ -107,7 +107,8 @@ func (p ContentPackage) Validate() error {
 		}
 		seen[key] = true
 		if v.Kind == "offer" {
-			if _, ok := offers[v.ID]; !ok {
+			o, ok := offers[v.ID]
+			if !ok || v.Published && !banks[o.BankID].Reviewed() {
 				return invalid()
 			}
 			published[v.ID] = v.Published
