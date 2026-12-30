@@ -45,11 +45,8 @@ func (p *Cashfree) CreateOrder(ctx context.Context, r CreateOrderRequest) (Provi
 	if err != nil || o.ID != r.Receipt || o.Total != r.Total {
 		return ProviderOrder{}, responseError(status, true, ErrInvalidProviderResponse)
 	}
-	obj, _ := cashfreeObject(raw)
-	tags, ok := obj["order_tags"].(map[string]any)
-	gotCustomer, okCustomer := obj["customer_details"].(map[string]any)
-	expires, expiryErr := cashfreeTime(obj, "order_expiry_time")
-	if !ok || str(tags, "local_order_id") != r.LocalOrderID || str(tags, "quote_id") != r.QuoteID || !okCustomer || str(gotCustomer, "customer_id") != r.Customer.ID || str(gotCustomer, "customer_phone") != r.Customer.Phone || expiryErr != nil || !expires.Equal(r.ExpiresAt.Truncate(time.Second)) {
+	identity := o.CheckoutIdentity
+	if identity == nil || identity.LocalOrderID != r.LocalOrderID || identity.QuoteID != r.QuoteID || identity.CustomerID != r.Customer.ID || identity.CustomerPhone != r.Customer.Phone || !identity.ExpiresAt.Equal(r.ExpiresAt.Truncate(time.Second)) {
 		return ProviderOrder{}, responseError(status, true, ErrInvalidProviderResponse)
 	}
 	return o, nil
@@ -68,6 +65,18 @@ func (p *Cashfree) decodeOrder(raw []byte) (ProviderOrder, error) {
 	tags, ok := obj["order_tags"].(map[string]any)
 	if !ok || !canonicalRefundUUID(str(tags, "local_order_id")) || o.ID != "a_"+strings.ReplaceAll(str(tags, "local_order_id"), "-", "") || str(tags, "quote_id") == "" || len(str(tags, "quote_id")) > 100 {
 		return ProviderOrder{}, ErrInvalidProviderResponse
+	}
+	customer, ok := obj["customer_details"].(map[string]any)
+	if !ok || !cashfreeCustomerID.MatchString(str(customer, "customer_id")) || !cashfreePhone.MatchString(str(customer, "customer_phone")) {
+		return ProviderOrder{}, ErrInvalidProviderResponse
+	}
+	expires, err := cashfreeTime(obj, "order_expiry_time")
+	if err != nil {
+		return ProviderOrder{}, err
+	}
+	o.CheckoutIdentity = &CheckoutIdentity{
+		LocalOrderID: str(tags, "local_order_id"), QuoteID: str(tags, "quote_id"),
+		CustomerID: str(customer, "customer_id"), CustomerPhone: str(customer, "customer_phone"), ExpiresAt: expires,
 	}
 	o.Total, err = cashfreeMoney(obj, "order_amount", "order_currency")
 	if err != nil {
