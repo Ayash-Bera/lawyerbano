@@ -46,7 +46,15 @@ async function prepare(page: Page, request: APIRequestContext, baseURL: string, 
   await page.goto(`${apiOrigin}${fixture.sessions[scenario]}`);
   const meResponse = await page.request.get(`${apiOrigin}/v1/me`);
   expect(meResponse.status()).toBe(200);
-  const me = meSchema.parse((await meResponse.json()).data);
+  let me = meSchema.parse((await meResponse.json()).data);
+  if (scenario === "create-lost") {
+    const changed = await page.request.patch(`${apiOrigin}/v1/me/profile`, {
+      headers: { Origin: origin, "X-CSRF-Token": me.session.csrf_token, "Idempotency-Key": randomUUID() },
+      data: { name: me.account.name, phone: "+12025550123", expected_revision: me.account.revision },
+    });
+    expect(changed.status()).toBe(200);
+    me = meSchema.parse((await changed.json()).data);
+  }
   expect(me.account.profile_complete).toBe(true);
   const capabilities = await page.request.get(`${apiOrigin}/v1/capabilities`);
   expect(capabilities.status()).toBe(200);
