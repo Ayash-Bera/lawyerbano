@@ -143,6 +143,7 @@ const capabilitiesSchema = z.object({
   certificates: z.boolean().optional(),
   managed_security: z.boolean().default(false),
   checkout: z.boolean(),
+  assessment_checkout: z.boolean().optional(),
   callbacks: z.boolean(),
   staff: z.boolean().optional(),
   purchases: z.boolean().optional(),

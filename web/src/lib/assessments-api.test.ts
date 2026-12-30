@@ -120,3 +120,18 @@ it("accepts an existing matching order returned for a new request key", async ()
   fetch.mockResolvedValue(envelope({ order: { ...order, choice: { ...order.choice, id: assessmentIds.second } } }));
   await expect(client.assessments.createOrder(input, "test-csrf", assessmentIds.second)).rejects.toMatchObject({ code: "invalid_response" });
 });
+
+it("replays an explicit customer phone with the same body and key", async () => {
+  const order = assessmentOrderFixture();
+  const fetch = vi.fn().mockImplementation(() => Promise.resolve(envelope({ order })));
+  vi.stubGlobal("fetch", fetch);
+  const client = createApiClient("http://localhost:8080");
+  const input = { choice_id: order.choice.id, accept_terms: true as const, customer_phone: "9876543210" };
+  await client.assessments.createOrder(input, "test-csrf", assessmentIds.second);
+  await client.assessments.recoverOrder(order.id, input, "test-csrf", assessmentIds.second);
+  for (const [, init] of fetch.mock.calls) {
+    expect(JSON.parse(init.body)).toEqual(input);
+    expect(new Headers(init.headers).get("Idempotency-Key")).toBe(assessmentIds.second);
+  }
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

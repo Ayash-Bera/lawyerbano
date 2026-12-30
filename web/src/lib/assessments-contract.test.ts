@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { assessmentAttemptSchema, assessmentCheckoutSchema, assessmentChoiceSchema, assessmentOrderSchema, assessmentRemainingSeconds, assessmentStartSchema } from "./assessments-contract";
+import { assessmentAttemptSchema, assessmentCheckoutSchema, assessmentChoiceSchema, assessmentOrderInputSchema, assessmentOrderRecoveryInputSchema, assessmentOrderSchema, assessmentRemainingSeconds, assessmentStartSchema } from "./assessments-contract";
 import { assessmentAttemptFixture, assessmentChoiceFixture, assessmentOrderFixture } from "../../tests/assessment-fixture";
 
 it("keeps the server deadline across refresh and charges elapsed request time", () => {
@@ -61,4 +61,15 @@ it("separates Cashfree sessions from historical Razorpay checkout fields", () =>
   ]) expect(assessmentCheckoutSchema.safeParse(bad).success).toBe(false);
   expect(assessmentOrderSchema.safeParse({ ...order, checkout: { ...cashfree, amount_paise: 1 } }).success).toBe(false);
   expect(assessmentOrderSchema.safeParse({ ...order, status: "paid", payment_state: "paid", checkout: cashfree }).success).toBe(false);
+});
+
+it("accepts only strict optional mobile numbers and preserves old saved order bodies", () => {
+  const old = { choice_id: assessmentChoiceFixture().id, accept_terms: true };
+  expect(assessmentOrderInputSchema.parse(old)).toEqual(old);
+  const legacy = { ...old, attempt_id: assessmentAttemptFixture().id };
+  expect(assessmentOrderRecoveryInputSchema.parse(legacy)).toEqual(legacy);
+  expect(assessmentOrderInputSchema.parse({ ...old, customer_phone: "9876543210" })).toEqual({ ...old, customer_phone: "9876543210" });
+  for (const customer_phone of ["", "+919876543210", " 9876543210", "9876543210 ", "1234567890", "987654321", 9876543210]) {
+    expect(assessmentOrderInputSchema.safeParse({ ...old, customer_phone }).success).toBe(false);
+  }
 });

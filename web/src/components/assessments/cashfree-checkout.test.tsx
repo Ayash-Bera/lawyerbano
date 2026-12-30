@@ -18,12 +18,12 @@ function cashfreeOrder(): AssessmentOrder {
   return { ...order, choice: { ...order.choice, nonproduction: false }, checkout: { provider: "cashfree", api_version: "2025-01-01", environment: "sandbox", payment_session_id: "private-unit-session", provider_order_id: "cashfree-unit-order", amount_paise: order.choice.total_paise, currency: "INR", expires_at: order.expires_at } };
 }
 const openedKey = () => `lb:assessment:v1:opened:${sessionFixture().account.id}:${assessmentOrderFixture().id}`;
-function mount(order = cashfreeOrder(), handle?: (url: URL, init: RequestInit) => Response | Promise<Response> | undefined) {
+function mount(order = cashfreeOrder(), handle?: (url: URL, init: RequestInit) => Response | Promise<Response> | undefined, capabilities: { checkout: boolean; assessment_checkout?: boolean } = { checkout: true }) {
   const calls: { path: string; method: string; body: unknown }[] = [];
   vi.stubGlobal("fetch", async (url: URL, init: RequestInit) => {
     calls.push({ path: url.pathname, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : undefined });
     if (url.pathname === "/v1/me") return jsonReply(sessionFixture());
-    if (url.pathname === "/v1/capabilities") return jsonReply({ authentication: true, checkout: true, callbacks: false });
+    if (url.pathname === "/v1/capabilities") return jsonReply({ authentication: true, callbacks: false, ...capabilities });
     const handled = handle?.(url, init);
     if (handled !== undefined) return handled;
     if (url.pathname === `/v1/assessment-orders/${order.id}`) return jsonReply({ order });
@@ -35,6 +35,25 @@ function mount(order = cashfreeOrder(), handle?: (url: URL, init: RequestInit) =
   return { calls, controller };
 }
 async function open() { await userEvent.click(await screen.findByRole("button", { name: "Open secure payment" })); }
+
+it.each([
+  [{ checkout: false, assessment_checkout: true }, true],
+  [{ checkout: true, assessment_checkout: false }, false],
+  [{ checkout: true }, true], [{ checkout: false }, false],
+])("uses the assessment capability with absent-only legacy fallback: %j", async (capabilities, enabled) => {
+  const checkout = vi.fn().mockResolvedValue({});
+  vi.stubGlobal("Cashfree", () => ({ checkout }));
+  mount(cashfreeOrder(), undefined, capabilities);
+  await screen.findByRole("button", { name: "Check payment status" });
+  if (enabled) {
+    await open();
+    await waitFor(() => expect(checkout).toHaveBeenCalledTimes(1));
+  } else {
+    expect(await screen.findByText("Payment service is currently unavailable. Your existing order can still be checked.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open secure payment" })).not.toBeInTheDocument();
+    expect(checkout).not.toHaveBeenCalled();
+  }
+});
 
 it("loads only Cashfree after an explicit click, and never trusts a success-shaped SDK response", async () => {
   const { calls } = mount();
@@ -57,6 +76,19 @@ it("loads only Cashfree after an explicit click, and never trusts a success-shap
   expect(calls.at(-1)?.path).toBe(`/v1/assessment-orders/${cashfreeOrder().id}`);
   expect(JSON.stringify(sessionStorage)).not.toContain("private-unit-session");
   expect(document.body.textContent).not.toContain("private-unit-session");
+});
+
+it("checks the current assessment capability again before opening the provider", async () => {
+  const capabilities = { checkout: true, assessment_checkout: true };
+  const checkout = vi.fn();
+  vi.stubGlobal("Cashfree", () => ({ checkout }));
+  mount(cashfreeOrder(), undefined, capabilities);
+  await screen.findByRole("button", { name: "Open secure payment" });
+  capabilities.assessment_checkout = false;
+  await open();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Check payment status" })).toBeEnabled());
+  expect(checkout).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(openedKey())).toBeNull();
 });
 
 it("unlocks only after reconciliation and a confirmed owner order read", async () => {
