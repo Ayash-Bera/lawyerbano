@@ -10,7 +10,7 @@ import { useSession } from "../session-provider";
 import { SessionGate } from "../account";
 import { Input } from "../ui/input";
 import { Button } from "../ui/button";
-import { assessmentStartSchema, type AssessmentOffer, type AssessmentChoice, type AssessmentEntitlement } from "@/lib/assessments-contract";
+import { assessmentStartSchema, type AssessmentOffer, type AssessmentChoice, type AssessmentEntitlement, type AssessmentStart } from "@/lib/assessments-contract";
 import { clearRecovery, readRecovery, startRecoverySchema, writeRecovery } from "@/lib/assessment-recovery";
 import { AssessmentBack, AssessmentError, AssessmentJourney, AssessmentLoading, PreviewNotice, TrainingNotice, duration } from "./common";
 import { SampleCertificate } from "./certificate";
@@ -80,6 +80,7 @@ function PaidStart({ offer, entitlement, sampleName, setSampleName }: { offer: A
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [validation, setValidation] = useState("");
+  const [startAborted, setStartAborted] = useState(false);
   const flight = useRef(false);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -93,9 +94,10 @@ function PaidStart({ offer, entitlement, sampleName, setSampleName }: { offer: A
   async function start(event: React.FormEvent) {
     event.preventDefault();
     if (!account || flight.current || recovery.isPending || recovery.isError || !canStart && !pending) return;
-    flight.current = true; setBusy(true); setError(undefined); setValidation("");
+    flight.current = true; setBusy(true); setError(undefined); setValidation(""); setStartAborted(false);
+    let request: { key: string; input: AssessmentStart } | null = null;
     try {
-      let request = readRecovery(recoveryKey, startRecoverySchema.refine(value => value.input.offer_id === offer.id));
+      request = readRecovery(recoveryKey, startRecoverySchema.refine(value => value.input.offer_id === offer.id));
       if (!request) {
         const parsed = assessmentStartSchema.safeParse({ offer_id: offer.id, name: sampleName, profile: profile.trim() || undefined });
         if (!parsed.success) { setValidation("Enter your full name. If your name or optional profile is too long, please shorten it."); return; }
@@ -110,6 +112,22 @@ function PaidStart({ offer, entitlement, sampleName, setSampleName }: { offer: A
       router.push(`/assessments/attempts/${attempt.id}${attempt.status === "in_progress" ? "" : "/result"}`);
     } catch (failure) {
       if (!current()) return;
+      if (failure instanceof ApiError && failure.status === 409 && failure.code === "assessment_start_aborted" && request) {
+        try {
+          const stored = readRecovery(recoveryKey, startRecoverySchema);
+          if (!stored || stored.key !== request.key || JSON.stringify(stored.input) !== JSON.stringify(request.input)) {
+            await recovery.refetch();
+            if (current()) setError(new ApiError("operation_conflict", 409));
+            return;
+          }
+          clearRecovery(recoveryKey);
+          const checked = await recovery.refetch();
+          if (!current()) return;
+          if (checked.isError || checked.data !== null) { setError(new ApiError("storage_unavailable")); return; }
+          setSampleName(request.input.name); setProfile(request.input.profile ?? ""); setStartAborted(true);
+        } catch { if (current()) setError(new ApiError("storage_unavailable")); }
+        return;
+      }
       if (failure instanceof ApiError && (failure.status === 422 || failure.code === "attempt_limit")) { clearRecovery(recoveryKey); await recovery.refetch(); }
       setError(failure);
     }
@@ -120,6 +138,7 @@ function PaidStart({ offer, entitlement, sampleName, setSampleName }: { offer: A
     {!entitlement.passed && !exhausted && (canStart || !!pending) && <form className="assessment-card assessment-form" onSubmit={start}><div><p className="assessment-kicker">Before you begin</p><h2>Confirm your record name.</h2><p className="text-sm text-muted-foreground mt-3">Use the name you want on your issued certificate.</p></div>
       {recovery.isPending ? <AssessmentLoading>Checking an earlier start request...</AssessmentLoading> : recovery.isError ? <AssessmentError error={recovery.error} retry={() => void recovery.refetch()} /> : <>
         {pending && <div className="assessment-notice" role="status">A start request is waiting for confirmation. Continue with the same details to recover that attempt.</div>}
+        {startAborted && <div className="assessment-notice" role="status">The earlier request did not create an attempt. No attempt was used. Check your details and start when you are ready.</div>}
         <div><label htmlFor="assessment-name">Your full name</label><Input id="assessment-name" autoComplete="name" required maxLength={160} value={pending?.input.name ?? sampleName} disabled={busy || !!pending} onChange={event => setSampleName(event.target.value)} aria-describedby={validation ? "start-validation" : "name-hint"} aria-invalid={!!validation} /><small id="name-hint">Check spelling before starting your assessment.</small></div>
         <div><label htmlFor="assessment-profile">About you <span className="font-normal">(optional)</span></label><Input id="assessment-profile" maxLength={500} value={pending?.input.profile ?? profile} disabled={busy || !!pending} onChange={event => setProfile(event.target.value)} placeholder="For example, law student or practising advocate" /><small>This does not change how your answers are scored.</small></div>
         {validation && <p id="start-validation" role="alert" className="assessment-error">{validation}</p>}{error !== undefined && <AssessmentError error={error} />}
