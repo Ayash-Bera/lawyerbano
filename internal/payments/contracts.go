@@ -135,8 +135,9 @@ type ProviderOrder struct {
 	AmountPaidPaise, AmountDuePaise, Attempts int64
 	PartialPayment                            bool
 	CreatedAt                                 time.Time
-	Binding                                   *GatewayBinding `json:",omitempty"`
-	PaymentSessionID                          string          `json:",omitempty"`
+	Binding                                   *GatewayBinding   `json:",omitempty"`
+	PaymentSessionID                          string            `json:",omitempty"`
+	CheckoutIdentity                          *CheckoutIdentity `json:",omitempty"`
 }
 
 type ProviderPayment struct {
@@ -182,7 +183,7 @@ type CreateOrderRequest struct {
 	Total                          Money
 	Receipt, LocalOrderID, QuoteID string
 	Customer                       *Customer `json:",omitempty"`
-	ExpiresAt                      time.Time `json:",omitempty"`
+	ExpiresAt                      time.Time `json:",omitzero"`
 	IdempotencyKey                 string    `json:",omitempty"`
 }
 

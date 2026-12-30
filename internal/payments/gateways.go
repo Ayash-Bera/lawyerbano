@@ -15,6 +15,11 @@ type Customer struct {
 	ID, Name, Email, Phone string
 }
 
+type CheckoutIdentity struct {
+	LocalOrderID, QuoteID, CustomerID, CustomerPhone string
+	ExpiresAt                                        time.Time
+}
+
 var gatewayMerchant = regexp.MustCompile(`^[A-Za-z0-9_-]{1,100}$`)
 var customerPhone = regexp.MustCompile(`^[6-9][0-9]{9}$`)
 
