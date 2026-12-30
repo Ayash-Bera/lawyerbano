@@ -13,6 +13,13 @@ import { SessionProvider } from "@/components/session-provider";
 import { StandardChrome } from "@/components/standard-chrome";
 
 export const metadata: Metadata = {
+  icons: {
+    icon: [
+      { url: "/icon.png", sizes: "32x32", type: "image/png" },
+      { url: "/lawyerbano-icon-192.png", sizes: "192x192", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-icon.png", sizes: "180x180", type: "image/png" }],
+  },
   title: {
     default: "LawyerBano | Legal learning, thoughtfully taught",
     template: "%s | LawyerBano",

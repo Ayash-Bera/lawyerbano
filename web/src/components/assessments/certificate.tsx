@@ -1,6 +1,7 @@
 import type { AssessmentCertificate } from "@/lib/assessments-contract";
 import { platformUrl } from "@/lib/platform";
 import Link from "../document-policy-link";
+import { AssessmentLogo } from "./logo";
 
 type CertificateProps = {
   name?: string;
@@ -24,7 +25,7 @@ export function CertificatePresentation({ name, title, compact = false, certific
     <div className="assessment-certificate-paper">
       <div className="assessment-certificate-frame">
         <div className="assessment-certificate-top">
-          <div className="assessment-certificate-brand">LawyerBano<span>LEGAL LEARNING</span></div>
+          <div className="assessment-certificate-brand"><AssessmentLogo /><span>LEGAL LEARNING</span></div>
           <span className="assessment-certificate-status">{status}</span>
         </div>
         <div className="assessment-certificate-body">
@@ -35,7 +36,7 @@ export function CertificatePresentation({ name, title, compact = false, certific
           <p className="assessment-certificate-subject">{subject}</p>
         </div>
         <div className="assessment-certificate-bottom">
-          <div><span className="assessment-certificate-label">Issued by</span><strong>LawyerBano</strong><p>Operated by Doctem Infra LLP</p></div>
+          <div><span className="assessment-certificate-label">Issued by</span><strong>LawyerBano</strong><p>Lawyerbano is a unit of Doctem Infra LLP.</p></div>
           <div><span className="assessment-certificate-label">Issue date</span><strong>{issued}</strong><p>{sample ? "Subject to completion and eligibility" : "Check current validity online"}</p></div>
         </div>
         <div className="assessment-certificate-verification">

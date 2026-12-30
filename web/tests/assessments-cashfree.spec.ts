@@ -4,6 +4,7 @@ import { z } from "zod";
 import { assessmentChoiceSchema, assessmentCustomerPhoneSchema, assessmentEntitlementSchema, assessmentOfferSchema, assessmentOrderInputSchema, assessmentOrderSchema, type AssessmentOrder } from "../src/lib/assessments-contract";
 import { canonicalIdSchema } from "../src/lib/identifiers";
 import { meSchema } from "../src/lib/identity-contract";
+import { captureAssessmentPage } from "./assessment-capture";
 
 const apiOrigin = process.env.ASSESSMENT_TEST_API;
 const scenarios = ["success", "pending", "failed", "cancel", "create-lost", "reconcile-lost"] as const;
@@ -170,7 +171,16 @@ async function noSessionLeak(page: Page, order: AssessmentOrder) {
 async function capture(page: Page, info: TestInfo, name: string) {
   await page.evaluate(() => document.fonts.ready);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: info.outputPath(`local-fixture-${name}.png`), fullPage: true });
+  await captureAssessmentPage(page, info.outputPath(`local-fixture-${name}.png`));
+  if (process.env.ASSESSMENT_CAPTURE_DIR) {
+    const selector = page.getByLabel("Color theme", { exact: true });
+    const original = await selector.inputValue();
+    for (const theme of ["light", "dark"]) {
+      await selector.selectOption(theme);
+      await captureAssessmentPage(page, info.outputPath(`local-fixture-${name}-${theme}.png`));
+    }
+    await selector.selectOption(original);
+  }
 }
 
 test.describe("Cashfree with local SDK and provider fixtures", () => {
