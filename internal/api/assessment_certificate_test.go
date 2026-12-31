@@ -62,7 +62,7 @@ func TestAssessmentCertificateDownload(t *testing.T) {
 			if strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "https:") {
 				t.Fatal("download enabled scripts or external resources")
 			}
-			for _, want := range []string{"@media print", "A4 landscape", "Doctem Infra LLP", "30 December 2026 (UTC)", c.ID, "&lt;script&gt;", "Original practice &amp; assessment", "Certificate of Assessment", "data-sample=\"false\"", "For successful completion of"} {
+			for _, want := range []string{"@media print", "A4 landscape", "Doctem Infra LLP", "30 December 2026", c.ID, "&lt;script&gt;", "Original practice &amp; assessment", "Certificate of Assessment", "data-sample=\"false\"", "For successful completion of"} {
 				if !strings.Contains(body, want) {
 					t.Fatal("missing certificate content", want)
 				}
@@ -103,12 +103,12 @@ func TestQuizCertificateDocument(t *testing.T) {
 	if err := assessmentCertificateTemplate.Execute(&out, assessmentCertificateData(c)); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{c.Title, c.AssessmentTitle, c.CertificateNumber, "Issue date", "31 December 2026 (IST)"} {
+	for _, want := range []string{c.Title, c.AssessmentTitle, c.CertificateNumber, "Issue date", "31 December 2026"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatal("missing quiz certificate content", want)
 		}
 	}
-	for _, unsupported := range []string{"passed on", "completed on", "Pass date", "(UTC)", "53.33%", "/assessments/verify/", "not a degree", "#ZgotmplZ", "Rohan Malhotra", "Kavya Menon"} {
+	for _, unsupported := range []string{"passed on", "completed on", "Pass date", "30 December 2026", "(UTC)", "(IST)", "53.33%", "/assessments/verify/", "not a degree", "#ZgotmplZ", "Rohan Malhotra", "Kavya Menon"} {
 		if strings.Contains(out.String(), unsupported) {
 			t.Fatal("unsubstantiated completion date or wrong quiz time zone")
 		}
@@ -123,7 +123,7 @@ func TestAssessmentCertificateSampleAndEscaping(t *testing.T) {
 		if err := assessmentCertificateTemplate.Execute(&final, d); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{template.HTMLEscapeString(c.Title), template.HTMLEscapeString(c.AssessmentTitle), c.ID, "31 December 2026 (IST)"} {
+		for _, want := range []string{template.HTMLEscapeString(c.Title), template.HTMLEscapeString(c.AssessmentTitle), c.ID, "31 December 2026"} {
 			if !strings.Contains(final.String(), want) {
 				t.Fatal("lost metadata", want)
 			}
@@ -167,15 +167,54 @@ func TestAssessmentCertificateSampleAndEscaping(t *testing.T) {
 		if err := assessmentCertificateTemplate.Execute(&sample, d); err != nil {
 			t.Fatal(err)
 		}
-		marker := "<div class=\"sample-mark\" aria-hidden=\"true\">SAMPLE</div>"
+		marker := "<div class=\"lb-sample\" aria-hidden=\"true\">SAMPLE</div>"
 		if strings.Count(sample.String(), marker) != 1 {
 			t.Fatal("sample watermark count")
 		}
 		normalized := strings.Replace(sample.String(), marker, "", 1)
-		normalized = strings.Replace(normalized, "data-sample=\"true\"", "data-sample=\"false\"", 1)
+		normalized = strings.Replace(normalized, "data-sample=\"true\" aria-label=", "data-sample=\"false\" aria-label=", 1)
 		if normalized != final.String() {
 			t.Fatal("sample changed certificate metadata")
 		}
+	}
+}
+
+func TestAssessmentCertificateOfflinePolicyAndSignatories(t *testing.T) {
+	d := assessmentCertificateData(assessments.Certificate{Name: "Practice Learner"})
+	if d.RecipientScale != "1.000000" || len(d.Signatories) != 0 {
+		t.Fatal("short name was reduced or signatories were inferred")
+	}
+	d.Signatories = []assessmentCertificateSignatory{{Name: "Original fixture signer", Title: "Test role"}}
+	var out strings.Builder
+	if err := assessmentCertificateTemplate.Execute(&out, d); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := html.Parse(strings.NewReader(out.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := ""
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "meta" {
+			attrs := map[string]string{}
+			for _, attr := range n.Attr {
+				attrs[attr.Key] = attr.Val
+			}
+			if attrs["http-equiv"] == "Content-Security-Policy" {
+				policy = attrs["content"]
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	if policy != assessmentCertificatePolicy || strings.Contains(policy, "script-src") || strings.Contains(out.String(), "<script") {
+		t.Fatal("offline document lost its script-free policy")
+	}
+	if !strings.Contains(out.String(), "Original fixture signer") || !strings.Contains(out.String(), "Test role") {
+		t.Fatal("explicit signatory presentation was lost")
 	}
 }
 

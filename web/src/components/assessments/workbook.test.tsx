@@ -7,7 +7,7 @@ import { createApiClient } from "@/lib/api";
 import { createSessionController } from "@/lib/session";
 import { SessionProvider } from "../session-provider";
 import { AssessmentCatalogue } from "./catalogue";
-import { CertificatePresentation, SampleCertificate, assessmentCertificateDisclaimer } from "./certificate";
+import { CertificatePresentation, SampleCertificate } from "./certificate";
 import { AssessmentCertificatesPage, AssessmentVerifyPage } from "./certificates";
 import { passMark } from "./common";
 import { assessmentChoiceFixture, assessmentOfferFixture, assessmentQuizCertificateFixture, assessmentQuizOfferFixture } from "../../../tests/assessment-fixture";
@@ -50,20 +50,44 @@ it("keeps a configured sample visibly unissued without inventing a score", () =>
   const offer = assessmentQuizOfferFixture();
   render(<SampleCertificate name="Practice Learner" title={offer.title} quiz={offer.quiz} />);
   expect(screen.getByText(offer.quiz!.certificate_title)).toBeVisible();
-  expect(screen.getByText("Sample · Not issued")).toBeVisible();
-  expect(screen.getByText(assessmentCertificateDisclaimer)).toBeVisible();
+  expect(screen.getByText("Sample design. No credential has been issued.")).toBeVisible();
+  expect(screen.getByRole("figure").querySelector(".lb-certificate")).toHaveAttribute("data-sample", "true");
+  expect(screen.getAllByText("SAMPLE")).toHaveLength(1);
   expect(screen.queryByText(/passed the LawyerBano|score of \d/)).not.toBeInTheDocument();
 });
 
-it("renders actual result metadata with an issuance date and the canonical verification link", () => {
+it("renders immutable award metadata without adding scores, legal copy or links to the document", () => {
   const certificate = assessmentQuizCertificateFixture();
   render(<CertificatePresentation certificate={certificate} />);
   const figure = screen.getByRole("figure");
-  expect(figure).toHaveTextContent(`This certifies that Practice Learner passed the LawyerBano online assessment in ${certificate.assessment_title} with a score of 53.33%.`);
-  expect(figure).toHaveTextContent("Issue date31 December 2026 (IST)");
+  const document = figure.querySelector(".lb-certificate")!;
+  expect(document).toHaveAttribute("data-sample", "false");
+  expect(document).toHaveTextContent("Practice Learner");
+  expect(document).toHaveTextContent(`For successful completion of the ${certificate.assessment_title}.`);
+  expect(document).toHaveTextContent("Issue date31 December 2026");
   expect(figure).toHaveTextContent(certificate.certificate_number!);
-  expect(figure).toHaveTextContent(assessmentCertificateDisclaimer);
-  expect(within(figure).getByRole("link")).toHaveAttribute("href", expect.stringContaining(`/assessments/verify/${certificate.id}`));
+  expect(document).not.toHaveTextContent(/score|53\.33|accreditation|licence|verify|Rohan Malhotra|Kavya Menon/i);
+  expect(within(figure).queryByRole("link")).not.toBeInTheDocument();
+  expect(within(figure).getByRole("img")).toHaveAttribute("src", "/lawyerbano-logo-white.png");
+});
+
+it("uses the same document markup for final and sample variants", () => {
+  const certificate = assessmentQuizCertificateFixture();
+  const { container, rerender } = render(<CertificatePresentation certificate={certificate} />);
+  const final = container.querySelector(".lb-certificate")!.innerHTML;
+  rerender(<CertificatePresentation certificate={certificate} sample />);
+  expect(container.querySelector(".lb-certificate")).toHaveAttribute("data-sample", "true");
+  expect(container.querySelector(".lb-certificate")!.innerHTML).toBe(final);
+});
+
+it("retains the historical title, ID and UTC issue date without inventing quiz metadata", () => {
+  const certificate = { ...assessmentQuizCertificateFixture(), title: "Historical Basic assessment", assessment_title: undefined, certificate_number: undefined, result: undefined };
+  render(<CertificatePresentation certificate={certificate} />);
+  const document = screen.getByRole("figure").querySelector(".lb-certificate")!;
+  expect(document).toHaveTextContent("Certificate ofAssessment");
+  expect(document).toHaveTextContent(`For successful completion of the ${certificate.title}.`);
+  expect(document).toHaveTextContent("Issue date30 December 2026");
+  expect(document).toHaveTextContent(certificate.id);
 });
 
 it("accepts a printed certificate number without changing the verification route", async () => {
@@ -83,4 +107,6 @@ it("retains historical certificates beside the new quiz records", async () => {
   expect(screen.getByRole("heading", { name: certificate.title })).toBeVisible();
   expect(screen.getByText(`Reference: ${legacy.id}`)).toBeVisible();
   expect(screen.getByText(`Reference: ${certificate.certificate_number}`)).toBeVisible();
+  const verification = screen.getAllByRole("link", { name: "View public verification" });
+  expect(verification.map(link => link.getAttribute("href"))).toEqual([`/assessments/verify/${legacy.id}`, `/assessments/verify/${certificate.id}`]);
 });

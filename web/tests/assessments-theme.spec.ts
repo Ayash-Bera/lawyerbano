@@ -246,10 +246,10 @@ test("themes preserve real purchase, answer, timer and certificate state across 
   await checkLayout(page, "certificate", [360, 1280]);
   await theme(page, "dark");
   await page.emulateMedia({ media: "print" });
-  await expect(page.locator(".assessment-certificate-paper")).toHaveCSS("background-color", "rgb(255, 255, 255)");
-  await expect(page.locator(".assessment-certificate-brand img")).toHaveAttribute("src", /lawyerbano-logo\.png/);
+  await expect(page.locator(".assessment-certificate-paper")).toHaveCSS("background-color", "rgb(20, 21, 22)");
+  await expect(page.locator(".lb-brand")).toHaveAttribute("src", /lawyerbano-logo-white\.png/);
   await expect(page.locator(".assessment-certificate-name")).toContainText("Practice Learner");
-  await expect(page.locator(".assessment-certificate-name")).toHaveCSS("color", "rgb(23, 23, 23)");
+  await expect(page.locator(".assessment-certificate-name")).toHaveCSS("color", "rgb(243, 238, 228)");
   await page.emulateMedia({ media: "screen" });
   await page.getByRole("link", { name: "View public verification", exact: true }).click();
   await expect(page.getByText("Valid certificate", { exact: true })).toBeVisible();

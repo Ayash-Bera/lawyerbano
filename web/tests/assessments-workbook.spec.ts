@@ -247,8 +247,9 @@ test("eight topic quizzes preserve paid access, frozen selection and historical 
     expect(certificate).toMatchObject({ title: offer.quiz!.certificate_title, assessment_title: offer.title, name: learner, result: { score: 8, total: 15, passed: true } });
     expect(certificate.certificate_number).toBe(offer.quiz!.certificate_prefix + certificate.id);
     await record.getByText("Preview issued certificate", { exact: true }).click();
-    await expect(record.getByRole("figure")).toContainText("53.33%");
-    await expect(record.getByRole("figure")).toContainText("not a degree, licence or professional qualification");
+    await expect(record.getByRole("figure")).toContainText(`For successful completion of the ${offer.title}.`);
+    await expect(record.getByRole("figure")).not.toContainText("53.33%");
+    await expect(record.getByRole("figure")).not.toContainText("not a degree, licence or professional qualification");
     if (index === 0) await capture(page, "certificate");
     const downloadWait = page.waitForEvent("download");
     await record.getByRole("button", { name: "Download certificate", exact: true }).click();
@@ -256,8 +257,9 @@ test("eight topic quizzes preserve paid access, frozen selection and historical 
     const document = await readFile((await download.path())!, "utf8");
     expect(document).toContain(learner);
     expect(document).toContain(certificate.certificate_number!);
-    expect(document).toContain("53.33%");
-    expect(document).toContain("not a degree, licence or professional qualification");
+    expect(document).toContain(offer.title);
+    expect(document).not.toContain("53.33%");
+    expect(document).not.toContain("not a degree, licence or professional qualification");
     const verification = await request.get(`${api}/v1/assessment-certificates/${certificate.id}/verification`);
     const publicRecord = assessmentCertificateSchema.parse((await verification.json()).data.certificate);
     expect(publicRecord.name).toBeUndefined();

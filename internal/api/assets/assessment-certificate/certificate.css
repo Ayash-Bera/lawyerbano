@@ -1,0 +1,21 @@
+.lb-document { width: 100%; container-type: inline-size; }
+.lb-certificate { position: relative; width: 100%; aspect-ratio: 297 / 210; overflow: hidden; isolation: isolate; background: #141516; color: #F3EEE4; font-family: Inter, sans-serif; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.lb-certificate * { box-sizing: border-box; }
+.lb-certificate p { margin: 0; }
+.lb-certificate .lb-frame { position: absolute; inset: 3.367003cqw; border: .074074cqw solid #C8B58F; opacity: .66; pointer-events: none; }
+.lb-certificate .lb-header { position: absolute; left: 8.080808cqw; right: 8.080808cqw; top: 8.080808cqw; display: flex; justify-content: space-between; align-items: flex-start; }
+.lb-certificate .lb-title { max-width: 58%; margin: .445426cqw 0 0; font: 500 1.336279cqw/1.55 Inter, sans-serif; letter-spacing: .267256cqw; text-transform: uppercase; color: #C8B58F; overflow-wrap: anywhere; }
+.lb-certificate .lb-brand { display: block; width: 21.885522cqw; height: auto; }
+.lb-certificate .lb-award { position: absolute; left: 8.080808cqw; right: 8.080808cqw; top: 23.569024cqw; }
+.lb-certificate .lb-name { margin: 0; font: 400 calc(7.304995cqw * var(--recipient-scale, 1))/1.16 "Playfair Display", serif; letter-spacing: calc(-.071268cqw * var(--recipient-scale, 1)); color: #F3EEE4; white-space: nowrap; }
+.lb-certificate .lb-award-line { font: 400 1.514450cqw/1.7 Inter, sans-serif; margin: 2.227132cqw 0 0; letter-spacing: .001782cqw; color: #F3EEE4; overflow-wrap: anywhere; }
+.lb-certificate .lb-award-line strong { font-weight: 500; }
+.lb-certificate .lb-details { position: absolute; left: 8.080808cqw; top: 44.444444cqw; display: grid; grid-template-columns: 24.242424cqw 33.670034cqw; gap: 4.040404cqw; }
+.lb-certificate .lb-label { display: block; font: 500 .890853cqw/1.5 Inter, sans-serif; letter-spacing: .160354cqw; text-transform: uppercase; color: #C8B58F; margin-bottom: .801768cqw; }
+.lb-certificate .lb-value { font: 400 1.336279cqw/1.5 Inter, sans-serif; letter-spacing: .013363cqw; margin: 0; color: #F3EEE4; overflow-wrap: anywhere; }
+.lb-certificate .lb-signatures { position: absolute; left: 8.080808cqw; right: 8.080808cqw; bottom: 8.080808cqw; display: grid; grid-template-columns: 24.242424cqw 24.242424cqw; justify-content: space-between; }
+.lb-certificate .lb-signature { border-top: .074074cqw solid #C8B58F; padding-top: 1.158109cqw; }
+.lb-certificate .lb-signatory { font: 500 1.336279cqw/1.5 Inter, sans-serif; margin: 0; color: #F3EEE4; overflow-wrap: anywhere; }
+.lb-certificate .lb-role { font: 400 .979938cqw/1.5 Inter, sans-serif; margin: .267256cqw 0 0; color: #F3EEE4; opacity: .78; }
+.lb-certificate .lb-sample { position: absolute; z-index: 5; left: 50%; top: 49%; transform: translate(-50%, -50%) rotate(-29deg); font: 500 18.351572cqw/1 Inter, sans-serif; letter-spacing: 1.603535cqw; color: #F3EEE4; opacity: .085; pointer-events: none; user-select: none; white-space: nowrap; display: none; }
+.lb-certificate[data-sample="true"] .lb-sample { display: block; }

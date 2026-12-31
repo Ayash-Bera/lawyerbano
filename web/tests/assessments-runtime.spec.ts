@@ -136,9 +136,9 @@ test("paid access survives recovery and closes after a verified refund", async (
   await documentPage.setViewportSize({ width: 390, height: 844 });
   await fitsViewport(documentPage);
   await documentPage.emulateMedia({ media: "print" });
-  await documentPage.setViewportSize({ width: 1032, height: 703 });
-  const printHeight = await documentPage.locator(".certificate").evaluate(element => element.getBoundingClientRect().height);
-  expect(printHeight).toBeLessThanOrEqual(703);
+  await documentPage.setViewportSize({ width: 1123, height: 794 });
+  const printHeight = await documentPage.locator(".lb-certificate").evaluate(element => element.getBoundingClientRect().height);
+  expect(printHeight).toBeLessThanOrEqual(794);
   await fitsViewport(documentPage);
   await documentPage.close();
   await page.getByRole("link", { name: "View public verification", exact: true }).click();
