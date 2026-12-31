@@ -203,13 +203,13 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 					return
 				}
 				var body bytes.Buffer
-				if e = assessmentCertificateTemplate.Execute(&body, assessmentCertificateData(v, account.FrontendOrigin)); e != nil {
+				if e = assessmentCertificateTemplate.Execute(&body, assessmentCertificateData(v)); e != nil {
 					assessmentError(w, r, assessments.ErrUnavailable)
 					return
 				}
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.Header().Set("Content-Disposition", `attachment; filename="training-certificate.html"`)
-				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox")
 				_, _ = w.Write(body.Bytes())
 			})
 			r.Group(func(r chi.Router) {

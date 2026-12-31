@@ -57,7 +57,9 @@ POST `/v1/assessment-attempts` can return 409 `assessment_start_aborted`. This d
 
 ## Certificate document
 
-The server download is an HTML attachment with a landscape print layout, learner name, assessment title, issue date, certificate ID, truthful operator/disclaimer and a verification link. The link uses the configured frontend origin plus `/assessments/verify/{id}`. No fabricated signatures, accreditation or seals are included. Public verification omits the name. Print/save as PDF is a browser action, not a server PDF response.
+The server download is a self-contained HTML attachment with an A4 landscape charcoal layout, learner name, assessment title, issue date and certificate ID. The embedded white LawyerBano logo includes its operator identity. Playfair Display 400 and Inter 400/500 are embedded with their Open Font Licenses. The canonical template and assets are under `internal/api/assets/assessment-certificate/`; rendering uses Go HTML escaping and a script-free sandbox allowing only embedded images and fonts.
+
+The certificate contains no score, verification URL, QR code or legal notes. Verification and account navigation remain in the surrounding application at `/assessments/verify/{id}`. Public verification still omits the learner name and score. Assessment certificates have no persisted signatory metadata; the signatory block is omitted rather than using fictional names or attendance-certificate configuration. A sample rendering uses the same template with one diagonal SAMPLE watermark at 8.5% opacity. That internal presentation variant is not a new public endpoint or query parameter; valid owned downloads remain final certificates. Print/save as PDF is a browser action, not a server PDF response.
 
 ## Upgrade and rollback
 

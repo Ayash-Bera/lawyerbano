@@ -227,7 +227,7 @@ func TestQuizPreviewCatalogueReplacement(t *testing.T) {
 	}
 	c := issued.Data.Certificate
 	w = request("GET", "/v1/assessment-certificates/"+c.ID+"/download", "", nil)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "53.33%") || !strings.Contains(w.Body.String(), c.CertificateNumber) {
+	if w.Code != 200 || strings.Contains(w.Body.String(), "53.33%") || !strings.Contains(w.Body.String(), c.CertificateNumber) || !strings.Contains(w.Body.String(), c.AssessmentTitle) {
 		t.Fatal("mounted certificate download", w.Code)
 	}
 	cookie = nil
