@@ -78,7 +78,8 @@ async function processDocuments(context: Context, delivery: "sent" | "failed") {
   const response = await context.page.request.post(`${context.api}/__test/commercial/documents/${context.name}`, {
     headers: { Origin: context.origin }, data: { delivery },
   });
-  expect(response.status()).toBe(200);
+  const failure = response.status() === 200 ? "" : (await response.text()).replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 120);
+  expect(response.status(), `Document fixture: ${failure}`).toBe(200);
   return z.array(assessmentInvoiceSchema).parse((await response.json()).invoices);
 }
 
@@ -106,8 +107,7 @@ async function followInvoiceNotice(context: Context, documentId: string) {
   const records = await notifications(context, documentId);
   await context.page.goto(records[records.length - 1].action_url);
   await expect(context.page.getByRole("heading", { name: context.me.account.name, exact: true })).toBeVisible();
-  await context.page.getByRole("link", { name: "LawyerBano home", exact: true }).click();
-  await context.page.getByRole("navigation", { name: "Assessment navigation", exact: true }).getByRole("link", { name: "My purchases", exact: true }).click();
+  await context.page.getByRole("navigation", { name: "Your workspaces", exact: true }).getByRole("link", { name: "Your assessment purchases", exact: true }).click();
   await expect(context.page.getByRole("heading", { level: 1 })).toHaveText("Your purchases.");
   const purchase = context.page.getByRole("article").filter({ hasText: context.scenario.order_id });
   await purchase.getByRole("link", { name: "View purchase", exact: true }).click();

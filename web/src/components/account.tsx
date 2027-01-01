@@ -581,6 +581,11 @@ export function AccountOverview({ security = false }: { security?: boolean }) {
                 <Link href="/learn" className="text-link">
                   Your learning space
                 </Link>
+                {state.me.account.role === "student" && (
+                  <Link href="/assessments/purchases" className="text-link">
+                    Your assessment purchases
+                  </Link>
+                )}
                 {state.me.account.role === "instructor" && (
                   <Link href="/teach" className="text-link">
                     Instructor workspace
