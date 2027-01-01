@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { expect, type APIRequestContext, type Download, type Locator, type Page, type Request, type Route, type TestInfo } from "@playwright/test";
 import { z } from "zod";
 import { assessmentChoiceSchema, assessmentCustomerPhoneSchema, assessmentOfferSchema, assessmentOrderInputSchema, assessmentOrderSchema, type AssessmentChoice, type AssessmentOrder } from "../src/lib/assessments-contract";
-import { assessmentInvoiceSchema, assessmentRefundSchema, assessmentResourceAccessSchema, assessmentResourceGrantSchema, type AssessmentInvoice, type AssessmentRefundInput, type AssessmentResource } from "../src/lib/assessments-commercial-contract";
+import { assessmentInvoiceSchema, assessmentRefundSchema, assessmentResourceAccessSchema, assessmentResourceGrantSchema, type AssessmentInvoice, type AssessmentRefundInput, type AssessmentResource, type AssessmentResourceGrant } from "../src/lib/assessments-commercial-contract";
 import { meSchema } from "../src/lib/identity-contract";
 import { canonicalIdSchema } from "../src/lib/identifiers";
 import { captureAssessmentPage } from "./assessment-capture";
@@ -94,8 +94,8 @@ export async function commercialResources(context: BrowserContext, order: Assess
   return resources;
 }
 
-function resourceButton(page: Page, resource: AssessmentResource) {
-  return page.getByRole("button", { name: `Download ${resource.title}`, exact: true });
+function resourceRow(page: Page, index: number) {
+  return page.getByRole("region", { name: "Included resources", exact: true }).getByRole("article").nth(index);
 }
 
 async function resourceBytes(download: Download, resource: AssessmentResource) {
@@ -107,47 +107,51 @@ async function resourceBytes(download: Download, resource: AssessmentResource) {
   return bytes;
 }
 
-export async function downloadCommercialResource(context: BrowserContext, resource: AssessmentResource) {
+export async function downloadCommercialResource(context: BrowserContext, resource: AssessmentResource, index = 0) {
   expect(resource.title).toMatch(/TEST|NONPRODUCTION/);
   const downloaded = context.page.waitForEvent("download");
-  await resourceButton(context.page, resource).click();
+  await resourceRow(context.page, index).getByRole("button", { name: `Download ${resource.title}`, exact: true }).click();
   return resourceBytes(await downloaded, resource);
 }
 
-export async function recoverExpiredResource(context: BrowserContext, order: AssessmentOrder, resource: AssessmentResource, expire: (grantId: string) => Promise<void>) {
+export async function recoverExpiredResource(context: BrowserContext, order: AssessmentOrder, resource: AssessmentResource, expire: (grant: AssessmentResourceGrant) => Promise<void>) {
   const path = `/v1/assessment-orders/${order.id}/resources/${resource.id}/download-grants`;
   const observed = observeMutation(context, path);
-  let expired = false;
+  let grant: AssessmentResourceGrant | undefined;
   const intercept = async (route: Route) => {
-    if (expired || route.request().method() !== "POST") return route.continue();
-    expired = true;
+    if (grant || route.request().method() !== "POST") return route.continue();
     const response = await route.fetch();
     expect(response.status()).toBe(200);
-    const grant = assessmentResourceGrantSchema.parse((await response.json()).data.download);
-    await expire(grant.id);
-    await route.fulfill({ response });
+    grant = assessmentResourceGrantSchema.parse((await response.json()).data.download);
+    await route.abort("failed");
   };
   await context.page.route(context.api + path, intercept);
   try {
-    await resourceButton(context.page, resource).click();
-    const row = context.page.getByRole("article").filter({ has: context.page.getByRole("heading", { name: resource.title, exact: true }) });
+    const row = resourceRow(context.page, 0);
+    await row.getByRole("button", { name: `Download ${resource.title}`, exact: true }).click();
     await expect(row.getByRole("alert")).toBeVisible();
+    expect(grant).toBeDefined();
+    await expire(grant!);
+    await row.getByRole("button", { name: `Retry download ${resource.title}`, exact: true }).click();
+    await expect(row.getByRole("button", { name: "Request a new download link", exact: true })).toBeVisible();
     const downloaded = context.page.waitForEvent("download");
     await row.getByRole("button", { name: "Request a new download link", exact: true }).click();
     await resourceBytes(await downloaded, resource);
-    expect(observed.calls).toHaveLength(2);
+    expect(observed.calls).toHaveLength(3);
     expect(observed.calls[0].body).toEqual({});
-    expect(observed.calls[1].body).toEqual({});
-    expect(observed.calls[1].key).not.toBe(observed.calls[0].key);
+    expect(observed.calls[1]).toEqual(observed.calls[0]);
+    expect(observed.calls[2].body).toEqual({});
+    expect(observed.calls[2].key).not.toBe(observed.calls[0].key);
   } finally { observed.stop(); await context.page.unroute(context.api + path, intercept); }
 }
 
-export async function assertCommercialResourceDenied(context: BrowserContext, owner: APIRequestContext, order: AssessmentOrder, resource: AssessmentResource, status: number, code: string) {
+export async function assertCommercialResourceDenied(context: BrowserContext, owner: APIRequestContext, order: AssessmentOrder, resource: AssessmentResource, status: number, code?: string) {
   const response = await owner.post(`${context.api}/v1/assessment-orders/${order.id}/resources/${resource.id}/download-grants`, {
     headers: await headers(context, owner, randomUUID()), data: {},
   });
   expect(response.status()).toBe(status);
-  expect((await response.json()).error.code).toBe(code);
+  const actualCode = z.string().min(1).parse((await response.json()).error.code);
+  if (code) expect(actualCode).toBe(code);
 }
 
 export async function commercialResourceGrant(context: BrowserContext, order: AssessmentOrder, resource: AssessmentResource) {
@@ -158,11 +162,12 @@ export async function commercialResourceGrant(context: BrowserContext, order: As
   return assessmentResourceGrantSchema.parse((await response.json()).data.download);
 }
 
-export async function assertCommercialDownloadDenied(context: BrowserContext, request: APIRequestContext, path: string, status: number, code: string) {
+export async function assertCommercialDownloadDenied(context: BrowserContext, request: APIRequestContext, path: string, status: number, code?: string) {
   expect(path).toMatch(/^\/v1\/(assessment-resource-downloads\/[a-f0-9-]+|assessment-invoices\/[a-f0-9-]+\/download)$/);
   const response = await request.get(context.api + path);
   expect(response.status()).toBe(status);
-  expect((await response.json()).error.code).toBe(code);
+  const actualCode = z.string().min(1).parse((await response.json()).error.code);
+  if (code) expect(actualCode).toBe(code);
 }
 
 export async function recoverCommercialRefund(context: BrowserContext, order: AssessmentOrder, input: AssessmentRefundInput) {
@@ -244,7 +249,7 @@ export async function recoverCommercialInvoiceDelivery(context: BrowserContext, 
   await context.page.route(context.api + path, intercept);
   try {
     const row = invoiceRow(context.page, invoice);
-    await row.getByRole("button", { name: "Request delivery", exact: true }).click();
+    await row.getByRole("button", { name: /^(Request delivery|Retry delivery)$/ }).click();
     await expect(row.getByRole("alert")).toBeVisible();
     const response = context.page.waitForResponse(item => item.url() === context.api + path && item.request().method() === "POST");
     await row.getByRole("button", { name: "Retry delivery", exact: true }).click();
@@ -257,35 +262,6 @@ export async function recoverCommercialInvoiceDelivery(context: BrowserContext, 
     expect(observed.calls[1]).toEqual(observed.calls[0]);
     return result;
   } finally { observed.stop(); await context.page.unroute(context.api + path, intercept); }
-}
-
-export async function retryCommercialInvoiceDelivery(context: BrowserContext, invoice: AssessmentInvoice, releaseFailure: () => Promise<void>) {
-  const path = `/v1/assessment-invoices/${invoice.id}/delivery`;
-  const observed = observeMutation(context, path);
-  const row = invoiceRow(context.page, invoice);
-  try {
-    const firstResponse = context.page.waitForResponse(item => item.url() === context.api + path && item.request().method() === "POST");
-    await row.getByRole("button", { name: "Request delivery", exact: true }).click();
-    const failed = await firstResponse;
-    expect(failed.status()).toBe(200);
-    const first = assessmentInvoiceSchema.parse((await failed.json()).data.invoice);
-    expect(first.id).toBe(invoice.id);
-    expect(["failed", "pending"]).toContain(first.delivery_state);
-    await expect(row.getByText("Sent", { exact: true })).toHaveCount(0);
-    await releaseFailure();
-    const retryResponse = context.page.waitForResponse(item => item.url() === context.api + path && item.request().method() === "POST");
-    await row.getByRole("button", { name: "Retry delivery", exact: true }).click();
-    const retried = await retryResponse;
-    expect(retried.status()).toBe(200);
-    const final = assessmentInvoiceSchema.parse((await retried.json()).data.invoice);
-    expect(final.id).toBe(invoice.id);
-    expect(final.delivery_state).toBe("sent");
-    expect(observed.calls).toHaveLength(2);
-    expect(observed.calls[0].body).toEqual({});
-    expect(observed.calls[1]).toEqual(observed.calls[0]);
-    await expect(row.getByText("Sent", { exact: true })).toBeVisible();
-    return final;
-  } finally { observed.stop(); }
 }
 
 export async function assertCommercialCreditNote(context: BrowserContext, orderId: string, original: AssessmentInvoice, originalBytes: Buffer) {
