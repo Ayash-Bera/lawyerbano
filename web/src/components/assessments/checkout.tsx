@@ -14,6 +14,9 @@ import { useSession } from "../session-provider";
 import { SessionGate } from "../account";
 import { Button } from "../ui/button";
 import { AssessmentBack, AssessmentError, AssessmentLoading, AssessmentJourney, ChoiceSummary, TrainingNotice } from "./common";
+import { OrderResources } from "./resources";
+import { OrderInvoices } from "./invoices";
+import { OrderRefund } from "./refunds";
 
 type TimedOrder = { order: AssessmentOrder; receivedAt: number };
 type CheckoutProvider = "cashfree" | "razorpay";
@@ -27,7 +30,7 @@ declare global {
 
 export function AssessmentCheckoutPage({ id }: { id: string }) {
   const { state } = useSession();
-  return <div className="assessment-container assessment-page"><AssessmentBack /><p className="assessment-kicker">Your chosen offer</p><h1>One purchase. Your next step.</h1><p className="assessment-lead">Review your subjects and the total below. Payment unlocks assessment access; the certificate is included when you meet its requirements.</p><AssessmentJourney current="access" /><div className="mt-8"><SessionGate roles={["student"]} returnTo={`/assessments/checkout/${id}`}><PrivateOrder key={state.status === "authenticated" ? `${state.me.account.id}:${state.me.account.revision}` : "signed-out"} id={id} /></SessionGate></div></div>;
+  return <div className="assessment-container assessment-page"><AssessmentBack href="/assessments/purchases">My purchases</AssessmentBack><p className="assessment-kicker">Your chosen offer</p><h1>One purchase. Your next step.</h1><p className="assessment-lead">Review your subjects and the total below. Payment unlocks assessment access; the certificate is included when you meet its requirements.</p><AssessmentJourney current="access" /><div className="mt-8"><SessionGate roles={["student"]} returnTo={`/assessments/checkout/${id}`}><PrivateOrder key={state.status === "authenticated" ? `${state.me.account.id}:${state.me.account.revision}` : "signed-out"} id={id} /></SessionGate></div></div>;
 }
 
 function PrivateOrder({ id }: { id: string }) {
@@ -37,7 +40,7 @@ function PrivateOrder({ id }: { id: string }) {
     const receivedAt = performance.now();
     return { ...await controller.request(() => controller.client.assessments.order(id)), receivedAt };
   }, enabled: !!identity });
-  return query.isPending ? <AssessmentLoading>Checking your order...</AssessmentLoading> : query.isError ? <AssessmentError error={query.error} retry={() => void query.refetch()} /> : <OrderPanel initial={query.data} />;
+  return query.isPending ? <AssessmentLoading>Checking your order...</AssessmentLoading> : query.isError ? <AssessmentError error={query.error} retry={() => void query.refetch()} /> : <OrderPanel key={query.data.order.id} initial={query.data} />;
 }
 
 function OrderPanel({ initial }: { initial: TimedOrder }) {
@@ -90,6 +93,12 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
     clearRecovery(openedKey);
     await recovery.refetch();
     if (current()) setMessage("The server returned the current order status. A pending order does not confirm payment.");
+  }
+  async function refreshOrder() {
+    const receivedAt = performance.now();
+    const result = await controller.request(() => controller.client.assessments.order(order.id));
+    if (!current()) return;
+    accept({ ...result, receivedAt });
   }
   async function check() {
     if (flight.current) return;
@@ -190,6 +199,7 @@ function OrderPanel({ initial }: { initial: TimedOrder }) {
       {order.status === "pending" && capability.isError && <div className="mt-5"><AssessmentError error={capability.error} retry={() => void capability.refetch()} /></div>}
       {order.status === "pending" && !capability.isFetching && !capability.isError && !checkoutEnabled && <p className="text-sm text-muted-foreground mt-5">Payment service is currently unavailable. Your existing order can still be checked.</p>}
     </section>{message && <p className="assessment-notice" role="status">{message}</p>}{error !== undefined && <AssessmentError error={error} />}</div>
+    <div className="assessment-purchase-services"><OrderResources order={order} /><OrderInvoices order={order} /><OrderRefund order={order} refreshOrder={refreshOrder} /></div>
     {loadScript && <Script src={loadScript === "cashfree" ? "https://sdk.cashfree.com/js/v3/cashfree.js" : "https://checkout.razorpay.com/v1/checkout.js"} strategy="afterInteractive" onReady={() => void openPrepared()} onError={() => { intent.current = false; if (!current()) return; setBusy(false); setScriptFailed(true); setMessage("The payment window could not load. Refresh and check this existing order before opening payment again."); }} />}
   </div>;
 }

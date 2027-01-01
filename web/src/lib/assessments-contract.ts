@@ -2,6 +2,7 @@ import { z } from "zod";
 import { canonicalIdSchema as id } from "./identifiers";
 import { MAX_PAISE } from "./catalogue-money";
 import { assessmentCertificateReferenceId } from "./assessment-certificate-reference";
+import { assessmentCommercialSchema } from "./assessments-commercial-contract";
 
 const text = z.string().trim().min(1);
 const time = z.iso.datetime({ offset: true });
@@ -24,9 +25,21 @@ export const assessmentChoiceSchema = z.object({
   id, version: count.positive(), title: text, kind: z.enum(["single", "bundle"]), currency: z.literal("INR"),
   total_paise: money.positive(), items: z.array(z.object({ offer_id: id, title: text, amount_paise: money })).min(1),
   terms: text, nonproduction: z.boolean(),
-}).refine(value => value.items.reduce((sum, item) => sum + BigInt(item.amount_paise), BigInt(0)) === BigInt(value.total_paise)
+  commercial: assessmentCommercialSchema.optional(),
+}).refine(value => value.items.reduce((sum, item) => sum + BigInt(item.amount_paise), BigInt(0))
+  + (value.commercial?.resources ?? []).reduce((sum, resource) => sum + BigInt(resource.amount_paise), BigInt(0)) === BigInt(value.total_paise)
   && new Set(value.items.map(item => item.offer_id)).size === value.items.length
-  && (value.kind !== "single" || value.items.length === 1), "Invalid itemized total");
+  && (value.kind !== "single" || value.items.length === 1), "Invalid itemized total")
+  .refine(value => {
+    const commercial = value.commercial;
+    if (!commercial) return true;
+    if (value.kind !== "single" || value.items.length !== 1 || value.items[0].amount_paise !== 29900) return false;
+    if (commercial.tier === "certificate") return value.total_paise === 29900 && commercial.resources.length === 0;
+    return value.total_paise === 39900 && commercial.resources.length === 3
+      && new Set(commercial.resources.map(resource => resource.id)).size === 3
+      && new Set(commercial.resources.map(resource => resource.kind)).size === 3
+      && commercial.resources.every(resource => resource.nonproduction === value.nonproduction);
+  }, "Invalid commercial inclusions");
 export const assessmentAnswerSchema = z.object({ question_id: text.max(80), option_id: text.max(80) });
 export const assessmentStartSchema = z.object({ offer_id: id, name: text.max(160).refine(value => new TextEncoder().encode(value).length <= 160), profile: z.string().trim().max(500).refine(value => new TextEncoder().encode(value).length <= 500).optional() });
 export const assessmentAttemptSchema = z.object({

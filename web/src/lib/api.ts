@@ -494,6 +494,68 @@ export function createApiClient(origin = configuredApiOrigin()) {
         if (!size) throw new ApiError("invalid_response");
         return new Blob(chunks, { type: "text/html" });
       },
+      invoiceDocument: async path => {
+        let response: Response;
+        try {
+          response = await fetch(endpoint(path), { credentials: "include", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000), headers: { Accept: "application/pdf" } });
+        } catch { throw new ApiError("unreachable"); }
+        if (!response.ok) {
+          let body: unknown;
+          try { body = await response.json(); } catch { throw new ApiError("download_unavailable", response.status); }
+          const failure = errorSchema.safeParse(body);
+          if (failure.success) throw new ApiError(failure.data.error.code, response.status, failure.data.request_id);
+          throw new ApiError("download_unavailable", response.status);
+        }
+        if (response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/pdf") throw new ApiError("invalid_response");
+        const reader = response.body?.getReader();
+        if (!reader) throw new ApiError("invalid_response");
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            size += chunk.value.byteLength;
+            if (size > 10 * 1024 * 1024) throw new ApiError("invalid_response");
+            chunks.push(new Uint8Array(chunk.value));
+          }
+        } finally { await reader.cancel(); reader.releaseLock(); }
+        const file = new Blob(chunks, { type: "application/pdf" });
+        if (await file.slice(0, 5).text() !== "%PDF-") throw new ApiError("invalid_response");
+        return file;
+      },
+      resource: async (path, resource) => {
+        let response: Response;
+        try {
+          response = await fetch(endpoint(path), { credentials: "include", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(30000), headers: { Accept: resource.media_type } });
+        } catch { throw new ApiError("unreachable"); }
+        if (!response.ok) {
+          let body: unknown;
+          try { body = await response.json(); } catch { throw new ApiError("download_unavailable", response.status); }
+          const failure = errorSchema.safeParse(body);
+          if (failure.success) throw new ApiError(failure.data.error.code, response.status, failure.data.request_id);
+          throw new ApiError("download_unavailable", response.status);
+        }
+        const mime = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+        if (mime !== resource.media_type && mime !== "application/octet-stream") throw new ApiError("invalid_response");
+        const reader = response.body?.getReader();
+        if (!reader) throw new ApiError("invalid_response");
+        const bytes = new Uint8Array(resource.bytes);
+        let offset = 0;
+        try {
+          for (;;) {
+            const chunk = await reader.read();
+            if (chunk.done) break;
+            if (offset + chunk.value.byteLength > bytes.byteLength) throw new ApiError("invalid_response");
+            bytes.set(chunk.value, offset);
+            offset += chunk.value.byteLength;
+          }
+        } finally { await reader.cancel(); reader.releaseLock(); }
+        if (offset !== resource.bytes) throw new ApiError("invalid_response");
+        const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), byte => byte.toString(16).padStart(2, "0")).join("");
+        if (digest !== resource.sha256) throw new ApiError("invalid_response");
+        return new Blob([bytes], { type: resource.media_type });
+      },
     }),
     discussions: createDiscussionClient({ request, mutation }),
     announcements: createAnnouncementClient({ request, mutation }),

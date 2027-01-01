@@ -25,6 +25,9 @@ function setup(children: React.ReactNode, handle: (url: URL, init: RequestInit) 
     if (url.pathname === "/v1/capabilities") return jsonReply({ authentication: false, staff: false, staff_catalogue: false, instructor_catalogue: false, checkout: false, callbacks: false });
     const response = handle(url, init);
     if (response !== undefined) return response;
+    if (url.pathname.endsWith("/resources")) return jsonReply({ resources: [] });
+    if (url.pathname.endsWith("/invoices")) return jsonReply({ invoices: [] });
+    if (url.pathname === `/v1/assessment-orders/${assessmentIds.order}/refund`) return jsonReply({ refund: { order_id: assessmentIds.order, state: "none", eligible: false, reason: "not_paid" } });
     if (url.pathname.startsWith("/v1/me/assessment-offers/")) return jsonReply({ code: "assessment_access_denied", message: "No active paid version" }, 403);
     return jsonReply({ code: "not_found", message: "Unit route unavailable" }, 404);
   });

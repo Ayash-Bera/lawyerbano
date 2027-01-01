@@ -26,6 +26,9 @@ function mount(order = cashfreeOrder(), handle?: (url: URL, init: RequestInit) =
     if (url.pathname === "/v1/capabilities") return jsonReply({ authentication: true, callbacks: false, ...capabilities });
     const handled = handle?.(url, init);
     if (handled !== undefined) return handled;
+    if (url.pathname.endsWith("/resources")) return jsonReply({ resources: [] });
+    if (url.pathname.endsWith("/invoices")) return jsonReply({ invoices: [] });
+    if (url.pathname === `/v1/assessment-orders/${order.id}/refund`) return jsonReply({ refund: { order_id: order.id, state: "none", eligible: false, reason: "not_paid" } });
     if (url.pathname === `/v1/assessment-orders/${order.id}`) return jsonReply({ order });
     if (url.pathname.endsWith("/reconcile")) return jsonReply({ order });
     return jsonReply({ code: "not_found", message: "Unit route unavailable" }, 404);

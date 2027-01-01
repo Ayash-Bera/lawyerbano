@@ -18,7 +18,7 @@ export function AssessmentShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const { theme, setTheme } = useAssessmentTheme();
   const menu = useRef<HTMLButtonElement>(null);
-  const links = [["Assessments", "/"], ["My certificates", "/assessments/certificates"], ["Verify a certificate", "/assessments/verify"]];
+  const links = [["Assessments", "/"], ["My purchases", "/assessments/purchases"], ["My certificates", "/assessments/certificates"], ["Verify a certificate", "/assessments/verify"]];
   return <div className="assessment-site" data-theme={theme}>
     <header className="assessment-header" onKeyDown={event => { if (event.key === "Escape" && open) { setOpen(false); menu.current?.focus(); } }}>
       <div className="assessment-container assessment-header-row">

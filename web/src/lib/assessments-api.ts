@@ -2,19 +2,21 @@ import { z } from "zod";
 import { canonicalIdSchema as id } from "./identifiers";
 import type { ProductTransport } from "./discussions-api";
 import { paymentProofSchema, type PaymentProof } from "./checkout-contract";
+import { createAssessmentCommercialClient, type AssessmentDocumentTransport } from "./assessments-commercial-api";
 import {
   assessmentOfferSchema, assessmentChoiceSchema, assessmentAttemptSchema, assessmentOrderSchema,
   assessmentEntitlementSchema, assessmentCertificateSchema, assessmentPrivateCertificateSchema, assessmentStartSchema, assessmentOrderInputSchema, assessmentOrderRecoveryInputSchema,
   assessmentAnswerSchema, type AssessmentAnswer, type AssessmentStart, type AssessmentOrderInput, type AssessmentOrderRecoveryInput,
 } from "./assessments-contract";
 
-export function createAssessmentsClient(io: ProductTransport & { document: (path: string) => Promise<Blob> }) {
+export function createAssessmentsClient(io: ProductTransport & AssessmentDocumentTransport) {
   const offer = (value: string) => `/v1/assessment-offers/${id.parse(value)}`;
   const attempt = (value: string) => `/v1/assessment-attempts/${id.parse(value)}`;
   const order = (value: string) => `/v1/assessment-orders/${id.parse(value)}`;
   const attemptResponse = (value: string) => z.object({ attempt: assessmentAttemptSchema.refine(item => item.id === value) });
   const orderResponse = (value: string) => z.object({ order: assessmentOrderSchema.refine(item => item.id === value) });
   return {
+    ...createAssessmentCommercialClient(io),
     offers: () => io.request("/v1/assessment-offers", z.object({ offers: z.array(assessmentOfferSchema) })),
     offer: (value: string) => io.request(offer(value), z.object({ offer: assessmentOfferSchema.refine(item => item.id === value) })),
     purchasedOffer: (value: string) => io.request(`/v1/me/assessment-offers/${id.parse(value)}`, z.object({ offer: assessmentOfferSchema.refine(item => item.id === value) })),

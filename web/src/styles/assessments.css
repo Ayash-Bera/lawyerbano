@@ -182,6 +182,20 @@
 .assessment-choice-summary ul { margin-top: 24px; }
 .assessment-choice-summary li { display: flex; justify-content: space-between; gap: 24px; font-size: 14px; padding-block: 14px; border-bottom: 1px solid var(--border); }
 .assessment-choice-summary li strong { white-space: nowrap; }
+.assessment-purchase-services { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: start; }
+.assessment-purchase-services > :first-child { grid-column: 1 / -1; }
+.assessment-resource-list { display: grid; gap: 20px; }
+.assessment-resource-row { display: grid; gap: 18px; padding-block: 22px; border-top: 1px solid var(--border); min-width: 0; }
+.assessment-resource-heading { display: flex; align-items: start; gap: 14px; }
+.assessment-resource-heading > svg { flex-shrink: 0; margin-top: 3px; }
+.assessment-resource-heading > div { min-width: 0; overflow-wrap: anywhere; }
+.assessment-resource-row h3 { font-size: 22px; }
+.assessment-resource-row > button, .assessment-purchase-services section > button { justify-self: start; max-width: 100%; white-space: normal; height: auto; min-height: 42px; }
+.assessment-document-status { display: grid; gap: 12px; font-size: 14px; }
+.assessment-document-status > div { display: flex; justify-content: space-between; gap: 20px; }
+.assessment-document-status dt { color: var(--muted-foreground); }
+.assessment-document-status dd { text-align: right; }
+@media (max-width: 767px) { .assessment-purchase-services { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
 .assessment-total { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-block: 22px; font-size: 14px; }
 .assessment-total strong { font-size: 28px; }
 .assessment-attempt-top { display: flex; justify-content: space-between; gap: 24px; align-items: center; }
