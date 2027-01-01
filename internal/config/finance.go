@@ -16,7 +16,7 @@ type Finance struct {
 	Renderer                 documentrender.Config
 }
 
-func parseFinance(get func(string) string, payments Payments) (Finance, error) {
+func parseFinance(get func(string) string, payments Payments, assessment ...Cashfree) (Finance, error) {
 	c := Finance{Storage: finance.ArtifactConfig{AccountID: get("FINANCE_R2_ACCOUNT_ID"), AccessKeyID: get("FINANCE_R2_ACCESS_KEY_ID"), SecretAccessKey: get("FINANCE_R2_SECRET_ACCESS_KEY"), Bucket: get("FINANCE_R2_BUCKET")}, Renderer: documentrender.Config{RuntimePath: get("FINANCE_RENDER_RUNTIME"), SocketPath: get("FINANCE_RENDER_SOCKET"), ImageID: get("FINANCE_RENDER_IMAGE"), ManifestSHA256: get("FINANCE_RENDER_MANIFEST_SHA256"), SessionID: get("FINANCE_RENDER_SESSION_ID")}}
 	invalid := errors.New("finance requires explicit release settings and complete approved storage and runtime pins")
 	for key, target := range map[string]*bool{"FINANCE_REFUNDS_RELEASE_APPROVED": &c.Refunds, "FINANCE_REPORTS_RELEASE_APPROVED": &c.Reports, "FINANCE_ASSETS_RELEASE_APPROVED": &c.Assets} {
@@ -26,7 +26,9 @@ func parseFinance(get func(string) string, payments Payments) (Finance, error) {
 		}
 		*target = value == "true"
 	}
-	if (c.Refunds || c.Reports || c.Assets) && (!payments.Configured || !payments.Enabled) {
+	paymentEnabled := payments.Configured && payments.Enabled
+	assessmentEnabled := len(assessment) == 1 && assessment[0].Configured && assessment[0].Enabled
+	if (c.Reports && !paymentEnabled) || ((c.Refunds || c.Assets) && !paymentEnabled && !assessmentEnabled) {
 		return Finance{}, invalid
 	}
 	values := []string{c.Storage.AccountID, c.Storage.AccessKeyID, c.Storage.SecretAccessKey, c.Storage.Bucket, c.Renderer.RuntimePath, c.Renderer.SocketPath, c.Renderer.ImageID, c.Renderer.ManifestSHA256, c.Renderer.SessionID}

@@ -123,6 +123,16 @@ func (s *Service) RedeemDownload(ctx context.Context, token string) (Download, e
 	if err != nil {
 		return Download{}, err
 	}
+	return s.OpenAuthorizedDownload(ctx, func(ctx context.Context) (DownloadSource, error) {
+		return s.repository.(DownloadRepository).RedeemDownload(ctx, hash)
+	}, s.repository.(DownloadRepository).RevalidateDownload)
+}
+
+// The caller supplies current authority; storage, concurrency and transfer limits stay shared.
+func (s *Service) OpenAuthorizedDownload(ctx context.Context, redeem func(context.Context) (DownloadSource, error), revalidate func(context.Context, DownloadSource) error) (Download, error) {
+	if !s.DownloadAvailable() || redeem == nil || revalidate == nil {
+		return Download{}, ErrUnavailable
+	}
 	select {
 	case s.slots <- struct{}{}:
 	default:
@@ -130,7 +140,7 @@ func (s *Service) RedeemDownload(ctx context.Context, token string) (Download, e
 	}
 	release := func() { <-s.slots }
 	ctx, cancel := context.WithTimeout(ctx, s.options.TransferTimeout)
-	source, err := s.repository.(DownloadRepository).RedeemDownload(ctx, hash)
+	source, err := redeem(ctx)
 	if err != nil {
 		cancel()
 		release()
@@ -141,8 +151,8 @@ func (s *Service) RedeemDownload(ctx context.Context, token string) (Download, e
 		release()
 		return Download{}, ErrIntegrity
 	}
-	if source.Receipt.Binding.Purpose == Submission {
-		if !validID(source.SubmissionID) || source.SubmissionRevision == 0 || source.AuthorityUntil.IsZero() || !time.Now().Before(source.AuthorityUntil) {
+	if source.Receipt.Binding.Purpose == Submission || !source.AuthorityUntil.IsZero() {
+		if (source.Receipt.Binding.Purpose == Submission && (!validID(source.SubmissionID) || source.SubmissionRevision == 0)) || source.AuthorityUntil.IsZero() || !time.Now().Before(source.AuthorityUntil) {
 			cancel()
 			release()
 			return Download{}, ErrIntegrity
@@ -170,7 +180,7 @@ func (s *Service) RedeemDownload(ctx context.Context, token string) (Download, e
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := s.repository.(DownloadRepository).RevalidateDownload(ctx, source); err != nil {
+			if err := revalidate(ctx, source); err != nil {
 				return err
 			}
 			return ctx.Err()

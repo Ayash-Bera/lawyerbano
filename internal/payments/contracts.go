@@ -147,6 +147,7 @@ type ProviderPayment struct {
 	AmountRefundedPaise                                int64
 	CreatedAt                                          time.Time
 	Binding                                            *GatewayBinding `json:",omitempty"`
+	CapturedAt                                         *time.Time      `json:",omitempty"`
 }
 
 type ProviderRefund struct {

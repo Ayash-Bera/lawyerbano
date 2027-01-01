@@ -15,12 +15,15 @@ import (
 type AssessmentStore struct {
 	payments   *PaymentStore
 	production bool
+	resources  *AttachmentStore
 }
 type assessmentOperationContext struct{}
 
 func NewAssessmentStore(p *PaymentStore, production bool) *AssessmentStore {
-	return &AssessmentStore{p, production}
+	return &AssessmentStore{payments: p, production: production}
 }
+
+func (s *AssessmentStore) SetResourceStore(resources *AttachmentStore) { s.resources = resources }
 
 func (s *AssessmentStore) read(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	if s == nil || s.payments == nil {
@@ -161,6 +164,9 @@ func (s *AssessmentStore) choiceAt(ctx context.Context, tx pgx.Tx, id string, pu
 		if o.Title != i.Title || o.Nonproduction != c.Nonproduction {
 			return c, checkout.ErrRecovery
 		}
+	}
+	if err := s.choiceResourcesAt(ctx, tx, c, published, false); err != nil {
+		return c, err
 	}
 	return c, nil
 }
@@ -317,6 +323,9 @@ func (s *AssessmentStore) Draft(ctx context.Context, session identity.Session, k
 			_, e = tx.Exec(ctx, "INSERT INTO app.assessment_offers(id,subject_id,version,bank_id,body,operation_id) VALUES($1,$2,$3,$4,$5,$6)", o.ID, o.SubjectID, o.Version, o.BankID, assessmentText(o), key)
 		case d.Choice != nil:
 			c := d.Choice
+			if e = s.choiceResourcesAt(ctx, tx, *c, true, true); e != nil {
+				return nil, e
+			}
 			for _, i := range c.Items {
 				o, e := s.offerAt(ctx, tx, i.OfferID, false)
 				if e != nil {

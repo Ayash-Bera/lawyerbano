@@ -37,6 +37,7 @@ type assessmentStoredOrder struct {
 	State      assessmentOrderState
 	View       assessments.Order
 	CapturedBy time.Time
+	CapturedAt time.Time
 	Ambiguous  bool
 	WasPaid    bool
 }
@@ -103,6 +104,13 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 				v.Ambiguous = true
 			}
 			timing := observed.CaptureTiming
+			if observed.Payment.ID == st.PaymentID && observed.Payment.CapturedAt != nil {
+				at := *observed.Payment.CapturedAt
+				if at.IsZero() || at.Before(observed.Payment.CreatedAt) || (!v.CapturedAt.IsZero() && !v.CapturedAt.Equal(at)) {
+					return v, checkout.ErrRecovery
+				}
+				v.CapturedAt = at
+			}
 			if observed.Payment.ID == st.PaymentID && timing.Kind == payments.ServerObserved && timing.Reference != "" && !timing.CapturedBy.IsZero() && (v.CapturedBy.IsZero() || timing.CapturedBy.Before(v.CapturedBy)) {
 				v.CapturedBy = timing.CapturedBy
 			}
@@ -172,6 +180,20 @@ func (s *AssessmentStore) orderAt(ctx context.Context, tx pgx.Tx, id string) (as
 				v.View.Checkout.Environment = c.Gateway.Environment
 				v.View.Checkout.PaymentSessionID = st.PaymentSessionID
 			}
+		}
+	}
+	refund, e := s.refundAt(ctx, tx, id)
+	if e != nil {
+		return v, e
+	}
+	if refund != nil && v.View.Status == "paid" {
+		switch refund.State {
+		case "approved", "pending", "failed":
+			v.View.Status = "held"
+			v.View.PaymentState = "held"
+		case "processed":
+			v.View.Status = "revoked"
+			v.View.PaymentState = "refunded"
 		}
 	}
 	return v, nil

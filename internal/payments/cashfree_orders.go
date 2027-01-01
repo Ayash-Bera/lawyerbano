@@ -195,6 +195,13 @@ func (p *Cashfree) decodePayment(obj map[string]any, orderID string, webhook boo
 		}
 		v.Status = "captured"
 		v.Captured = true
+		if !webhook && obj["payment_completion_time"] != nil && obj["payment_completion_time"] != "" {
+			completed, e := cashfreeTime(obj, "payment_completion_time")
+			if e != nil || completed.Before(v.CreatedAt) {
+				return ProviderPayment{}, ErrInvalidProviderResponse
+			}
+			v.CapturedAt = &completed
+		}
 	case "FAILED", "VOID", "CANCELLED":
 		v.Status = "failed"
 	case "USER_DROPPED":

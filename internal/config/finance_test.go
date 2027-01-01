@@ -48,3 +48,21 @@ func TestFinanceReleaseDependencies(t *testing.T) {
 		v[key] = old
 	}
 }
+
+func TestFinanceCashfreeRefundRelease(t *testing.T) {
+	values := map[string]string{"FINANCE_REFUNDS_RELEASE_APPROVED": "true"}
+	get := func(k string) string { return values[k] }
+	for _, c := range []Cashfree{{}, {Configured: true}, {Enabled: true}} {
+		if _, err := parseFinance(get, Payments{}, c); err == nil {
+			t.Fatal("incomplete Cashfree release")
+		}
+	}
+	c, err := parseFinance(get, Payments{}, Cashfree{Configured: true, Enabled: true})
+	if err != nil || !c.Refunds || c.Reports || c.Assets {
+		t.Fatal(c, err)
+	}
+	values["FINANCE_REPORTS_RELEASE_APPROVED"] = "true"
+	if _, err = parseFinance(get, Payments{}, Cashfree{Configured: true, Enabled: true}); err == nil {
+		t.Fatal("Razorpay report enabled by Cashfree")
+	}
+}

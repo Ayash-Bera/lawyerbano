@@ -388,7 +388,7 @@ execution and external content approval remain activation inputs.
 
 ## Financial operations and private artifacts
 
-`FINANCE_REFUNDS_RELEASE_APPROVED`, `FINANCE_REPORTS_RELEASE_APPROVED` and `FINANCE_ASSETS_RELEASE_APPROVED` default to false. Any release requires configured and explicitly released payments. These switches do not clear the database recovery barrier, approve a merchant, define tax treatment or approve document content. Configured finance repositories retain authorized history reads with actions closed.
+`FINANCE_REFUNDS_RELEASE_APPROVED`, `FINANCE_REPORTS_RELEASE_APPROVED` and `FINANCE_ASSETS_RELEASE_APPROVED` default to false. Refunds and assets require a configured, explicitly released Razorpay or Cashfree provider. Existing finance reports require released Razorpay. These switches do not clear the database recovery barrier, approve a merchant, define tax treatment or approve document content. Configured finance repositories retain authorized history reads with actions closed.
 
 Private artifacts require the complete `FINANCE_R2_ACCOUNT_ID`, `FINANCE_R2_ACCESS_KEY_ID`, `FINANCE_R2_SECRET_ACCESS_KEY` and `FINANCE_R2_BUCKET` group. Use an explicitly private bucket with its own approved retention and access policy. Document execution also requires absolute `FINANCE_RENDER_RUNTIME` and `FINANCE_RENDER_SOCKET` paths, a preloaded immutable `FINANCE_RENDER_IMAGE` SHA256 ID, exact `FINANCE_RENDER_MANIFEST_SHA256` and an explicit `FINANCE_RENDER_SESSION_ID` label. All storage and runtime values must be supplied together; no path, image, merchant or tax default is inferred.
 

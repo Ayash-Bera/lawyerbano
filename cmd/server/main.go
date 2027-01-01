@@ -102,6 +102,7 @@ func run() error {
 		}
 		accounts = &api.IdentityOptions{Service: service, Accounts: repository, Catalogue: repository, Cookies: identity.CookieConfig{Secure: cfg.Environment == "production"}, FrontendOrigin: cfg.Identity.FrontendOrigin}
 		accounts.SetReady(repository.CheckHistory(ctx) == nil)
+		var assessmentStore *db.AssessmentStore
 		if cfg.Payments.Configured || cfg.Cashfree.Configured {
 			financialJournal, err := recovery.NewFinancialR2Journal(cfg.Identity.Journal)
 			if err != nil {
@@ -137,9 +138,12 @@ func run() error {
 			}
 			financial = db.NewPaymentStore(pool, repository, financialJournal, options)
 			purchaseService := checkout.NewService(financial, paymentProvider)
-			assessmentStore := db.NewAssessmentStore(financial, cfg.Environment == "production")
+			assessmentStore = db.NewAssessmentStore(financial, cfg.Environment == "production")
 			assessmentAPI.Catalogue = db.NewAssessmentCatalogue(pool, assessmentStore)
 			assessmentAPI.Repository = assessmentStore
+			assessmentAPI.Resources = assessmentStore
+			assessmentAPI.Refunds = assessmentStore
+			assessmentAPI.RefundsEnabled = cfg.Finance.Refunds
 			assessmentAPI.Service = assessments.NewGatewayService(assessmentStore, gateways)
 			assessmentAPI.PaymentsEnabled = cfg.Payments.Enabled || cfg.Cashfree.Enabled
 			assessmentAPI.NewPurchasesDisabled = !cfg.Cashfree.Enabled
@@ -174,11 +178,14 @@ func run() error {
 			teachingAPI = &api.TeachingOptions{Repository: db.NewTeachingStore(pool, repository, financial, liveJournal)}
 			coursework := db.NewCourseworkStore(pool, repository, financial)
 			courseworkAPI = &api.CourseworkOptions{Enabled: true, Repository: coursework}
-			attachments, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework, cfg.Attachments.Options.ScanPolicy), cfg.Attachments)
+			resourceStore := db.NewAttachmentStore(pool, coursework, cfg.Attachments.Options.ScanPolicy)
+			assessmentStore.SetResourceStore(resourceStore)
+			attachments, err := attachmentruntime.New(resourceStore, cfg.Attachments)
 			if err != nil {
 				return err
 			}
 			attachmentAPI = &api.AttachmentOptions{Enabled: cfg.Attachments.Enabled, DownloadsEnabled: cfg.Attachments.Options.DownloadsEnabled, Service: attachments}
+			assessmentAPI.ResourceFiles = attachments
 		}
 		if cfg.Live.Configured {
 			runtime, err := newServerLiveRuntime(cfg.Live, pool, repository, financial, liveJournal)

@@ -115,7 +115,7 @@ func Parse(get func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	c.Finance, err = parseFinance(get, c.Payments)
+	c.Finance, err = parseFinance(get, c.Payments, c.Cashfree)
 	if err != nil {
 		return Config{}, err
 	}

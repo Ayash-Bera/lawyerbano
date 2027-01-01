@@ -11,6 +11,7 @@ import (
 	"net/http"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
+	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
 	"github.com/Ayash-Bera/lawyerbano/internal/checkout"
 	"github.com/go-chi/chi/v5"
 )
@@ -19,6 +20,10 @@ type AssessmentOptions struct {
 	Catalogue               assessments.Catalogue
 	Repository              assessments.Repository
 	Service                 *assessments.Service
+	Resources               assessments.ResourceRepository
+	ResourceFiles           *attachments.Service
+	Refunds                 assessments.RefundRepository
+	RefundsEnabled          bool
 	Secure, PaymentsEnabled bool
 	NewPurchasesDisabled    bool
 	CheckoutAvailable       func(string) bool
@@ -158,6 +163,8 @@ func MountAssessments(router chi.Router, account *IdentityOptions, o *Assessment
 		})
 		r.Group(func(r chi.Router) {
 			r.Use(productAuth(account, o.Repository))
+			o.mountResources(r, origin, productMutation(account))
+			o.mountAssessmentRefunds(r, origin, productMutation(account))
 			r.Get("/v1/me/assessment-offers/{id}", func(w http.ResponseWriter, r *http.Request) {
 				v, e := o.Repository.PurchasedOffer(r.Context(), productSession(r), chi.URLParam(r, "id"))
 				assessmentResult(w, r, "offer", v, e)
