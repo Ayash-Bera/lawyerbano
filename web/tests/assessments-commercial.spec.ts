@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { z } from "zod";
 import { assessmentChoiceSchema, assessmentOfferSchema } from "../src/lib/assessments-contract";
 import { assessmentInvoiceSchema, assessmentRefundSchema } from "../src/lib/assessments-commercial-contract";
@@ -103,10 +103,19 @@ async function notifications(context: Context, documentId: string) {
   return records;
 }
 
-async function followInvoiceNotice(context: Context, documentId: string) {
+async function followInvoiceNotice(context: Context, documentId: string, info: TestInfo) {
   const records = await notifications(context, documentId);
   await context.page.goto(records[records.length - 1].action_url);
   await expect(context.page.getByRole("heading", { name: context.me.account.name, exact: true })).toBeVisible();
+  for (const width of [360, 1280]) {
+    await context.page.setViewportSize({ width, height: 900 });
+    await context.page.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.all([...document.images].filter(image => image.currentSrc).map(image => image.decode()));
+    });
+    expect(await context.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await context.page.screenshot({ path: info.outputPath(`test-invoice-account-${width}.png`), fullPage: true });
+  }
   await context.page.getByRole("navigation", { name: "Your workspaces", exact: true }).getByRole("link", { name: "Your assessment purchases", exact: true }).click();
   await expect(context.page.getByRole("heading", { level: 1 })).toHaveText("Your purchases.");
   const purchase = context.page.getByRole("article").filter({ hasText: context.scenario.order_id });
@@ -187,7 +196,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
     await downloadCommercialInvoice(context, invoices[0], info.outputPath("test-resources-invoice.pdf"));
     await captureCommercialPurchase(context, info, "test-resources-399");
     await page.setViewportSize({ width: 1280, height: 900 });
-    await followInvoiceNotice(context, invoices[0].id);
+    await followInvoiceNotice(context, invoices[0].id, info);
   });
 
   test("uncertain refund retries one request, holds access and retains invoice after confirmed refund", async ({ page, baseURL }, info) => {
