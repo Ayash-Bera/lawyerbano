@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type APIResponse, type Page, type TestInfo } from "@playwright/test";
 import { z } from "zod";
 import { assessmentChoiceSchema, assessmentOfferSchema } from "../src/lib/assessments-contract";
 import { assessmentInvoiceSchema, assessmentRefundSchema } from "../src/lib/assessments-commercial-contract";
@@ -80,23 +80,37 @@ async function processDocuments(context: Context, delivery: "sent" | "failed") {
   const response = await context.page.request.post(url, {
     headers: { Origin: context.origin }, data: { delivery },
   });
-  expect(response.status()).toBe(202);
-  z.object({ state: z.literal("pending"), invoices: z.array(assessmentInvoiceSchema).length(0) }).parse(await response.json());
+  z.object({ state: z.literal("pending"), invoices: z.array(assessmentInvoiceSchema).length(0) }).parse(await documentControlResponse(response, 202));
   const deadline = Date.now() + documentControlBudget;
   while (Date.now() < deadline) {
     const current = await context.page.request.get(url, {
       headers: { Origin: context.origin }, timeout: Math.max(1, Math.min(5_000, deadline - Date.now())),
     });
-    expect(current.status()).toBe(200);
     const result = z.object({
       state: z.enum(["pending", "complete", "failed"]), invoices: z.array(assessmentInvoiceSchema),
-    }).parse(await current.json());
+    }).parse(await documentControlResponse(current, 200));
+    if (result.state === "failed") await test.info().attach("document-control-failure", {
+      body: JSON.stringify({ status: current.status(), state: result.state, invoice_count: result.invoices.length }), contentType: "application/json",
+    });
     expect(result.state, "The local document processor reported failure.").not.toBe("failed");
     if (result.state === "complete") return result.invoices;
     expect(result.invoices).toEqual([]);
     await delay(Math.min(500, Math.max(0, deadline - Date.now())));
   }
   throw new Error("The local document processor exceeded its 190-second polling budget.");
+}
+
+async function documentControlResponse(response: APIResponse, status: number) {
+  if (response.status() !== status) {
+    const body = (await response.text()).trim();
+    const safeMessages = ["Delivery mode required", "Document control stopped", "Document control busy", "Invalid local control", "Loopback fixture host required"];
+    const detail = safeMessages.includes(body) ? body : "Unrecognized control response";
+    await test.info().attach("document-control-response", {
+      body: JSON.stringify({ status: response.status(), detail }), contentType: "application/json",
+    });
+    expect(response.status(), detail).toBe(status);
+  }
+  return response.json();
 }
 
 async function refreshDocuments(context: Context) {
