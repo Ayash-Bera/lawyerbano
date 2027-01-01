@@ -5,9 +5,22 @@ import { Dialog } from "@base-ui/react/dialog";
 import { platformUrl } from "@/lib/platform";
 import { LandingButton, LandingLogo } from "./primitives";
 
-const navigation = [["Courses", "#courses"], ["Pricing", "#pricing"], ["About", "#about"]] as const;
+const defaultNavigation = [["Courses", "#courses"], ["Pricing", "#pricing"], ["About", "#about"]] as const;
 
-export function LandingHeader({ fontClass = "" }: { fontClass?: string }) {
+export function LandingHeader({
+  fontClass = "", navigation = defaultNavigation, accountHref, accountLabel = "Sign in",
+  actionHref, actionLabel = "Explore courses", mobileLinks = [],
+}: {
+  fontClass?: string;
+  navigation?: ReadonlyArray<readonly [string, string]>;
+  accountHref?: string;
+  accountLabel?: string;
+  actionHref?: string;
+  actionLabel?: string;
+  mobileLinks?: ReadonlyArray<readonly [string, string]>;
+}) {
+  const accountUrl = accountHref ?? platformUrl("/login");
+  const actionUrl = actionHref ?? platformUrl("/courses");
   const [open, setOpen] = useState(false);
   const [pastHero, setPastHero] = useState(false);
   useEffect(() => {
@@ -28,8 +41,8 @@ export function LandingHeader({ fontClass = "" }: { fontClass?: string }) {
       <div className="landing-mark"><LandingLogo /><span className="landing-mark-rule" /></div>
       <nav className="landing-desktop-nav" aria-label="Main navigation">
         {navigation.map(([label, href]) => <a key={href} href={href}>{label}</a>)}
-        <a href={platformUrl("/login")}>Sign in</a>
-        <LandingButton href={platformUrl("/courses")}>Explore courses</LandingButton>
+        <a href={accountUrl}>{accountLabel}</a>
+        <LandingButton href={actionUrl}>{actionLabel}</LandingButton>
       </nav>
       <Dialog.Root open={open} onOpenChange={setOpen}>
         <Dialog.Trigger className="landing-menu-trigger" aria-label="Open menu">Menu</Dialog.Trigger>
@@ -40,8 +53,9 @@ export function LandingHeader({ fontClass = "" }: { fontClass?: string }) {
             <Dialog.Description className="landing-menu-description">Explore the practice of law.</Dialog.Description>
             <nav aria-label="Mobile navigation">
               {navigation.map(([label, href]) => <a key={href} href={href} onClick={() => setOpen(false)}>{label}</a>)}
-              <a href={platformUrl("/login")}>Sign in</a>
-              <LandingButton href={platformUrl("/courses")}>Explore courses</LandingButton>
+              <a href={accountUrl}>{accountLabel}</a>
+              {mobileLinks.map(([label, href]) => <a key={href} href={href} onClick={() => setOpen(false)}>{label}</a>)}
+              <LandingButton href={actionUrl}>{actionLabel}</LandingButton>
             </nav>
           </Dialog.Popup>
         </Dialog.Portal>

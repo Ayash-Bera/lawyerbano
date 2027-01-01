@@ -1,11 +1,19 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import "@testing-library/jest-dom/vitest";
 import { MainHomepage } from "./homepage";
 
-afterEach(cleanup);
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("reduced-motion"),
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+  }));
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} unobserve() {} });
+  vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} unobserve() {} });
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it("presents eight exact quiz titles without implying open enrolment", () => {
   render(<MainHomepage />);
@@ -27,13 +35,13 @@ it("presents eight exact quiz titles without implying open enrolment", () => {
 
 it("keeps the three legacy courses on their existing detail routes without importing prices", () => {
   render(<MainHomepage />);
-  const courses = screen.getByRole("region", { name: "Courses for your next step." });
+  const courses = screen.getByRole("region", { name: /The work behind\s*the argument\./ });
   const links = within(courses).getAllByRole("link").map(link => link.getAttribute("href"));
   expect(links).toEqual([
-    "https://lawyerbano.com/courses/",
     "https://lawyerbano.com/courses/beginners-guide-to-law/",
     "https://lawyerbano.com/courses/module-1-court-filing-basics/",
     "https://lawyerbano.com/courses/practical-law-for-junior-advocates-drafting-filing-court-procedures/",
+    "https://lawyerbano.com/courses/",
   ]);
   expect(courses.textContent).not.toContain("₹");
   expect(within(courses).getByText(/Review each course page/)).toBeInTheDocument();
@@ -62,20 +70,22 @@ it("preserves public assessment, legacy account and policy destinations", () => 
   expect(within(screen.getByRole("navigation", { name: "Policies and website information", hidden: true })).getAllByRole("link", { hidden: true })).toHaveLength(16);
   expect(container.textContent).toContain("Lawyerbano is a unit of Doctem Infra LLP.");
   expect(hrefs).not.toContain("https://bundles.lawyerbano.com/account");
+  expect(container.querySelector("#assessments #subjects")).not.toBeNull();
+  expect(container.querySelector("#pricing #learning-options")).not.toBeNull();
 });
 
 it("opens the mobile menu by keyboard and closes with Escape, restoring focus", async () => {
   const user = userEvent.setup();
   render(<MainHomepage />);
-  const button = screen.getByRole("button", { name: "Menu" });
+  const button = screen.getByRole("button", { name: "Open menu" });
   button.focus();
   await user.keyboard("{Enter}");
   expect(button).toHaveAttribute("aria-expanded", "true");
-  const mobile = screen.getByRole("navigation", { name: "Mobile navigation" });
+  const mobile = await screen.findByRole("navigation", { name: "Mobile navigation" });
   const firstLink = within(mobile).getByRole("link", { name: "Courses" });
   firstLink.focus();
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("navigation", { name: "Mobile navigation" })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("navigation", { name: "Mobile navigation" })).toBeNull());
   expect(button).toHaveFocus();
   expect(button).toHaveAttribute("aria-expanded", "false");
 });

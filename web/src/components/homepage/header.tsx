@@ -1,44 +1,16 @@
-"use client";
+import { LandingHeader } from "@/components/landing/header";
+import { BUNDLES_ORIGIN, MAIN_ORIGIN } from "./content";
 
-import Image from "next/image";
-import { useRef, useState } from "react";
-import { Menu, ShoppingCart, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { MAIN_ORIGIN } from "./content";
-
-const navigation = [
-  ["Assessments", "#assessments", ""],
-  ["Courses", "#courses", ""],
-  ["About", "#about", ""],
-  ["Contact", `${MAIN_ORIGIN}/contact/`, ""],
-  ["My learning", `${MAIN_ORIGIN}/dashboard/`, "lb-nav-account"],
-  ["Cart", `${MAIN_ORIGIN}/cart-2/`, "lb-cart"],
+const navigation = [["Assessments", "#assessments"], ["Courses", "#courses"], ["Pricing", "#pricing"], ["About", "#about"]] as const;
+const mobileLinks = [
+  ["Contact", `${MAIN_ORIGIN}/contact/`],
+  ["My account", `${MAIN_ORIGIN}/my-account/`],
+  ["Register", `${MAIN_ORIGIN}/student-registration/`],
+  ["Cart", `${MAIN_ORIGIN}/cart-2/`],
 ] as const;
 
-export function HomepageHeader() {
-  const [open, setOpen] = useState(false);
-  const toggle = useRef<HTMLButtonElement>(null);
-  return <header className="lb-header" onKeyDown={event => {
-    if (event.key === "Escape" && open) {
-      setOpen(false);
-      toggle.current?.focus();
-    }
-  }}>
-    <div className="lb-wrap lb-header-row">
-      <a href={`${MAIN_ORIGIN}/`} className="lb-logo" aria-label="LawyerBano home">
-        <Image src="/lawyerbano-logo.png" alt="LawyerBano" width={753} height={182} priority unoptimized />
-      </a>
-      <nav className="lb-desktop-nav" aria-label="Main navigation">
-        {navigation.map(([label, href, className]) => <a key={label} href={href} className={className}>
-          {label === "Cart" && <ShoppingCart aria-hidden="true" size={18} />}{label}
-        </a>)}
-      </nav>
-      <Button ref={toggle} variant="outline" className="lb-menu-toggle" aria-label={open ? "Close menu" : "Menu"} aria-expanded={open} aria-controls="homepage-mobile-navigation" onClick={() => setOpen(!open)}>
-        {open ? "Close" : "Menu"}{open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
-      </Button>
-      {open && <nav className="lb-mobile-nav" id="homepage-mobile-navigation" aria-label="Mobile navigation">
-        {[...navigation, ["My account", `${MAIN_ORIGIN}/my-account/`], ["Register", `${MAIN_ORIGIN}/student-registration/`]].map(([label, href]) => <a key={label} href={href} onClick={() => setOpen(false)}>{label}</a>)}
-      </nav>}
-    </div>
-  </header>;
+export function HomepageHeader({ fontClass = "" }: { fontClass?: string }) {
+  return <LandingHeader fontClass={fontClass} navigation={navigation}
+    accountHref={`${MAIN_ORIGIN}/dashboard/`} accountLabel="My learning"
+    actionHref={`${BUNDLES_ORIGIN}/`} actionLabel="Explore assessments" mobileLinks={mobileLinks} />;
 }
