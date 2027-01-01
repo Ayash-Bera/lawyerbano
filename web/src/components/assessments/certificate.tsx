@@ -44,6 +44,10 @@ export function CertificatePresentation({ name, title, compact = false, certific
           <div><span className="lb-label">Issue date</span><p className="lb-value">{issued}</p></div>
           <div><span className="lb-label">Certificate ID</span><p className="lb-value">{certificate?.certificate_number ?? certificate?.id ?? "Assigned on issue"}</p></div>
         </div>
+        <section className="lb-signatures" aria-label="Signatories">
+          <div className="lb-signature"><p className="lb-signatory">Somdutta Biswas</p><p className="lb-role">Founder</p></div>
+          <div className="lb-signature"><p className="lb-signatory">Soumyabrata Ghosh</p><p className="lb-role">CEO</p></div>
+        </section>
         <div className="lb-sample" aria-hidden="true">SAMPLE</div>
       </div>
     </div>

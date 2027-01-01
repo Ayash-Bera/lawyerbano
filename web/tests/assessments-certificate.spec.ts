@@ -16,11 +16,14 @@ async function geometry(page: Page) {
     range.selectNodeContents(name);
     const award = element.querySelector(".lb-award")!.getBoundingClientRect();
     const details = element.querySelector(".lb-details")!.getBoundingClientRect();
+    const signatures = element.querySelector(".lb-signatures")!.getBoundingClientRect();
     return {
       width: bounds.width, height: bounds.height,
       nameFits: range.getBoundingClientRect().width <= name.getBoundingClientRect().width + 1,
       canvasFits: bounds.left >= -1 && bounds.right <= innerWidth + 1,
       awardFits: award.bottom < details.top,
+      signaturesFit: details.bottom < signatures.top && signatures.bottom < bounds.bottom,
+      signatureGraphics: element.querySelectorAll(".lb-signatures img, .lb-signatures svg, .lb-signatures canvas").length,
       overflow: document.documentElement.scrollWidth > innerWidth,
       background: getComputedStyle(element).backgroundColor,
       color: getComputedStyle(name).color,
@@ -38,10 +41,14 @@ async function capture(page: Page, state: string) {
     expect(metrics.nameFits).toBe(true);
     expect(metrics.canvasFits).toBe(true);
     expect(metrics.awardFits).toBe(true);
+    expect(metrics.signaturesFit).toBe(true);
+    expect(metrics.signatureGraphics).toBe(0);
     expect(metrics.overflow).toBe(false);
     expect(metrics.background).toBe("rgb(20, 21, 22)");
     expect(metrics.color).toBe("rgb(243, 238, 228)");
     expect(metrics.font).toContain("Playfair Display");
+    await expect(page.locator(".lb-signatory")).toHaveText(["Somdutta Biswas", "Soumyabrata Ghosh"]);
+    await expect(page.locator(".lb-role")).toHaveText(["Founder", "CEO"]);
     if (captures) {
       await mkdir(captures, { recursive: true });
       await page.locator(".lb-certificate").scrollIntoViewIfNeeded();
@@ -131,9 +138,12 @@ test("issued certificate matches the sample design and downloads with immutable 
       scale: Number((parsed.querySelector(".lb-certificate") as HTMLElement).style.getPropertyValue("--recipient-scale")),
       scripts: parsed.querySelectorAll("script").length,
       watermark: parsed.querySelectorAll(".lb-sample").length,
+      signatories: Array.from(parsed.querySelectorAll(".lb-signatory"), item => item.textContent),
+      roles: Array.from(parsed.querySelectorAll(".lb-role"), item => item.textContent),
+      signatureGraphics: parsed.querySelectorAll(".lb-signatures img, .lb-signatures svg, .lb-signatures canvas").length,
     };
   }, html);
-  expect(downloadedLayout).toEqual({ scale: previewScale, scripts: 0, watermark: 0 });
+  expect(downloadedLayout).toEqual({ scale: previewScale, scripts: 0, watermark: 0, signatories: ["Somdutta Biswas", "Soumyabrata Ghosh"], roles: ["Founder", "CEO"], signatureGraphics: 0 });
   if (captures) await writeFile(join(captures, "issued-download.html"), html);
   await page.getByRole("link", { name: "View public verification", exact: true }).click();
   await expect(page.getByText("Valid certificate", { exact: true })).toBeVisible();

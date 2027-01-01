@@ -80,6 +80,17 @@ it("uses the same document markup for final and sample variants", () => {
   expect(container.querySelector(".lb-certificate")!.innerHTML).toBe(final);
 });
 
+it.each(["sample", "issued", "historical"] as const)("shows current issuer names with blank signature space on the %s certificate", variant => {
+  const record = assessmentQuizCertificateFixture();
+  const certificate = variant === "sample" ? undefined : variant === "historical" ? { ...record, assessment_title: undefined, certificate_number: undefined, result: undefined } : record;
+  render(<CertificatePresentation certificate={certificate} />);
+  const signatories = screen.getByRole("region", { name: "Signatories" });
+  expect(Array.from(signatories.querySelectorAll(".lb-signatory"), item => item.textContent)).toEqual(["Somdutta Biswas", "Soumyabrata Ghosh"]);
+  expect(Array.from(signatories.querySelectorAll(".lb-role"), item => item.textContent)).toEqual(["Founder", "CEO"]);
+  expect(signatories.querySelector("img, svg, canvas, input")).toBeNull();
+  expect(signatories).not.toHaveTextContent(/signed|approved on/i);
+});
+
 it("retains the historical title, ID and UTC issue date without inventing quiz metadata", () => {
   const certificate = { ...assessmentQuizCertificateFixture(), title: "Historical Basic assessment", assessment_title: undefined, certificate_number: undefined, result: undefined };
   render(<CertificatePresentation certificate={certificate} />);
