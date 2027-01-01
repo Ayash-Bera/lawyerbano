@@ -9,8 +9,8 @@ import "@fontsource/playfair-display/400-italic.css";
 import "@/styles/brand.css";
 import { SiteHeader } from "@/components/site-header";
 import { SiteFooter } from "@/components/site-footer";
-import { SessionProvider } from "@/components/session-provider";
-import { StandardChrome } from "@/components/standard-chrome";
+import { SiteFrame } from "@/components/site-frame";
+import { siteMode } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   icons: {
@@ -35,11 +35,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <a className="skip-link" href="#main-content">
           Skip to content
         </a>
-        <SessionProvider>
-          <StandardChrome><SiteHeader /></StandardChrome>
+        <SiteFrame mode={siteMode} header={<SiteHeader />} footer={<SiteFooter />}>
           {children}
-          <StandardChrome><SiteFooter /></StandardChrome>
-        </SessionProvider>
+        </SiteFrame>
       </body>
     </html>
   );

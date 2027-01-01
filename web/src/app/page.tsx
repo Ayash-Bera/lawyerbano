@@ -1,16 +1,13 @@
-import type { Metadata } from "next";
 import { AssessmentShell } from "@/components/assessments/shell";
 import { AssessmentCatalogue } from "@/components/assessments/catalogue";
-import { platformUrl } from "@/lib/platform";
+import { MainHomepage } from "@/components/homepage/homepage";
+import { siteMode } from "@/lib/site-config";
+import { homepageMetadata } from "@/lib/site-mode";
 
 export const dynamic = "force-dynamic";
-export const metadata: Metadata = {
-  metadataBase: new URL(platformUrl()),
-  title: { absolute: "LawyerBano | Legal assessments and certificates" },
-  description: "Explore published legal assessments, review their requirements and build a verifiable record of your learning.",
-  alternates: { canonical: platformUrl() },
-};
+export const metadata = homepageMetadata(siteMode);
 
 export default function Home() {
+  if (siteMode === "main") return <MainHomepage />;
   return <AssessmentShell><AssessmentCatalogue /></AssessmentShell>;
 }

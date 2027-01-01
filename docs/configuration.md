@@ -50,6 +50,36 @@ and [message response handling](https://documentation.onesignal.com/reference/cr
 
 ## Public content in the frontend server
 
+### Homepage deployment mode
+
+`LAWYERBANO_SITE_MODE` is a server-only setting with two exact values: `main`
+renders the approved legal-learning homepage; `bundles` renders the existing
+assessment catalogue. An absent setting defaults to `bundles`. Empty or unknown
+values fail configuration validation. Use the intended value when building and
+starting the frontend. The root is dynamically rendered from the server's mode;
+request hosts and forwarded headers never select a presentation. The canonical
+root is `https://lawyerbano.com/` for main and
+`https://bundles.lawyerbano.com/` for bundles. Existing API and application-origin
+settings retain their separate meanings.
+
+Main mode changes the homepage only. Its public page does not bootstrap an
+account session, and its assessment links open the bundles root. The displayed
+299/399 rupee options are marketing content, not catalogue, checkout or
+entitlement configuration. Question publication, tax settings and payment
+release are unchanged.
+
+An apex deployment still requires an approved routing and data-preservation
+plan. The retained `/dashboard/`, `/my-account/`, `/student-registration/`,
+`/cart-2/`, product and password-recovery paths are legacy destinations, not
+new implementations. Existing Next.js course, about, contact and policy routes
+do not establish equivalence with the current main site. In particular, the
+legacy policy redirects lead to separately configured public documents.
+Confirm the legacy checkout path, sessions, purchases, enrollments, callbacks,
+content and supporting routes before changing the apex responder. No proxy,
+legacy origin, redirect migration or substitute policy content is supplied here.
+
+### Approved document bundle
+
 | Variable | Meaning |
 | --- | --- |
 | PUBLIC_POLICY_CONTENT_FILE | Absolute path to a regular UTF-8 JSON bundle, at most 1 MiB; final-path symlinks are refused. Server only. |

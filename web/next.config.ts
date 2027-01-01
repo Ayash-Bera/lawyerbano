@@ -1,5 +1,8 @@
 import type { NextConfig } from "next";
 import { liveSDKHeaders } from "./live-sdk/headers.mjs";
+import { resolveSiteMode } from "./src/lib/site-mode";
+
+resolveSiteMode(process.env.LAWYERBANO_SITE_MODE);
 
 const nextConfig: NextConfig = {
   devIndicators: false,
