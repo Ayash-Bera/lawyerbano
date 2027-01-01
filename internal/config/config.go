@@ -131,7 +131,7 @@ func Parse(get func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	c.Attachments, err = parseAttachments(get, c.Payments)
+	c.Attachments, err = parseAttachments(get, c.Payments, c.Cashfree)
 	if err != nil {
 		return Config{}, err
 	}

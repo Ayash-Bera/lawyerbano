@@ -31,14 +31,19 @@ func TestAttachmentConfigurationRefusesIncomplete(t *testing.T) {
 	}
 }
 
-func TestAttachmentConfigurationBudgetsAndSeparation(t *testing.T) {
-	v := map[string]string{
+func attachmentValues(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
 		"ATTACHMENTS_R2_ACCOUNT_ID": strings.Repeat("a", 32), "ATTACHMENTS_R2_ACCESS_KEY_ID": "private-key", "ATTACHMENTS_R2_SECRET_ACCESS_KEY": "private-secret",
 		"ATTACHMENTS_UPLOAD_ACCESS_KEY_ID": "staging-key", "ATTACHMENTS_UPLOAD_SECRET_ACCESS_KEY": "staging-secret", "ATTACHMENTS_STAGING_BUCKET": "staging-files", "ATTACHMENTS_FROZEN_BUCKET": "frozen-files",
 		"ATTACHMENTS_TEMP_DIR": t.TempDir(), "ATTACHMENTS_UPLOAD_TTL": "1h", "ATTACHMENTS_WORK_TIMEOUT": "20s", "ATTACHMENTS_MAX_CONCURRENT_JOBS": "1", "ATTACHMENTS_ACCOUNT_RESERVED_BYTES": "1073741824", "ATTACHMENTS_BATCH_RESERVED_BYTES": "2147483648",
 		"ATTACHMENTS_PRESIGN_TTL": "2m", "ATTACHMENTS_SCANNER_NETWORK": "unix", "ATTACHMENTS_SCANNER_ADDRESS": "/tmp/product-scanner.sock", "ATTACHMENTS_SCANNER_TIMEOUT": "10s", "ATTACHMENTS_SCANNER_MAX_BYTES": "262144000",
 		"ATTACHMENTS_SCANNER_CONFIG_VERSION": "desired-policy", "ATTACHMENTS_PARSER_POLICY_VERSION": "text-prose-v3", "ATTACHMENTS_MAX_SIGNATURE_AGE": "24h", "ATTACHMENTS_SCAN_FORMATS": "text/plain",
 	}
+}
+
+func TestAttachmentConfigurationBudgetsAndSeparation(t *testing.T) {
+	v := attachmentValues(t)
 	reads := map[string]int{}
 	c, err := parseAttachments(func(key string) string { reads[key]++; return v[key] }, Payments{Configured: true})
 	if err != nil || !c.Configured || c.Enabled || c.Options.WorkTimeout != 20*time.Second || c.Storage.PartSize != 8<<20 {

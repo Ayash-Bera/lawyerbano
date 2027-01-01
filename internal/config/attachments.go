@@ -21,7 +21,7 @@ type Attachments struct {
 	Options                                  attachments.Options
 }
 
-func parseAttachments(get func(string) string, payments Payments) (Attachments, error) {
+func parseAttachments(get func(string) string, payments Payments, assessment ...Cashfree) (Attachments, error) {
 	var c Attachments
 	keys := []string{"R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "UPLOAD_ACCESS_KEY_ID", "UPLOAD_SECRET_ACCESS_KEY", "STAGING_BUCKET", "FROZEN_BUCKET", "TEMP_DIR", "UPLOAD_TTL", "WORK_TIMEOUT", "MAX_CONCURRENT_JOBS", "ACCOUNT_RESERVED_BYTES", "BATCH_RESERVED_BYTES", "PRESIGN_TTL", "SCANNER_NETWORK", "SCANNER_ADDRESS", "SCANNER_TIMEOUT", "SCANNER_MAX_BYTES", "SCANNER_CONFIG_VERSION", "PARSER_POLICY_VERSION", "MAX_SIGNATURE_AGE", "SCAN_FORMATS"}
 	values := make(map[string]string, len(keys))
@@ -50,7 +50,8 @@ func parseAttachments(get func(string) string, payments Payments) (Attachments, 
 			return Attachments{}, invalid
 		}
 	}
-	if !payments.Configured {
+	assessmentConfigured := len(assessment) == 1 && assessment[0].Configured
+	if !payments.Configured && !assessmentConfigured {
 		return Attachments{}, invalid
 	}
 	c.AccountID, c.AccessKeyID, c.SecretAccessKey = values["R2_ACCOUNT_ID"], values["R2_ACCESS_KEY_ID"], values["R2_SECRET_ACCESS_KEY"]
