@@ -67,6 +67,14 @@ func (c Choice) Validate() error {
 		seen[i.OfferID] = true
 		sum += i.AmountPaise
 	}
+	if c.Commercial != nil {
+		if c.Commercial.Validate(c) != nil {
+			return ErrValidation
+		}
+		for _, r := range c.Commercial.Resources {
+			sum += r.AmountPaise
+		}
+	}
 	if sum != c.TotalPaise {
 		return ErrValidation
 	}

@@ -65,15 +65,16 @@ type Item struct {
 	AmountPaise int64  `json:"amount_paise"`
 }
 type Choice struct {
-	ID            string `json:"id"`
-	Version       int    `json:"version"`
-	Title         string `json:"title"`
-	Kind          string `json:"kind"`
-	Currency      string `json:"currency"`
-	TotalPaise    int64  `json:"total_paise"`
-	Items         []Item `json:"items"`
-	Terms         string `json:"terms"`
-	Nonproduction bool   `json:"nonproduction"`
+	ID            string      `json:"id"`
+	Version       int         `json:"version"`
+	Title         string      `json:"title"`
+	Kind          string      `json:"kind"`
+	Currency      string      `json:"currency"`
+	TotalPaise    int64       `json:"total_paise"`
+	Items         []Item      `json:"items"`
+	Terms         string      `json:"terms"`
+	Nonproduction bool        `json:"nonproduction"`
+	Commercial    *Commercial `json:"commercial,omitempty"`
 }
 type Draft struct {
 	Bank   *Bank   `json:"bank,omitempty"`
