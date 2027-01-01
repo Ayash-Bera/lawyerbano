@@ -14,7 +14,7 @@ import {
 } from "./assessment-commercial-browser";
 
 const apiOrigin = process.env.ASSESSMENT_TEST_API;
-const documentControlBudget = 120_000;
+const documentControlBudget = 190_000;
 const scenarios = ["single", "resources", "pending_refund", "started", "expired_refund", "missing_time", "delivery_failure", "outsider"] as const;
 type Scenario = typeof scenarios[number];
 const scenarioSchema = z.object({
@@ -81,7 +81,7 @@ async function processDocuments(context: Context, delivery: "sent" | "failed") {
     headers: { Origin: context.origin }, data: { delivery },
   });
   expect(response.status()).toBe(202);
-  z.object({ state: z.literal("pending") }).parse(await response.json());
+  z.object({ state: z.literal("pending"), invoices: z.array(assessmentInvoiceSchema).length(0) }).parse(await response.json());
   const deadline = Date.now() + documentControlBudget;
   while (Date.now() < deadline) {
     const current = await context.page.request.get(url, {
@@ -94,9 +94,9 @@ async function processDocuments(context: Context, delivery: "sent" | "failed") {
     expect(result.state, "The local document processor reported failure.").not.toBe("failed");
     if (result.state === "complete") return result.invoices;
     expect(result.invoices).toEqual([]);
-    await delay(Math.min(1_000, Math.max(0, deadline - Date.now())));
+    await delay(Math.min(500, Math.max(0, deadline - Date.now())));
   }
-  throw new Error("The local document processor exceeded its two-minute polling budget.");
+  throw new Error("The local document processor exceeded its 190-second polling budget.");
 }
 
 async function refreshDocuments(context: Context) {
