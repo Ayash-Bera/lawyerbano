@@ -36,6 +36,9 @@ func TestAnnouncementProviderGroup(t *testing.T) {
 	if _, err := parseAnnouncements(get, Identity{Enabled: true}, Payments{}); err == nil {
 		t.Fatal("missing purchase history accepted")
 	}
+	if c, err := parseAnnouncements(get, Identity{Enabled: true}, Payments{}, Cashfree{Configured: true}); err != nil || !c.Enabled {
+		t.Fatal("assessment purchase history", c, err)
+	}
 }
 
 func TestAnnouncementPartialGroupFailsProductionParse(t *testing.T) {

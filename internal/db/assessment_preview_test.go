@@ -12,6 +12,7 @@ import (
 
 	"github.com/Ayash-Bera/lawyerbano/internal/api"
 	"github.com/Ayash-Bera/lawyerbano/internal/db"
+	"github.com/Ayash-Bera/lawyerbano/internal/documentrender"
 )
 
 func TestAssessmentPreview(t *testing.T) {
@@ -30,7 +31,16 @@ func TestAssessmentPreview(t *testing.T) {
 	if os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK_FILE") != "" && os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK") != "1" {
 		t.Fatal("private workbook input requires workbook preview mode")
 	}
-	f := newAssessmentFixture(t)
+	var f assessmentFixture
+	commercial := os.Getenv("TEST_ASSESSMENT_PREVIEW_COMMERCIAL") == "1"
+	if commercial && (os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK_FILE") != "" || os.Getenv("TEST_ASSESSMENT_PREVIEW_WORKBOOK") == "1" || os.Getenv("TEST_ASSESSMENT_PREVIEW_CASHFREE") == "1" || os.Getenv("TEST_ASSESSMENT_PREVIEW_PAID") == "1") {
+		t.Fatal("commercial preview requires only its original fixture mode")
+	}
+	if commercial {
+		f = newCommercialFixture(t)
+	} else {
+		f = newAssessmentFixture(t)
+	}
 	limiter := db.NewStore(f.pool, []byte("nonproduction-preview-rate-key-91"))
 	handler := api.New(api.Options{Origins: []string{origin}, Ready: f.pool.Ping, Assessments: &api.AssessmentOptions{Repository: f.api, RateLimiter: limiter}})
 	stop := make(chan struct{})
@@ -53,6 +63,14 @@ func TestAssessmentPreview(t *testing.T) {
 			content = &loaded
 		}
 		handler = assessmentCashfreePreviewContent(t, f, origin, addr, stop, true, content)
+	}
+	if commercial {
+		c := documentrender.Config{RuntimePath: os.Getenv("DOCUMENTRENDER_TEST_RUNTIME"), SocketPath: os.Getenv("DOCUMENTRENDER_TEST_SOCKET"), ImageID: os.Getenv("DOCUMENTRENDER_TEST_IMAGE"), ManifestSHA256: os.Getenv("DOCUMENTRENDER_TEST_MANIFEST"), SessionID: os.Getenv("AO_SESSION_ID")}
+		renderer, err := documentrender.New(c)
+		if err != nil {
+			t.Fatal("commercial preview requires explicit pinned local renderer", err)
+		}
+		handler = assessmentCommercialPreview(t, f, origin, addr, stop, renderer, c.ImageID, c.ManifestSHA256)
 	}
 	listener, e := net.Listen("tcp", addr)
 	if e != nil {

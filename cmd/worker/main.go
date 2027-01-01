@@ -55,6 +55,7 @@ func run() error {
 	var service *checkout.Service
 	var assessmentService *assessments.Service
 	financeJobs := financeJobHandler{reports: cfg.Finance.Reports, assets: cfg.Finance.Assets}
+	assessmentJobs := assessmentDocumentJobs{}
 	if cfg.Payments.Configured || cfg.Cashfree.Configured {
 		securityJournal, err := recovery.NewR2Journal(cfg.Identity.Journal)
 		if err != nil {
@@ -95,7 +96,9 @@ func run() error {
 		}
 		financial = db.NewPaymentStore(pool, accounts, financialJournal, options)
 		service = checkout.NewService(financial, provider)
-		assessmentService = assessments.NewGatewayService(db.NewAssessmentStore(financial, cfg.Environment == "production"), gateways)
+		assessmentStore := db.NewAssessmentStore(financial, cfg.Environment == "production")
+		assessmentService = assessments.NewGatewayService(assessmentStore, gateways)
+		assessmentJobs.store, assessmentJobs.financial = assessmentStore, financial
 		financeJobs.store = financial
 		if cfg.Finance.Reports {
 			financeJobs.report = finance.NewReportService(financial, provider).Process
@@ -110,6 +113,8 @@ func run() error {
 				return fmt.Errorf("initialize document runtime: %w", err)
 			}
 			financeJobs.export = finance.NewExportService(exportTaskRepository{financial}, objects).Process
+			assessmentStore.SetInvoiceOptions(db.AssessmentInvoiceOptions{ImageID: cfg.Finance.Renderer.ImageID, ManifestSHA256: cfg.Finance.Renderer.ManifestSHA256, AppOrigin: cfg.Identity.FrontendOrigin, DeliveryEnabled: cfg.Announcements.Enabled})
+			assessmentJobs.documents = finance.NewDocumentService(assessmentStore, renderer, objects, cfg.Finance.Renderer.ImageID, cfg.Finance.Renderer.ManifestSHA256)
 			financeJobs.document = func(ctx context.Context, id, request string) error {
 				repo := documentTaskRepository{DocumentRepository: financial, id: id, request: request}
 				return finance.NewDocumentService(repo, renderer, objects, cfg.Finance.Renderer.ImageID, cfg.Finance.Renderer.ManifestSHA256).Process(ctx, id)
@@ -148,6 +153,7 @@ func run() error {
 			return err
 		}
 		announcementDelivery = &announcements.Worker{Repository: db.NewAnnouncementStore(pool, accounts, financial), Sender: sender}
+		assessmentJobs.sender = sender
 	}
 	attachmentService, err := attachmentruntime.New(db.NewAttachmentStore(pool, coursework), cfg.Attachments)
 	if err != nil {
@@ -163,6 +169,9 @@ func run() error {
 		observeCycle = operations.observeCycle
 	}
 	handle := func(ctx context.Context, message jobs.Message) error {
+		if handled, err := assessmentJobs.Handle(ctx, message); handled || err != nil {
+			return err
+		}
 		if message.Kind == "finance_report" || message.Kind == "document_render" || message.Kind == "export_csv" {
 			return financeJobs.Handle(ctx, message)
 		}
@@ -259,6 +268,11 @@ func run() error {
 							log.Warn("payment reconciliation enqueue deferred")
 						}
 						if cfg.Finance.Assets {
+							if assessmentJobs.store != nil {
+								if err := assessmentJobs.store.SyncAssessmentDocuments(cycle); err != nil {
+									log.Warn("assessment document synchronization deferred")
+								}
+							}
 							if err := financial.SyncDocuments(cycle, 100); err != nil {
 								log.Warn("document synchronization deferred")
 							}

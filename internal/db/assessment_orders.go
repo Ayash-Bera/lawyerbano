@@ -490,6 +490,26 @@ func (s *AssessmentStore) Observe(ctx context.Context, id string, observation pa
 		}
 		st.Observation = &observation
 		if st.Status == "revoked" {
+			if p.Captured && (p.Status == "captured" || p.Status == "refunded") && p.ID == st.PaymentID && observation.RefundsComplete {
+				var sum int64
+				seen := map[string]bool{}
+				for _, r := range observation.Refunds {
+					if !payments.SameGateway(w.Binding, r.Binding) || r.ID == "" || seen[r.ID] || r.PaymentID != p.ID || r.Total.Currency != p.Total.Currency || r.Total.AmountPaise <= 0 || r.Total.AmountPaise > p.Total.AmountPaise-sum {
+						return st, assessments.ErrConflict
+					}
+					seen[r.ID] = true
+					if r.Status == "processed" {
+						sum += r.Total.AmountPaise
+					}
+				}
+				if sum != observation.ProcessedRefundPaise || sum != p.AmountRefundedPaise {
+					return st, assessments.ErrConflict
+				}
+				if sum < st.RefundedPaise {
+					return st, nil
+				}
+				st.RefundedPaise = sum
+			}
 			return st, nil
 		}
 		if !p.Captured || (p.Status != "captured" && p.Status != "refunded") {

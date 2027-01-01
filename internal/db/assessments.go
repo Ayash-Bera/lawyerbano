@@ -16,6 +16,7 @@ type AssessmentStore struct {
 	payments   *PaymentStore
 	production bool
 	resources  *AttachmentStore
+	invoices   *AssessmentInvoiceOptions
 }
 type assessmentOperationContext struct{}
 

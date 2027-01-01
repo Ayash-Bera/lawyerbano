@@ -104,7 +104,7 @@ func (s *AssessmentStore) refundEligibilityAt(ctx context.Context, tx pgx.Tx, o 
 		return false, "not_paid", nil
 	}
 	var started bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.assessment_attempts a WHERE a.access_order_id=$1 OR a.id::text=$2)`, o.Created.ID, o.Created.AttemptID).Scan(&started); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.assessment_attempts a WHERE a.access_order_id=$1 OR a.id::text=$2) OR EXISTS(SELECT 1 FROM app.financial_operations WHERE kind='assessment_start' AND state='confirmed' AND convert_from(result_body,'UTF8')::jsonb->'data'->>'OrderID'=$1::text)`, o.Created.ID, o.Created.AttemptID).Scan(&started); err != nil {
 		return false, "", err
 	}
 	if started {

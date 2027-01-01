@@ -144,6 +144,8 @@ func run() error {
 			assessmentAPI.Resources = assessmentStore
 			assessmentAPI.Refunds = assessmentStore
 			assessmentAPI.RefundsEnabled = cfg.Finance.Refunds
+			assessmentAPI.Invoices = assessmentStore
+			assessmentAPI.InvoicesEnabled = cfg.Finance.Assets
 			assessmentAPI.Service = assessments.NewGatewayService(assessmentStore, gateways)
 			assessmentAPI.PaymentsEnabled = cfg.Payments.Enabled || cfg.Cashfree.Enabled
 			assessmentAPI.NewPurchasesDisabled = !cfg.Cashfree.Enabled
@@ -161,6 +163,8 @@ func run() error {
 					return fmt.Errorf("initialize private financial artifacts: %w", err)
 				}
 				assetAPI.Service = finance.NewDownloadService(financial, objects)
+				assessmentAPI.InvoiceObjects = objects
+				assessmentStore.SetInvoiceOptions(db.AssessmentInvoiceOptions{ImageID: cfg.Finance.Renderer.ImageID, ManifestSHA256: cfg.Finance.Renderer.ManifestSHA256, AppOrigin: cfg.Identity.FrontendOrigin, DeliveryEnabled: cfg.Announcements.Enabled})
 			}
 		}
 		var liveJournal recovery.EvidenceJournal

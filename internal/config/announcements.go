@@ -14,7 +14,7 @@ type Announcements struct {
 	Provider announcements.ProviderConfig
 }
 
-func parseAnnouncements(get func(string) string, identity Identity, payments Payments) (Announcements, error) {
+func parseAnnouncements(get func(string) string, identity Identity, payments Payments, assessment ...Cashfree) (Announcements, error) {
 	c := Announcements{Provider: announcements.ProviderConfig{
 		EmailAppID: get("ANNOUNCEMENTS_EMAIL_APP_ID"), EmailAPIKey: get("ANNOUNCEMENTS_EMAIL_API_KEY"),
 		PushAppID: get("ANNOUNCEMENTS_PUSH_APP_ID"), PushAPIKey: get("ANNOUNCEMENTS_PUSH_API_KEY"),
@@ -40,7 +40,8 @@ func parseAnnouncements(get func(string) string, identity Identity, payments Pay
 			return Announcements{}, invalid
 		}
 	}
-	if !identity.Enabled || !payments.Configured || release != "" && release != "false" && release != "true" {
+	assessmentConfigured := len(assessment) == 1 && assessment[0].Configured
+	if !identity.Enabled || (!payments.Configured && !assessmentConfigured) || release != "" && release != "false" && release != "true" {
 		return Announcements{}, invalid
 	}
 	c.Enabled = release == "true"

@@ -38,6 +38,7 @@ func legacyFinancialInventoryKind(kind string) bool {
 	case "quote", "order_create", "order_dispatch", "order_associate", "order_unsent", "payment_observe",
 		"assessment_start", "assessment_draft", "assessment_publish", "assessment_bind", "assessment_order", "assessment_dispatch", "assessment_associate", "assessment_observe", "assessment_issue", "assessment_revoke", "assessment_unsent",
 		"assessment_resource", "assessment_resource_grant", "assessment_refund_request", "assessment_refund_update",
+		"assessment_billing", "assessment_document", "assessment_document_result", "assessment_invoice_delivery", "assessment_document_mail", "assessment_document_mail_result",
 		"refund_request", "refund_decision", "refund_cancel", "refund_dispatch", "refund_submission",
 		"document_sync", "document_render", "document_result", "download_grant", "export_request", "export_result",
 		"report_request", "report_result", "dispute_review", "dispute_access":
