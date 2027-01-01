@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -30,7 +31,10 @@ func TestAssessmentCommercialPreviewRoutes(t *testing.T) {
 		renderer = runner
 		image, manifest = c.ImageID, c.ManifestSHA256
 	}
+	var cancelSetup context.CancelFunc
+	f.ctx, cancelSetup = context.WithCancel(f.ctx)
 	h := assessmentCommercialPreview(t, f, origin, address, make(chan struct{}), renderer, image, manifest)
+	cancelSetup()
 	var cookie *http.Cookie
 	request := func(method, path, key, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "http://"+address+path, strings.NewReader(body))

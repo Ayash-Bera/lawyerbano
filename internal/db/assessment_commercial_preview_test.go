@@ -212,43 +212,44 @@ func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, addr
 	objects := newPipelineObjects(t)
 	sender := &commercialPreviewSender{events: []commercialPreviewNotification{}}
 	documentService := finance.NewDocumentService(f.api, renderer, objects.store, image, manifest)
-	control := newPreviewDocumentControl(f.ctx, 3*time.Minute, func(ctx context.Context, name, delivery string) ([]assessments.Invoice, error) {
+	// Browser work outlives the fixture's 90-second setup context.
+	control := newPreviewDocumentControl(t.Context(), 3*time.Minute, func(ctx context.Context, name, delivery string) ([]assessments.Invoice, error) {
 		s := scenarios[name]
 		if e := f.api.SyncAssessmentDocuments(ctx); e != nil {
-			return nil, e
+			return nil, &previewDocumentFailure{"sync", e}
 		}
 		invoices, e := f.api.Invoices(ctx, s.session, s.OrderID)
 		if e != nil {
-			return nil, e
+			return nil, &previewDocumentFailure{"invoices", e}
 		}
 		for _, v := range invoices {
 			if _, e = f.api.RequestInvoiceDelivery(ctx, s.session, v.ID, uuid.NewString()); e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"request_delivery", e}
 			}
 		}
 		queue := db.NewStore(f.pool, []byte("commercial-document-fixture-key"))
 		for range 20 {
 			msg, e := queue.Next(ctx)
 			if e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"queue_read", e}
 			}
 			if msg == nil {
 				break
 			}
 			id, found, e := f.api.AssessmentDocumentTask(ctx, *msg)
 			if e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"task_lookup", e}
 			}
 			if !found {
-				return nil, errors.New("unexpected fixture task")
+				return nil, &previewDocumentFailure{"task_lookup", errors.New("unexpected fixture task")}
 			}
 			workCtx, e := f.store.BeginPaymentDelivery(ctx, *msg)
 			if e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"delivery_fence", e}
 			}
 			work, e := f.api.LoadDocumentWork(workCtx, id)
 			if e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"load_work", e}
 			}
 			key := "finance/documents/" + id + ".pdf"
 			objects.mu.Lock()
@@ -261,7 +262,7 @@ func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, addr
 				e = documentService.Process(workCtx, id)
 			}
 			if e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"render", e}
 			}
 			sender.document = id
 			sender.fail = work.OrderID == scenarios["delivery_failure"].OrderID
@@ -270,7 +271,7 @@ func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, addr
 			}
 			e = f.api.DeliverAssessmentDocument(workCtx, id, sender)
 			if e != nil && !errors.Is(e, announcements.ErrDelivery) {
-				return nil, e
+				return nil, &previewDocumentFailure{"delivery", e}
 			}
 			if e == nil {
 				if e = f.store.CompletePaymentDelivery(workCtx); e == nil {
@@ -280,10 +281,14 @@ func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, addr
 				e = queue.Fail(ctx, *msg, "handler_failed", false)
 			}
 			if e != nil {
-				return nil, e
+				return nil, &previewDocumentFailure{"queue_result", e}
 			}
 		}
-		return f.api.Invoices(ctx, s.session, s.OrderID)
+		invoices, e = f.api.Invoices(ctx, s.session, s.OrderID)
+		if e != nil {
+			return nil, &previewDocumentFailure{"final_invoices", e}
+		}
+		return invoices, nil
 	})
 	t.Cleanup(control.close)
 	handler := api.New(api.Options{Identity: account, Origins: []string{origin}, Ready: f.pool.Ping, Assessments: &api.AssessmentOptions{Repository: f.api, Service: service, PaymentsEnabled: true, RateLimiter: db.NewStore(f.pool, bytes.Repeat([]byte{49}, 32)), Resources: f.api, ResourceFiles: fileService, Refunds: f.api, RefundsEnabled: true, Invoices: f.api, InvoiceObjects: objects.store, InvoicesEnabled: true}})

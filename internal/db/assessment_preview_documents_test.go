@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sync"
 	"time"
@@ -11,9 +12,18 @@ import (
 )
 
 type previewDocumentResult struct {
-	State    string                `json:"state"`
-	Invoices []assessments.Invoice `json:"invoices"`
+	State      string                `json:"state"`
+	Invoices   []assessments.Invoice `json:"invoices"`
+	ErrorStage string                `json:"error_stage,omitempty"`
 }
+
+type previewDocumentFailure struct {
+	stage string
+	cause error
+}
+
+func (e *previewDocumentFailure) Error() string { return e.stage }
+func (e *previewDocumentFailure) Unwrap() error { return e.cause }
 
 type previewDocumentRun struct {
 	name, delivery string
@@ -98,8 +108,18 @@ func (c *previewDocumentControl) execute(run *previewDocumentRun) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	run.result.State = "failed"
+	run.result.ErrorStage = "processing"
+	var failure *previewDocumentFailure
+	if errors.As(err, &failure) {
+		run.result.ErrorStage = failure.stage
+	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		run.result.ErrorStage = "deadline"
+	} else if ctx.Err() != nil {
+		run.result.ErrorStage = "canceled"
+	}
 	if err == nil && ctx.Err() == nil {
 		run.result.State, run.result.Invoices = "complete", invoices
+		run.result.ErrorStage = ""
 	}
 	c.active = nil
 }

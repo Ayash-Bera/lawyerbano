@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,6 +138,9 @@ func TestAssessmentPreviewDocumentsCancelAndRetry(t *testing.T) {
 					t.Fatal("invalid result")
 				}
 				if result.State == "failed" {
+					if result.ErrorStage != "deadline" {
+						t.Fatal("missing deadline diagnosis", result)
+					}
 					break
 				}
 				if time.Now().After(deadline) {
@@ -148,5 +152,33 @@ func TestAssessmentPreviewDocumentsCancelAndRetry(t *testing.T) {
 				t.Fatal("explicit retry rejected after bounded failure")
 			}
 		})
+	}
+}
+
+func TestAssessmentPreviewDocumentsFailureStage(t *testing.T) {
+	control := newPreviewDocumentControl(t.Context(), time.Second, func(context.Context, string, string) ([]assessments.Invoice, error) {
+		return nil, &previewDocumentFailure{"render", errors.New("private diagnostic detail")}
+	})
+	t.Cleanup(control.close)
+	w := httptest.NewRecorder()
+	control.serve(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"delivery":"sent"}`)), "resources")
+	deadline := time.Now().Add(time.Second)
+	for {
+		w = httptest.NewRecorder()
+		control.serve(w, httptest.NewRequest("GET", "/", nil), "resources")
+		var result previewDocumentResult
+		if json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatal("invalid result")
+		}
+		if result.State == "failed" {
+			if result.ErrorStage != "render" || strings.Contains(w.Body.String(), "private diagnostic detail") {
+				t.Fatal("unsafe or missing stage", w.Body.String())
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failure not recorded")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
