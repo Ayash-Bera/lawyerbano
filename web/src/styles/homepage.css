@@ -1,3 +1,7 @@
+.main-home:has([data-motion]) .landing-mark :is(.landing-logo, .landing-mark-rule) {
+  /* Release finished animation layers so the fixed brand mark stays painted during scroll. */
+  animation-fill-mode: backwards;
+}
 .main-home .homepage-anchor { display: block; scroll-margin-top: 116px; }
 .main-home .homepage-quiz-grid { list-style: none; padding: 0; }
 .main-home .homepage-quiz h3 { font-size: 25px; }
