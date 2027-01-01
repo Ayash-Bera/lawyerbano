@@ -145,6 +145,18 @@ test("issued certificate matches the sample design and downloads with immutable 
   }, html);
   expect(downloadedLayout).toEqual({ scale: previewScale, scripts: 0, watermark: 0, signatories: ["Somdutta Biswas", "Soumyabrata Ghosh"], roles: ["Founder", "CEO"], signatureGraphics: 0 });
   if (captures) await writeFile(join(captures, "issued-download.html"), html);
+  const documentUrl = await page.evaluate(source => URL.createObjectURL(new Blob([source], { type: "text/html" })), html);
+  const downloadedPage = await page.context().newPage();
+  try {
+    await downloadedPage.goto(documentUrl);
+    await capture(downloadedPage, "downloaded-certificate");
+    await downloadedPage.emulateMedia({ media: "print" });
+    expect((await geometry(downloadedPage)).signaturesFit).toBe(true);
+    if (captures) await downloadedPage.pdf({ path: join(captures, "issued-a4.pdf"), preferCSSPageSize: true, printBackground: true });
+  } finally {
+    await downloadedPage.close();
+    await page.evaluate(url => URL.revokeObjectURL(url), documentUrl);
+  }
   await page.getByRole("link", { name: "View public verification", exact: true }).click();
   await expect(page.getByText("Valid certificate", { exact: true })).toBeVisible();
   await expect(page.locator("main")).not.toContainText(name);
