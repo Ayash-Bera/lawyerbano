@@ -219,7 +219,7 @@ function invoiceRow(page: Page, invoice: AssessmentInvoice): Locator {
   return page.locator(`#invoice-${canonicalIdSchema.parse(invoice.id)}`);
 }
 
-export async function downloadCommercialInvoice(context: BrowserContext, invoice: AssessmentInvoice) {
+export async function downloadCommercialInvoice(context: BrowserContext, invoice: AssessmentInvoice, destination?: string) {
   expect(invoice.status).toBe("ready");
   expect(invoice.download_path).toBe(`/v1/assessment-invoices/${invoice.id}/download`);
   const downloaded = context.page.waitForEvent("download");
@@ -227,6 +227,7 @@ export async function downloadCommercialInvoice(context: BrowserContext, invoice
   await invoiceRow(context.page, invoice).getByRole("button", { name: `Download ${kind}`, exact: true }).click();
   const download = await downloaded;
   expect(await download.failure()).toBeNull();
+  if (destination) await download.saveAs(destination);
   expect(download.suggestedFilename()).toBe(`LawyerBano-${kind.replace(" ", "-")}-${invoice.id}.pdf`);
   const bytes = await readFile((await download.path())!);
   expect(bytes.subarray(0, 5).toString()).toBe("%PDF-");
@@ -264,7 +265,7 @@ export async function recoverCommercialInvoiceDelivery(context: BrowserContext, 
   } finally { observed.stop(); await context.page.unroute(context.api + path, intercept); }
 }
 
-export async function assertCommercialCreditNote(context: BrowserContext, orderId: string, original: AssessmentInvoice, originalBytes: Buffer) {
+export async function assertCommercialCreditNote(context: BrowserContext, orderId: string, original: AssessmentInvoice, originalBytes: Buffer, creditDestination?: string) {
   const invoices = await commercialInvoices(context, orderId);
   expect(invoices.filter(item => item.kind === "invoice").map(item => item.id)).toEqual([original.id]);
   const retained = invoices.find(item => item.id === original.id)!;
@@ -277,7 +278,7 @@ export async function assertCommercialCreditNote(context: BrowserContext, orderI
   await context.page.getByRole("button", { name: "Refresh invoice status", exact: true }).click();
   await expect(invoiceRow(context.page, retained)).toBeVisible();
   expect((await downloadCommercialInvoice(context, retained)).equals(originalBytes)).toBe(true);
-  await downloadCommercialInvoice(context, credits[0]);
+  await downloadCommercialInvoice(context, credits[0], creditDestination);
   return credits[0];
 }
 

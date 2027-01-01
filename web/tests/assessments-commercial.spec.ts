@@ -184,7 +184,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
     await processDocuments(context, "sent");
     const invoices = await refreshDocuments(context);
     expect(invoices).toHaveLength(1);
-    await downloadCommercialInvoice(context, invoices[0]);
+    await downloadCommercialInvoice(context, invoices[0], info.outputPath("test-resources-invoice.pdf"));
     await captureCommercialPurchase(context, info, "test-resources-399");
     await page.setViewportSize({ width: 1280, height: 900 });
     await followInvoiceNotice(context, invoices[0].id);
@@ -200,7 +200,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
     const originalInvoices = await refreshDocuments(context);
     expect(originalInvoices).toHaveLength(1);
     const original = originalInvoices[0];
-    const originalBytes = await downloadCommercialInvoice(context, original);
+    const originalBytes = await downloadCommercialInvoice(context, original, info.outputPath("test-original-invoice.pdf"));
     const resource = order.choice.commercial!.resources[0];
     const beforeRefundGrant = await commercialResourceGrant(context, order, resource);
     const requested = await recoverCommercialRefund(context, order, { reason: "change_of_mind", details: "TEST unused purchase, requesting the full refund." });
@@ -218,7 +218,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
     await assertCommercialResourceDenied(context, page.request, order, resource, 403, "assessment_access_denied");
     await assertCommercialDownloadDenied(context, page.request, beforeRefundGrant.download_path, 403, "assessment_access_denied");
     await processDocuments(context, "sent");
-    await assertCommercialCreditNote(context, order.id, original, originalBytes);
+    await assertCommercialCreditNote(context, order.id, original, originalBytes, info.outputPath("test-refund-credit-note.pdf"));
     await captureCommercialPurchase(context, info, "test-refund-credit-note");
     await page.goto(`/assessments/${context.scenario.offer_id}`);
     await expect(page.getByRole("link", { name: "View existing order", exact: true })).toBeVisible();
