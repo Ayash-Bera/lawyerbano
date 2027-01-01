@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/assessments"
 	"github.com/Ayash-Bera/lawyerbano/internal/documentrender"
@@ -43,6 +44,28 @@ func TestAssessmentCommercialPreviewRoutes(t *testing.T) {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(&downloadWaitResponse{ResponseRecorder: w}, r)
 		return w
+	}
+	processDocuments := func(name string) *httptest.ResponseRecorder {
+		t.Helper()
+		path := "/__test/commercial/documents/" + name
+		w := request("POST", path, "", `{"delivery":"sent"}`)
+		if w.Code != http.StatusAccepted {
+			t.Fatal("start document control", w.Code, w.Body.String())
+		}
+		deadline := time.Now().Add(3*time.Minute + 5*time.Second)
+		for time.Now().Before(deadline) {
+			w = request("GET", path, "", "")
+			var result previewDocumentResult
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State == "failed" {
+				t.Fatal("document control", w.Code, w.Body.String())
+			}
+			if result.State == "complete" {
+				return w
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("document control exceeded bounded processing deadline")
+		return nil
 	}
 	var fixture struct {
 		Nonproduction bool
@@ -89,7 +112,7 @@ func TestAssessmentCommercialPreviewRoutes(t *testing.T) {
 		t.Fatal("invoice", w.Code, w.Body.String())
 	}
 	if renderer != nil {
-		w = request("POST", "/__test/commercial/documents/resources", "", `{"delivery":"sent"}`)
+		w = processDocuments("resources")
 		var rendered struct{ Invoices []assessments.Invoice }
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &rendered) != nil || len(rendered.Invoices) != 1 || rendered.Invoices[0].Status != "ready" || rendered.Invoices[0].DeliveryState != "sent" {
 			t.Fatal("pinned invoice and recording notification", w.Code, w.Body.String())
@@ -109,7 +132,7 @@ func TestAssessmentCommercialPreviewRoutes(t *testing.T) {
 				t.Fatal("notification action binding", n)
 			}
 		}
-		if w = request("POST", "/__test/commercial/documents/delivery_failure", "", `{"delivery":"sent"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"delivery_state":"sent"`) {
+		if w = processDocuments("delivery_failure"); w.Code != 200 || !strings.Contains(w.Body.String(), `"delivery_state":"sent"`) {
 			t.Fatal("durable notification retry", w.Code, w.Body.String())
 		}
 		t.Log("Pinned PDF, private download and recorded notification action verified")
@@ -164,7 +187,7 @@ func TestAssessmentCommercialPreviewRoutes(t *testing.T) {
 		t.Fatal("confirmed refund", w.Code, w.Body.String())
 	}
 	if renderer != nil {
-		w = request("POST", "/__test/commercial/documents/pending_refund", "", `{"delivery":"sent"}`)
+		w = processDocuments("pending_refund")
 		var after struct{ Invoices []assessments.Invoice }
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &after) != nil || len(after.Invoices) != 2 {
 			t.Fatal("rendered refund documents", w.Code, w.Body.String())

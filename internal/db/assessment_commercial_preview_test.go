@@ -85,6 +85,7 @@ type commercialPreviewNotification struct {
 	State      string `json:"state"`
 }
 type commercialPreviewSender struct {
+	mu       sync.Mutex
 	document string
 	fail     bool
 	events   []commercialPreviewNotification
@@ -92,6 +93,8 @@ type commercialPreviewSender struct {
 
 func (*commercialPreviewSender) Binding() string { return "nonproduction-recording-invoice-email" }
 func (s *commercialPreviewSender) Send(_ context.Context, r announcements.SendRequest) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	state := "sent"
 	if s.fail {
 		state = "failed"
@@ -107,6 +110,12 @@ func (s *commercialPreviewSender) Send(_ context.Context, r announcements.SendRe
 		return "", announcements.ErrDelivery
 	}
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(r.IdempotencyKey)).String(), nil
+}
+
+func (s *commercialPreviewSender) notifications() []commercialPreviewNotification {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]commercialPreviewNotification{}, s.events...)
 }
 
 func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, address string, stop chan struct{}, renderer finance.DocumentRenderer, image, manifest string) http.Handler {
@@ -203,6 +212,80 @@ func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, addr
 	objects := newPipelineObjects(t)
 	sender := &commercialPreviewSender{events: []commercialPreviewNotification{}}
 	documentService := finance.NewDocumentService(f.api, renderer, objects.store, image, manifest)
+	control := newPreviewDocumentControl(f.ctx, 3*time.Minute, func(ctx context.Context, name, delivery string) ([]assessments.Invoice, error) {
+		s := scenarios[name]
+		if e := f.api.SyncAssessmentDocuments(ctx); e != nil {
+			return nil, e
+		}
+		invoices, e := f.api.Invoices(ctx, s.session, s.OrderID)
+		if e != nil {
+			return nil, e
+		}
+		for _, v := range invoices {
+			if _, e = f.api.RequestInvoiceDelivery(ctx, s.session, v.ID, uuid.NewString()); e != nil {
+				return nil, e
+			}
+		}
+		queue := db.NewStore(f.pool, []byte("commercial-document-fixture-key"))
+		for range 20 {
+			msg, e := queue.Next(ctx)
+			if e != nil {
+				return nil, e
+			}
+			if msg == nil {
+				break
+			}
+			id, found, e := f.api.AssessmentDocumentTask(ctx, *msg)
+			if e != nil {
+				return nil, e
+			}
+			if !found {
+				return nil, errors.New("unexpected fixture task")
+			}
+			workCtx, e := f.store.BeginPaymentDelivery(ctx, *msg)
+			if e != nil {
+				return nil, e
+			}
+			work, e := f.api.LoadDocumentWork(workCtx, id)
+			if e != nil {
+				return nil, e
+			}
+			key := "finance/documents/" + id + ".pdf"
+			objects.mu.Lock()
+			if objects.objects[key] == nil {
+				objects.objects[key] = &pipelineObject{}
+			}
+			objects.mu.Unlock()
+			ready, e := f.api.AssessmentDocumentReady(workCtx, id)
+			if e == nil && !ready {
+				e = documentService.Process(workCtx, id)
+			}
+			if e != nil {
+				return nil, e
+			}
+			sender.document = id
+			sender.fail = work.OrderID == scenarios["delivery_failure"].OrderID
+			if work.OrderID == s.OrderID {
+				sender.fail = delivery == "failed"
+			}
+			e = f.api.DeliverAssessmentDocument(workCtx, id, sender)
+			if e != nil && !errors.Is(e, announcements.ErrDelivery) {
+				return nil, e
+			}
+			if e == nil {
+				if e = f.store.CompletePaymentDelivery(workCtx); e == nil {
+					e = queue.Archive(ctx, *msg)
+				}
+			} else {
+				e = queue.Fail(ctx, *msg, "handler_failed", false)
+			}
+			if e != nil {
+				return nil, e
+			}
+		}
+		return f.api.Invoices(ctx, s.session, s.OrderID)
+	})
+	t.Cleanup(control.close)
 	handler := api.New(api.Options{Identity: account, Origins: []string{origin}, Ready: f.pool.Ping, Assessments: &api.AssessmentOptions{Repository: f.api, Service: service, PaymentsEnabled: true, RateLimiter: db.NewStore(f.pool, bytes.Repeat([]byte{49}, 32)), Resources: f.api, ResourceFiles: fileService, Refunds: f.api, RefundsEnabled: true, Invoices: f.api, InvoiceObjects: objects.store, InvoicesEnabled: true}})
 	var mu sync.Mutex
 	var stopped sync.Once
@@ -267,106 +350,18 @@ func assessmentCommercialPreview(t *testing.T, f assessmentFixture, origin, addr
 				return
 			}
 			w.WriteHeader(204)
-		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/__test/commercial/documents/"):
+		case (r.Method == "POST" || r.Method == "GET") && strings.HasPrefix(r.URL.Path, "/__test/commercial/documents/"):
 			name := strings.TrimPrefix(r.URL.Path, "/__test/commercial/documents/")
-			s, ok := scenarios[name]
+			_, ok := scenarios[name]
 			if !ok || renderer == nil {
 				http.Error(w, "Pinned renderer required", 503)
 				return
 			}
-			var input struct {
-				Delivery string `json:"delivery"`
-			}
-			if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil || (input.Delivery != "sent" && input.Delivery != "failed") {
-				http.Error(w, "Delivery mode required", 422)
-				return
-			}
-			if e := f.api.SyncAssessmentDocuments(r.Context()); e != nil {
-				http.Error(w, "Document sync unavailable", 503)
-				return
-			}
-			invoices, e := f.api.Invoices(r.Context(), s.session, s.OrderID)
-			if e != nil {
-				http.Error(w, "Documents unavailable", 503)
-				return
-			}
-			for _, v := range invoices {
-				if _, e = f.api.RequestInvoiceDelivery(r.Context(), s.session, v.ID, uuid.NewString()); e != nil {
-					http.Error(w, "Delivery intent unavailable", 503)
-					return
-				}
-			}
-			queue := db.NewStore(f.pool, []byte("commercial-document-fixture-key"))
-			for range 20 {
-				msg, e := queue.Next(r.Context())
-				if e != nil {
-					http.Error(w, "Queue unavailable", 503)
-					return
-				}
-				if msg == nil {
-					break
-				}
-				id, found, e := f.api.AssessmentDocumentTask(r.Context(), *msg)
-				if e != nil || !found {
-					http.Error(w, "Unexpected fixture task", 503)
-					return
-				}
-				ctx, e := f.store.BeginPaymentDelivery(r.Context(), *msg)
-				if e != nil {
-					http.Error(w, "Delivery fence unavailable", 503)
-					return
-				}
-				work, e := f.api.LoadDocumentWork(ctx, id)
-				if e != nil {
-					http.Error(w, "Document work unavailable", 503)
-					return
-				}
-				key := "finance/documents/" + id + ".pdf"
-				objects.mu.Lock()
-				if objects.objects[key] == nil {
-					objects.objects[key] = &pipelineObject{}
-				}
-				objects.mu.Unlock()
-				ready, e := f.api.AssessmentDocumentReady(ctx, id)
-				if e == nil && !ready {
-					e = documentService.Process(ctx, id)
-				}
-				if e != nil {
-					http.Error(w, "Document render unavailable", 503)
-					return
-				}
-				sender.document = id
-				sender.fail = work.OrderID == scenarios["delivery_failure"].OrderID
-				if work.OrderID == s.OrderID {
-					sender.fail = input.Delivery == "failed"
-				}
-				e = f.api.DeliverAssessmentDocument(ctx, id, sender)
-				if e != nil && !errors.Is(e, announcements.ErrDelivery) {
-					http.Error(w, "Document delivery unavailable", 503)
-					return
-				}
-				if e == nil {
-					if e = f.store.CompletePaymentDelivery(ctx); e == nil {
-						e = queue.Archive(r.Context(), *msg)
-					}
-				} else {
-					e = queue.Fail(r.Context(), *msg, "handler_failed", false)
-				}
-				if e != nil {
-					http.Error(w, "Queue result unavailable", 503)
-					return
-				}
-			}
-			invoices, e = f.api.Invoices(r.Context(), s.session, s.OrderID)
-			if e != nil {
-				http.Error(w, "Document result unavailable", 503)
-				return
-			}
-			write(map[string]any{"invoices": invoices})
+			control.serve(w, r, name)
 		case r.Method == "GET" && r.URL.Path == "/__test/commercial/notifications":
-			write(map[string]any{"notifications": sender.events})
+			write(map[string]any{"notifications": sender.notifications()})
 		case r.Method == "POST" && r.URL.Path == "/__test/stop":
-			stopped.Do(func() { close(stop) })
+			stopped.Do(func() { control.cancel(); close(stop) })
 			w.WriteHeader(204)
 		default:
 			http.NotFound(w, r)
