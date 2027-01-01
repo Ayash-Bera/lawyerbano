@@ -17,6 +17,7 @@ async function geometry(page: Page) {
     const award = element.querySelector(".lb-award")!.getBoundingClientRect();
     const details = element.querySelector(".lb-details")!.getBoundingClientRect();
     const signatures = element.querySelector(".lb-signatures")!.getBoundingClientRect();
+    const watermark = element.querySelector(".lb-sample");
     return {
       width: bounds.width, height: bounds.height,
       nameFits: range.getBoundingClientRect().width <= name.getBoundingClientRect().width + 1,
@@ -28,7 +29,7 @@ async function geometry(page: Page) {
       background: getComputedStyle(element).backgroundColor,
       color: getComputedStyle(name).color,
       font: getComputedStyle(name).fontFamily,
-      watermark: getComputedStyle(element.querySelector(".lb-sample")!).display,
+      watermark: watermark ? getComputedStyle(watermark).display : "none",
     };
   });
 }
