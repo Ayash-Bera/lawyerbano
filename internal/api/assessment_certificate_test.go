@@ -36,7 +36,7 @@ func TestAssessmentCertificateDownload(t *testing.T) {
 			c := assessments.Certificate{ID: "7d072a5a-3ead-40c3-9ecb-5466f91bc983", Name: `<script>alert("learner")</script>`, Title: "Original practice & assessment", IssuedAt: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC), Status: status}
 			repo := &assessmentCertificateHTTPFixture{certificate: c}
 			router := New(Options{Identity: assessmentTestAccount(), Assessments: &AssessmentOptions{Repository: repo, RateLimiter: repo}})
-			r := httptest.NewRequest("GET", "/v1/assessment-certificates/"+c.ID+"/download?sample=true&name=FORGED", nil)
+			r := httptest.NewRequest("GET", "/v1/assessment-certificates/"+c.ID+"/download?sample=true&name=FORGED&signatory=FORGED", nil)
 			r.AddCookie(&http.Cookie{Name: "lb_session", Value: "fixture"})
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, r)
@@ -53,6 +53,7 @@ func TestAssessmentCertificateDownload(t *testing.T) {
 				t.Fatal("download headers", w.Code, w.Header())
 			}
 			body := w.Body.String()
+			assertCertificateSignatories(t, body)
 			csp := w.Header().Get("Content-Security-Policy")
 			for _, directive := range []string{"default-src 'none'", "style-src 'unsafe-inline'", "img-src data:", "font-src data:", "sandbox"} {
 				if !strings.Contains(csp, directive) {
@@ -123,6 +124,7 @@ func TestAssessmentCertificateSampleAndEscaping(t *testing.T) {
 		if err := assessmentCertificateTemplate.Execute(&final, d); err != nil {
 			t.Fatal(err)
 		}
+		assertCertificateSignatories(t, final.String())
 		for _, want := range []string{template.HTMLEscapeString(c.Title), template.HTMLEscapeString(c.AssessmentTitle), c.ID, "31 December 2026"} {
 			if !strings.Contains(final.String(), want) {
 				t.Fatal("lost metadata", want)
@@ -180,11 +182,11 @@ func TestAssessmentCertificateSampleAndEscaping(t *testing.T) {
 }
 
 func TestAssessmentCertificateOfflinePolicyAndSignatories(t *testing.T) {
-	d := assessmentCertificateData(assessments.Certificate{Name: "Practice Learner"})
-	if d.RecipientScale != "1.000000" || len(d.Signatories) != 0 {
-		t.Fatal("short name was reduced or signatories were inferred")
+	c := assessments.Certificate{Name: "Practice Learner", Title: "Original fixture assessment", IssuedAt: time.Date(2026, 12, 30, 20, 0, 0, 0, time.UTC)}
+	d := assessmentCertificateData(c)
+	if d.RecipientScale != "1.000000" || d.Certificate != c {
+		t.Fatal("issuer presentation changed recipient scale or certificate data")
 	}
-	d.Signatories = []assessmentCertificateSignatory{{Name: "Original fixture signer", Title: "Test role"}}
 	var out strings.Builder
 	if err := assessmentCertificateTemplate.Execute(&out, d); err != nil {
 		t.Fatal(err)
@@ -213,8 +215,25 @@ func TestAssessmentCertificateOfflinePolicyAndSignatories(t *testing.T) {
 	if policy != assessmentCertificatePolicy || strings.Contains(policy, "script-src") || strings.Contains(out.String(), "<script") {
 		t.Fatal("offline document lost its script-free policy")
 	}
-	if !strings.Contains(out.String(), "Original fixture signer") || !strings.Contains(out.String(), "Test role") {
-		t.Fatal("explicit signatory presentation was lost")
+	assertCertificateSignatories(t, out.String())
+}
+
+func assertCertificateSignatories(t *testing.T, body string) {
+	t.Helper()
+	section := regexp.MustCompile(`<section class="lb-signatures"[^>]*>([\s\S]*?)</section>`).FindStringSubmatch(body)
+	if len(section) != 2 {
+		t.Fatal("missing issuer presentation")
+	}
+	for _, want := range []string{
+		`<p class="lb-signatory">Somdutta Biswas</p><p class="lb-role">Founder</p>`,
+		`<p class="lb-signatory">Soumyabrata Ghosh</p><p class="lb-role">CEO</p>`,
+	} {
+		if strings.Count(section[1], want) != 1 {
+			t.Fatal("incorrect issuer name or title")
+		}
+	}
+	if strings.Count(section[1], `<div class="lb-signature">`) != 2 || strings.Contains(section[1], "<img") || strings.Contains(section[1], "<svg") || strings.Contains(section[1], "<canvas") {
+		t.Fatal("unexpected signature blocks or signature graphics")
 	}
 }
 

@@ -28,7 +28,13 @@ type assessmentCertificateSignatory struct {
 }
 
 func assessmentCertificateData(c assessments.Certificate) assessmentCertificateDocument {
-	d := assessmentCertificateDocument{Certificate: c, Heading: "Certificate of Assessment", AwardTitle: c.Title, RecipientScale: certificateRecipientScale(c.Name)}
+	d := assessmentCertificateDocument{
+		Certificate: c, Heading: "Certificate of Assessment", AwardTitle: c.Title, RecipientScale: certificateRecipientScale(c.Name),
+		Signatories: []assessmentCertificateSignatory{
+			{Name: "Somdutta Biswas", Title: "Founder"},
+			{Name: "Soumyabrata Ghosh", Title: "CEO"},
+		},
+	}
 	d.IssueDate = c.IssuedAt.UTC().Format("2 January 2006")
 	if c.AssessmentTitle != "" {
 		d.Heading, d.AwardTitle = c.Title, c.AssessmentTitle
