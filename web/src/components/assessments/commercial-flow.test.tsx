@@ -114,7 +114,7 @@ it("keeps manual review available when automatic eligibility is not confirmed", 
   mount(<OrderRefund order={order()} refreshOrder={async () => {}} />, (url, init) => {
     if (!url.pathname.endsWith("/refund")) return;
     if (init.method === "POST") { posted.push(JSON.parse(String(init.body))); return jsonReply({ refund: { ...refund(), state: "review", eligible: false } }); }
-    return jsonReply({ refund: { ...refund(), eligible: false, reason: "attempt_started" } });
+    return jsonReply({ refund: { ...refund(), eligible: false, reason: "assessment_started" } });
   });
   await screen.findByLabelText("Details");
   expect(screen.getByRole("radio", { name: "Changed my mind" })).toBeDisabled();
@@ -123,6 +123,31 @@ it("keeps manual review available when automatic eligibility is not confirmed", 
   await userEvent.click(screen.getByRole("button", { name: "Request full refund" }));
   expect(await screen.findByText("Awaiting review")).toBeVisible();
   expect(posted).toEqual([{ reason: "platform_failure", details: "TEST interruption" }]);
+});
+
+it("permits an explicit capture-time review without claiming automatic eligibility", async () => {
+  const posted: unknown[] = [];
+  mount(<OrderRefund order={order()} refreshOrder={async () => {}} />, (url, init) => {
+    if (!url.pathname.endsWith("/refund")) return;
+    if (init.method === "POST") { posted.push(JSON.parse(String(init.body))); return jsonReply({ refund: { ...refund(), state: "review", eligible: false, reason: "change_of_mind" } }); }
+    return jsonReply({ refund: { ...refund(), eligible: false, reason: "capture_time_unavailable" } });
+  });
+  expect(await screen.findByRole("radio", { name: "Changed my mind" })).toBeEnabled();
+  expect(screen.getByText(/payment capture time needs verification/)).toBeVisible();
+  await userEvent.type(screen.getByLabelText("Details"), "TEST request payment time review");
+  await userEvent.click(screen.getByRole("button", { name: "Request refund review" }));
+  expect(await screen.findByText("Awaiting review")).toBeVisible();
+  expect(screen.queryByText("Refund confirmed")).not.toBeInTheDocument();
+  expect(posted).toEqual([{ reason: "change_of_mind", details: "TEST request payment time review" }]);
+});
+
+it.each(["not_paid", "assessment_started", "refund_window_closed", "unknown_reason"])("does not open change-of-mind review for denial %s", async reason => {
+  mount(<OrderRefund order={order()} refreshOrder={async () => {}} />, url => {
+    if (url.pathname.endsWith("/refund")) return jsonReply({ refund: { ...refund(), eligible: false, reason } });
+  });
+  expect(await screen.findByRole("radio", { name: "Changed my mind" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "Duplicate payment" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Request refund review" })).not.toBeInTheDocument();
 });
 
 it("does not send a refund if its recovery key cannot be saved", async () => {
