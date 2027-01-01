@@ -88,11 +88,12 @@ async function processDocuments(context: Context, delivery: "sent" | "failed") {
     });
     const result = z.object({
       state: z.enum(["pending", "complete", "failed"]), invoices: z.array(assessmentInvoiceSchema),
+      error_stage: z.enum(["sync", "invoices", "request_delivery", "queue_read", "task_lookup", "delivery_fence", "load_work", "render", "delivery", "queue_result", "final_invoices", "processing", "deadline", "canceled"]).optional(),
     }).parse(await documentControlResponse(current, 200));
     if (result.state === "failed") await test.info().attach("document-control-failure", {
-      body: JSON.stringify({ status: current.status(), state: result.state, invoice_count: result.invoices.length }), contentType: "application/json",
+      body: JSON.stringify({ status: current.status(), state: result.state, error_stage: result.error_stage, invoice_count: result.invoices.length }), contentType: "application/json",
     });
-    expect(result.state, "The local document processor reported failure.").not.toBe("failed");
+    expect(result.state, `The local document processor reported failure at ${result.error_stage ?? "an unspecified stage"}.`).not.toBe("failed");
     if (result.state === "complete") return result.invoices;
     expect(result.invoices).toEqual([]);
     await delay(Math.min(500, Math.max(0, deadline - Date.now())));
