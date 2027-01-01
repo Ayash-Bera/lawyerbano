@@ -14,6 +14,7 @@ import {
 } from "./assessment-commercial-browser";
 
 const apiOrigin = process.env.ASSESSMENT_TEST_API;
+const documentControlBudget = 120_000;
 const scenarios = ["single", "resources", "pending_refund", "started", "expired_refund", "missing_time", "delivery_failure", "outsider"] as const;
 type Scenario = typeof scenarios[number];
 const scenarioSchema = z.object({
@@ -75,12 +76,27 @@ async function refund(context: Context) {
 }
 
 async function processDocuments(context: Context, delivery: "sent" | "failed") {
-  const response = await context.page.request.post(`${context.api}/__test/commercial/documents/${context.name}`, {
+  const url = `${context.api}/__test/commercial/documents/${context.name}`;
+  const response = await context.page.request.post(url, {
     headers: { Origin: context.origin }, data: { delivery },
   });
-  const failure = response.status() === 200 ? "" : (await response.text()).replace(/[^a-zA-Z0-9 ._-]/g, "").slice(0, 120);
-  expect(response.status(), `Document fixture: ${failure}`).toBe(200);
-  return z.array(assessmentInvoiceSchema).parse((await response.json()).invoices);
+  expect(response.status()).toBe(202);
+  z.object({ state: z.literal("pending") }).parse(await response.json());
+  const deadline = Date.now() + documentControlBudget;
+  while (Date.now() < deadline) {
+    const current = await context.page.request.get(url, {
+      headers: { Origin: context.origin }, timeout: Math.max(1, Math.min(5_000, deadline - Date.now())),
+    });
+    expect(current.status()).toBe(200);
+    const result = z.object({
+      state: z.enum(["pending", "complete", "failed"]), invoices: z.array(assessmentInvoiceSchema),
+    }).parse(await current.json());
+    expect(result.state, "The local document processor reported failure.").not.toBe("failed");
+    if (result.state === "complete") return result.invoices;
+    expect(result.invoices).toEqual([]);
+    await delay(Math.min(1_000, Math.max(0, deadline - Date.now())));
+  }
+  throw new Error("The local document processor exceeded its two-minute polling budget.");
 }
 
 async function refreshDocuments(context: Context) {
@@ -152,7 +168,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
   });
 
   test("399 checks file bytes, ownership, consumed grants and the real grant deadline", async ({ page, baseURL, browser }, info) => {
-    test.setTimeout(180_000);
+    test.setTimeout(documentControlBudget + 120_000);
     const context = await prepare(page, baseURL!, "resources");
     const order = await openPurchase(context);
     expect(order.status).toBe("paid");
@@ -200,7 +216,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
   });
 
   test("uncertain refund retries one request, holds access and retains invoice after confirmed refund", async ({ page, baseURL }, info) => {
-    test.setTimeout(120_000);
+    test.setTimeout(documentControlBudget * 2 + 60_000);
     const context = await prepare(page, baseURL!, "pending_refund");
     const order = await openPurchase(context);
     expect(order.status).toBe("paid");
@@ -258,7 +274,7 @@ test.describe("Commercial assessments with disposable provider and document fixt
   });
 
   test("failed invoice delivery recovers a lost response with one delivery identity", async ({ page, baseURL, browser }, info) => {
-    test.setTimeout(120_000);
+    test.setTimeout(documentControlBudget * 3 + 60_000);
     const context = await prepare(page, baseURL!, "delivery_failure");
     await openPurchase(context);
     await processDocuments(context, "failed");
