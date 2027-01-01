@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError, createApiClient } from "@/lib/api";
@@ -14,7 +14,8 @@ import { CourseworkMaterialsWorkspace } from "./coursework-materials";
 import { jsonReply, sessionFixture } from "../../tests/session-fixture";
 
 vi.mock("next/navigation", () => ({ usePathname: () => "/teach/materials" }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-06-01T00:00:00Z")); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const batch = "10000000-0000-4000-8000-000000000001";
 const material = "10000000-0000-4000-8000-000000000002";
 const uploadId = "10000000-0000-4000-8000-000000000003";
