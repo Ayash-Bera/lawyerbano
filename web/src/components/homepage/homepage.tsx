@@ -123,7 +123,7 @@ export function MainHomepage() {
       <Hero /><Assessments /><Subjects /><LearningOptions /><About />
       <div className="lb-wrap"><section className="lb-help" aria-labelledby="help-title">
         <div><h2 id="help-title">Your next brief starts here.</h2><p>Choose a course, ask a question, or return to your learning.</p></div>
-        <div className="lb-actions"><TextLink href={`${MAIN_ORIGIN}/contact/`}>Talk to us</TextLink><a className="lb-button" href={`${MAIN_ORIGIN}/dashboard/`}>My learning <ArrowUpRight size={18} aria-hidden="true" /></a></div>
+        <div className="lb-actions"><a className="lb-button" href={`${MAIN_ORIGIN}/contact/`}>Talk to us <ArrowUpRight size={18} aria-hidden="true" /></a><TextLink href={`${MAIN_ORIGIN}/dashboard/`}>My learning</TextLink></div>
       </section></div>
     </main>
     <HomepageFooter />
