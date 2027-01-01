@@ -4,12 +4,11 @@ import Image from "next/image";
 import { useRef, useState } from "react";
 import { Menu, ShoppingCart, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { BUNDLES_ORIGIN, MAIN_ORIGIN } from "./content";
+import { MAIN_ORIGIN } from "./content";
 
 const navigation = [
-  ["Courses", `${MAIN_ORIGIN}/courses/`, ""],
-  ["Explore assessments", `${BUNDLES_ORIGIN}/`, "lb-nav-assessment"],
-  ["Subjects", "#subjects", ""],
+  ["Assessments", "#assessments", ""],
+  ["Courses", "#courses", ""],
   ["About", "#about", ""],
   ["Contact", `${MAIN_ORIGIN}/contact/`, ""],
   ["My learning", `${MAIN_ORIGIN}/dashboard/`, "lb-nav-account"],

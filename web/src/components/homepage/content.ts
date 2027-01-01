@@ -36,43 +36,22 @@ export const quizCategories = [
   }
 ] as const;
 
-export const subjects = [
+export const courses = [
   {
-    "numeral": "I",
-    "area": "Drafting",
-    "title": "Commercial contracts",
-    "copy": "Turn a commercial understanding into clauses that hold their meaning when a dispute begins."
+    title: "Beginner's Guide to Law: Understanding India's Legal Framework",
+    href: `${MAIN_ORIGIN}/courses/beginners-guide-to-law/`,
+    image: "/homepage/beginners-law.png",
   },
   {
-    "numeral": "II",
-    "area": "Dispute resolution",
-    "title": "Arbitration practice",
-    "copy": "Think through the life of a reference, from the arbitration agreement to the award."
+    title: "Module 1 - Court & Filing Basics",
+    href: `${MAIN_ORIGIN}/courses/module-1-court-filing-basics/`,
+    image: "/homepage/court-filing.png",
   },
   {
-    "numeral": "III",
-    "area": "Court craft",
-    "title": "Cross-examination",
-    "copy": "Build a line of questioning around the record, the witness and the fact that matters."
+    title: "Practical Law for Junior Advocates: Drafting, Filing & Court Procedures",
+    href: `${MAIN_ORIGIN}/courses/practical-law-for-junior-advocates-drafting-filing-court-procedures/`,
+    image: "/homepage/practical-law.png",
   },
-  {
-    "numeral": "IV",
-    "area": "Tax disputes",
-    "title": "GST litigation",
-    "copy": "Approach notices, replies and appeals with a clearer view of the statutory framework."
-  },
-  {
-    "numeral": "V",
-    "area": "Corporate practice",
-    "title": "Corporate compliance",
-    "copy": "Connect governance duties and reporting requirements with the decisions a business makes."
-  },
-  {
-    "numeral": "VI",
-    "area": "Legal method",
-    "title": "Research & written advocacy",
-    "copy": "Find the controlling authority. Build an argument that earns its place on the page."
-  }
 ] as const;
 
 export const policies = [

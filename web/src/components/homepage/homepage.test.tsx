@@ -7,7 +7,7 @@ import { MainHomepage } from "./homepage";
 
 afterEach(cleanup);
 
-it("presents eight exact quiz titles and distinct illustrative subjects", () => {
+it("presents eight exact quiz titles without implying open enrolment", () => {
   render(<MainHomepage />);
   const categories = within(screen.getByRole("list", { name: "Eight quiz categories" }));
   expect(categories.getAllByRole("heading").map(node => node.textContent)).toEqual([
@@ -20,10 +20,23 @@ it("presents eight exact quiz titles and distinct illustrative subjects", () => 
     "Certified HR Assesment",
     "Certified Law-Smart Entrepreneur Assesment",
   ]);
-  expect(screen.getAllByText("Illustrative subject preview")).toHaveLength(6);
-  expect(screen.getByText(/These are illustrative areas of study/)).toBeInTheDocument();
+  expect(screen.getByText(/Quiz enrolment is not open yet/)).toBeInTheDocument();
   expect(screen.getAllByRole("main")).toHaveLength(1);
   expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+});
+
+it("keeps the three legacy courses on their existing detail routes without importing prices", () => {
+  render(<MainHomepage />);
+  const courses = screen.getByRole("region", { name: "Courses for your next step." });
+  const links = within(courses).getAllByRole("link").map(link => link.getAttribute("href"));
+  expect(links).toEqual([
+    "https://lawyerbano.com/courses/",
+    "https://lawyerbano.com/courses/beginners-guide-to-law/",
+    "https://lawyerbano.com/courses/module-1-court-filing-basics/",
+    "https://lawyerbano.com/courses/practical-law-for-junior-advocates-drafting-filing-court-procedures/",
+  ]);
+  expect(courses.textContent).not.toContain("₹");
+  expect(within(courses).getByText(/Review each course page/)).toBeInTheDocument();
 });
 
 it("limits the reference price to the materials option and keeps eligibility explicit", () => {
