@@ -15,6 +15,10 @@ import (
 )
 
 type constructionRepository struct{ attachments.Repository }
+type downloadConstructionRepository struct {
+	attachments.Repository
+	attachments.DownloadRepository
+}
 
 func TestPrivateConstructionDoesNotAttestScanner(t *testing.T) {
 	dir := t.TempDir()
@@ -63,5 +67,24 @@ func TestClosedAttachmentRoute(t *testing.T) {
 		if err == nil || called {
 			t.Fatal("unavailable attachment delegated to existing handler", kind, err)
 		}
+	}
+}
+
+func TestManagedDownloadOnlyDoesNotLaunchScanner(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := config.Attachments{Configured: true, AccountID: strings.Repeat("a", 32), AccessKeyID: "private-test", SecretAccessKey: "private-test-secret", UploadAccessKeyID: "staging-test", UploadSecretAccessKey: "staging-test-secret", Storage: attachments.S3Options{StagingBucket: "staging-test", FrozenBucket: "frozen-test", PartSize: 8 << 20, PresignTTL: time.Minute}, Scanner: attachments.ScannerOptions{Network: "managed", Address: "/absent/managed.json"}, Options: attachments.Options{DownloadsEnabled: true, GrantKey: []byte(strings.Repeat("k", 32)), FilesOrigin: "https://files.example.test", GrantTTL: time.Minute, TransferTimeout: time.Second, TempDir: dir, UploadTTL: time.Minute, WorkTimeout: 20 * time.Second, MaxConcurrentJobs: 1, MaxReservedBytesPerAccount: 1 << 30, MaxReservedBytesPerBatch: 1 << 30, ScanPolicy: attachments.ScanPolicy{ConfigVersion: "retained-policy", ParserPolicyVersion: attachments.ResourceParserVersion, MaxSignatureAge: 72 * time.Hour, Formats: []string{"application/pdf"}}}}
+	service, err := New(downloadConstructionRepository{}, c)
+	if err != nil || service.Available() || service.ReleaseReady() || !service.DownloadAvailable() {
+		t.Fatal("download-only configuration launched scanner or changed availability", err)
+	}
+	if err = service.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.Enabled = true
+	if _, err = New(constructionRepository{}, c); err == nil {
+		t.Fatal("processing accepted absent managed runtime")
 	}
 }

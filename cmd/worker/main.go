@@ -159,6 +159,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	defer attachmentService.Close()
 	operations, err := newWorkerOperations(ctx, cfg.Operations, pool, accounts, log)
 	if err != nil {
 		return err

@@ -79,6 +79,15 @@ func absent(value any) bool {
 func (s *Service) Available() bool {
 	return s.ready() && !s.options.ProcessingDisabled
 }
+
+func (s *Service) Close() error {
+	if s != nil {
+		if closer, ok := s.scanner.(io.Closer); ok {
+			return closer.Close()
+		}
+	}
+	return nil
+}
 func (s *Service) ready() bool {
 	return s != nil && !absent(s.repository) && !absent(s.objects) && !absent(s.scanner) && s.slots != nil
 }

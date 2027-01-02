@@ -93,7 +93,7 @@ The server constructs the follow-up repository with configured identity and fina
 
 ## Coursework and attachment processing
 
-`coursework` describes configured material and owned/assigned batch workflows. `assignments` additionally requires the mounted assignment repository. Both require last observed identity and financial readiness, with current authority checked on requests, and remain independent of attachment processing and live-provider configuration. `attachments` describes configured upload and inspection processing, including held outcomes. It does not describe publication or download readiness. The current Clamd adapter cannot attest its effective runtime configuration and always reports release unavailable; even a clean supported text scan stays held for inspection. General format coverage, storage credential isolation, scanner deployment configuration and hosted resource fit require separate evidence.
+`coursework` describes configured material and owned/assigned batch workflows. `assignments` additionally requires the mounted assignment repository. Both require last observed identity and financial readiness, with current authority checked on requests, and remain independent of attachment processing and live-provider configuration. `attachments` describes configured upload and inspection processing, including held outcomes. It does not describe publication or download readiness. Remote Clamd connections cannot attest their effective configuration and remain release unavailable. The opt-in managed scanner owns and verifies its process, immutable runtime and official database, and inspects a restricted prose/PDF/ZIP profile. See [attachment scanner](attachment-scanner.md) for prerequisites, format exclusions and local acceptance. Storage credential isolation and hosted resource fit still require separate evidence.
 
 Leave every attachment setting empty for disabled processing. Partial settings fail startup. A complete group configures processing but remains disabled unless `ATTACHMENTS_PROCESSING_RELEASE_APPROVED=true`. Identity and financial proof dependencies must be configured through a complete Razorpay or Cashfree provider configuration, while payment-effect and live-provider release flags can remain false. Attachment processing and download approvals remain independent of provider payment release. Both server and worker use the same central group:
 
@@ -110,13 +110,13 @@ Leave every attachment setting empty for disabled processing. Partial settings f
 | ATTACHMENTS_MAX_CONCURRENT_JOBS | Explicit integer from1 through16 |
 | ATTACHMENTS_ACCOUNT_RESERVED_BYTES, ATTACHMENTS_BATCH_RESERVED_BYTES | Explicit positive storage reservation budgets; no infrastructure defaults |
 | ATTACHMENTS_PRESIGN_TTL | Explicit positive part-signature duration, at most5min; part size remains8MiB |
-| ATTACHMENTS_SCANNER_NETWORK, ATTACHMENTS_SCANNER_ADDRESS | unix socket or private/loopback literal TCP endpoint; no public scanner or DNS host |
+| ATTACHMENTS_SCANNER_NETWORK, ATTACHMENTS_SCANNER_ADDRESS | managed with absolute manifest path, or legacy unix/private literal TCP endpoint (legacy release remains held) |
 | ATTACHMENTS_SCANNER_TIMEOUT | Explicit positive duration no greater than the work timeout |
-| ATTACHMENTS_SCANNER_MAX_BYTES | Explicit positive inspection bound no greater than250MiB |
-| ATTACHMENTS_SCANNER_CONFIG_VERSION | Desired configuration identifier only, never evidence of the running configuration |
-| ATTACHMENTS_PARSER_POLICY_VERSION | text-prose-v3 |
-| ATTACHMENTS_MAX_SIGNATURE_AGE | Explicit positive maximum signature age |
-| ATTACHMENTS_SCAN_FORMATS | text/plain; other uploaded formats remain held |
+| ATTACHMENTS_SCANNER_MAX_BYTES | Managed:1024 through67108864 bytes; legacy:positive and no greater than250MiB |
+| ATTACHMENTS_SCANNER_CONFIG_VERSION | Managed:exact ManagedPolicyVersion for configured limits; runtime proof is independently observed. Legacy:desired identifier only |
+| ATTACHMENTS_PARSER_POLICY_VERSION | Managed:passive-resources-v1; legacy:text-prose-v3 |
+| ATTACHMENTS_MAX_SIGNATURE_AGE | Explicit positive maximum signature age; managed maximum72h |
+| ATTACHMENTS_SCAN_FORMATS | Managed:exact text/plain,application/pdf,application/zip; legacy:text/plain |
 
 Learner downloads use the existing material repository and frozen receipt store.
 The complete processing configuration above is required for its private object
@@ -138,7 +138,7 @@ none of that evidence. Redemption consumes the signed grant once and checks
 authorization again, including after object fetch. Expired, revoked, removed,
 foreign or unpublished material remains denied. The file host accepts no cookies
 or authorization headers; there is no unsigned public route. This does not change
-the Clamd adapter's held release status or approve an external scanner deployment.
+the remote Clamd adapter's held release status or approve an external scanner deployment.
 
 Initiation and scan work use the existing durable queue with exact operation, message and read-count bindings. Old readers exclude attachment work. Each processing attempt retains its configured bound within the existing20s handler limit; the overall deadline is fixed at first claim plus five original budgets. A read that crashes before claim does not create a processing lease. Technical scan failures preserve the original work, receipt and durable backoff. Exhausted scans can record and acknowledge a held terminal outcome on a later delivery without object I/O or renewed processing time. Unknown finalize outcomes remain retained. Acknowledgement requires the original durable effect and current queue lease after blocking effect checks and archive writes. Cleanup work is not enabled.
 

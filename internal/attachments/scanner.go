@@ -23,7 +23,10 @@ type ScannerOptions struct {
 type Scanner interface {
 	Scan(context.Context, FrozenObject, io.ReadCloser) (ScanEvidence, error)
 }
-type ClamdScanner struct{ options ScannerOptions }
+type ClamdScanner struct {
+	options ScannerOptions
+	peerPID int
+}
 
 func NewClamdScanner(options ScannerOptions) (*ClamdScanner, error) {
 	if options.ConfigVersion == "" || options.ParserPolicyVersion != "text-prose-v3" || options.MaxSignatureAge <= 0 || options.Timeout <= 0 || options.Timeout > 120*time.Second || options.MaxBytes <= 0 || options.MaxBytes > 250<<20 {
@@ -185,6 +188,12 @@ func (s *ClamdScanner) connect(ctx context.Context) (net.Conn, func(), error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, s.options.Network, s.options.Address)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect private scanner: %w", err)
+	}
+	if s.peerPID > 0 {
+		if err := verifyScannerPeer(conn, s.peerPID); err != nil {
+			_ = conn.Close()
+			return nil, nil, err
+		}
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {

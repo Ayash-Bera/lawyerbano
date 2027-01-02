@@ -3,6 +3,7 @@ package attachmentruntime
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
@@ -30,16 +31,34 @@ func New(repository attachments.Repository, c config.Attachments) (*attachments.
 	if err != nil {
 		return nil, fmt.Errorf("initialize attachment storage: %w", err)
 	}
-	scanner, err := attachments.NewClamdScanner(c.Scanner)
+	var scanner attachments.Scanner
+	if c.Scanner.Network == "managed" {
+		if c.Enabled {
+			scanner, err = attachments.NewManagedScanner(context.Background(), c.Scanner)
+		} else {
+			scanner = heldScanner{}
+		}
+	} else {
+		scanner, err = attachments.NewClamdScanner(c.Scanner)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("initialize attachment scanner: %w", err)
 	}
 	c.Options.ProcessingDisabled = !c.Enabled
 	service, err := attachments.NewService(repository, objects, scanner, c.Options)
 	if err != nil {
+		if closer, ok := scanner.(io.Closer); ok {
+			_ = closer.Close()
+		}
 		return nil, fmt.Errorf("initialize attachment processing: %w", err)
 	}
 	return service, nil
+}
+
+type heldScanner struct{}
+
+func (heldScanner) Scan(context.Context, attachments.FrozenObject, io.ReadCloser) (attachments.ScanEvidence, error) {
+	return attachments.ScanEvidence{}, attachments.ErrUnavailable
 }
 
 func Route(service *attachments.Service, other func(context.Context, jobs.Message) error) func(context.Context, jobs.Message) error {

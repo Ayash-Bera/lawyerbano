@@ -2,7 +2,11 @@ package config
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"github.com/Ayash-Bera/lawyerbano/internal/attachments"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,6 +32,40 @@ func TestAttachmentConfigurationRefusesIncomplete(t *testing.T) {
 				t.Fatal("attachment credential disclosed")
 			}
 		})
+	}
+}
+
+func TestManagedAttachmentConfigurationIsSeparateFromRuntimeProof(t *testing.T) {
+	v := attachmentValues(t)
+	c := attachments.ManagedConfig{Clamd: "/usr/sbin/clamd", Sigtool: "/usr/bin/sigtool", QPDF: "/usr/bin/qpdf", Limiter: "/usr/bin/prlimit", DatabaseDirectory: "/database", SpoolDirectory: "/tmp/private", RuntimeFiles: map[string]string{}, Databases: map[string]string{}}
+	for _, p := range []string{c.Clamd, c.Sigtool, c.QPDF, c.Limiter} {
+		c.RuntimeFiles[p] = strings.Repeat("a", 64)
+	}
+	for _, name := range []string{"main.cvd", "daily.cld", "bytecode.cvd"} {
+		c.Databases[name] = strings.Repeat("b", 64)
+	}
+	path := filepath.Join(t.TempDir(), "managed.json")
+	body, _ := json.Marshal(c)
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	o := attachments.ScannerOptions{Network: "managed", Address: path, ParserPolicyVersion: attachments.ResourceParserVersion, Timeout: 20 * time.Second, MaxSignatureAge: 72 * time.Hour, MaxBytes: 64 << 20}
+	o.ConfigVersion = attachments.ManagedPolicyVersion(o)
+	for k, value := range map[string]string{"SCANNER_NETWORK": "managed", "SCANNER_ADDRESS": path, "SCANNER_CONFIG_VERSION": o.ConfigVersion, "PARSER_POLICY_VERSION": attachments.ResourceParserVersion, "SCANNER_TIMEOUT": "20s", "SCANNER_MAX_BYTES": "67108864", "MAX_SIGNATURE_AGE": "72h", "SCAN_FORMATS": "text/plain,application/pdf,application/zip"} {
+		v["ATTACHMENTS_"+k] = value
+	}
+	parsed, err := parseAttachments(func(k string) string { return v[k] }, Payments{Configured: true})
+	if err != nil || !parsed.Configured || parsed.Enabled {
+		t.Fatal("managed configuration parse", err)
+	}
+	for _, values := range []map[string]string{{"SCANNER_CONFIG_VERSION": "desired-only"}, {"SCAN_FORMATS": "application/pdf"}, {"PARSER_POLICY_VERSION": "text-prose-v3"}, {"SCANNER_MAX_BYTES": "67108865"}} {
+		bad := maps.Clone(v)
+		for k, value := range values {
+			bad["ATTACHMENTS_"+k] = value
+		}
+		if _, err = parseAttachments(func(k string) string { return bad[k] }, Payments{Configured: true}); err == nil {
+			t.Fatal("unbound managed declaration accepted")
+		}
 	}
 }
 

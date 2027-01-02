@@ -67,18 +67,22 @@ type Receipt struct {
 }
 
 type ScanEvidence struct {
-	SHA256              string    `json:"sha256"`
-	Bytes               int64     `json:"bytes"`
-	Malware             string    `json:"malware"`
-	Coverage            string    `json:"coverage"`
-	Format              string    `json:"format"`
-	EngineVersion       string    `json:"engine_version"`
-	SignatureVersion    string    `json:"signature_version"`
-	SignatureUpdatedAt  time.Time `json:"signature_updated_at"`
-	ConfigVersion       string    `json:"config_version"`
-	ParserPolicyVersion string    `json:"parser_policy_version"`
-	FinishedAt          time.Time `json:"finished_at"`
-	Reason              string    `json:"reason"`
+	RuntimeGeneration    string    `json:"runtime_generation,omitempty"`
+	RuntimeSHA256        string    `json:"runtime_sha256,omitempty"`
+	DatabaseSHA256       string    `json:"database_sha256,omitempty"`
+	ObservedConfigSHA256 string    `json:"observed_config_sha256,omitempty"`
+	SHA256               string    `json:"sha256"`
+	Bytes                int64     `json:"bytes"`
+	Malware              string    `json:"malware"`
+	Coverage             string    `json:"coverage"`
+	Format               string    `json:"format"`
+	EngineVersion        string    `json:"engine_version"`
+	SignatureVersion     string    `json:"signature_version"`
+	SignatureUpdatedAt   time.Time `json:"signature_updated_at"`
+	ConfigVersion        string    `json:"config_version"`
+	ParserPolicyVersion  string    `json:"parser_policy_version"`
+	FinishedAt           time.Time `json:"finished_at"`
+	Reason               string    `json:"reason"`
 }
 
 type ScanPolicy struct {
@@ -132,6 +136,9 @@ func EvaluateScan(object FrozenObject, evidence ScanEvidence, policy ScanPolicy,
 	if evidence.Coverage != "complete" || policy.ConfigVersion == "" || policy.ParserPolicyVersion == "" ||
 		evidence.ConfigVersion != policy.ConfigVersion || evidence.ParserPolicyVersion != policy.ParserPolicyVersion ||
 		!slices.Contains(policy.Formats, evidence.Format) {
+		return InspectionRequired
+	}
+	if policy.ParserPolicyVersion == ResourceParserVersion && (!validID(evidence.RuntimeGeneration) || !validHash(evidence.RuntimeSHA256) || !validHash(evidence.DatabaseSHA256) || !validHash(evidence.ObservedConfigSHA256)) {
 		return InspectionRequired
 	}
 	return Released

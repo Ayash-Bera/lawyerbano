@@ -86,11 +86,19 @@ func parseAttachments(get func(string) string, payments Payments, assessment ...
 	}
 	c.Scanner.Network, c.Scanner.Address = values["SCANNER_NETWORK"], values["SCANNER_ADDRESS"]
 	c.Scanner.ConfigVersion, c.Scanner.ParserPolicyVersion = values["SCANNER_CONFIG_VERSION"], values["PARSER_POLICY_VERSION"]
-	if _, err = attachments.NewClamdScanner(c.Scanner); err != nil {
+	if c.Scanner.Network == "managed" {
+		if _, err = attachments.ReadManagedConfig(c.Scanner); err != nil {
+			return Attachments{}, invalid
+		}
+	} else if _, err = attachments.NewClamdScanner(c.Scanner); err != nil {
 		return Attachments{}, invalid
 	}
 	c.Options.ScanPolicy = attachments.ScanPolicy{ConfigVersion: c.Scanner.ConfigVersion, ParserPolicyVersion: c.Scanner.ParserPolicyVersion, MaxSignatureAge: c.Scanner.MaxSignatureAge, Formats: strings.Split(values["SCAN_FORMATS"], ",")}
-	if len(c.Options.ScanPolicy.Formats) != 1 || c.Options.ScanPolicy.Formats[0] != "text/plain" {
+	if c.Scanner.Network == "managed" {
+		if strings.Join(c.Options.ScanPolicy.Formats, ",") != "text/plain,application/pdf,application/zip" {
+			return Attachments{}, invalid
+		}
+	} else if len(c.Options.ScanPolicy.Formats) != 1 || c.Options.ScanPolicy.Formats[0] != "text/plain" {
 		return Attachments{}, invalid
 	}
 	c.Configured, c.Enabled = true, approved == "true"

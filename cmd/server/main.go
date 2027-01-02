@@ -188,6 +188,7 @@ func run() error {
 			if err != nil {
 				return err
 			}
+			defer attachments.Close()
 			attachmentAPI = &api.AttachmentOptions{Enabled: cfg.Attachments.Enabled, DownloadsEnabled: cfg.Attachments.Options.DownloadsEnabled, Service: attachments}
 			assessmentAPI.ResourceFiles = attachments
 		}
